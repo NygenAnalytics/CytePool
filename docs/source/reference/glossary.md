@@ -84,11 +84,15 @@ description: The terms the CytePool documentation uses, each in one sentence, wi
 
 **Fingerprint.** A SHA-256 digest of what an analysis reads of a cube, its tables, cell numbers, normalization and layers, which names the cube however it was made. [What a cube records](../statistics/cubes.md#what-a-cube-records)
 
+**First mode of the BMD distribution.** A rule of transcriptomic points of departure: the dose of the first local maximum of the kernel density of a cell type's log10 benchmark doses, read from at least 25 genes. [Points of departure](../statistics/potency.md#points-of-departure)
+
 **Gate.** The test that decides which genes of a dose series count as responding: one test of any response at a stated false discovery rate, run after a filter of the genes that does not read the doses, with any fold change inside its null hypothesis. It takes the place of BMDExpress's prefilter, the step that picks the genes that go on to curves: BMDExpress's default prefilter takes an unadjusted Williams p-value and cuts the estimated fold change, where the gate adjusts its p-values and puts any fold change inside the test. NTP's and ETAP's ANOVA pre-modelling test tests the data set as a whole. [Which genes count as responding](../statistics/dose_response.md#dose-response-gate)
 
 **Gene set.** A named list of genes that share a function or a response, such as a pathway or a signature, often read from a GMT file of a collection such as MSigDB. [Gene-set collections](../statistics/gene_set_tests.md#gene-set-collections)
 
 **Gene set enrichment analysis (GSEA).** A test of whether the genes of a set gather at the top or the bottom of a ranking of all genes by a statistic, scored by the largest deviation of a walk down the ranking. [Gene set enrichment analysis](../statistics/over_representation_and_gsea.md#gsea)
+
+**Gene-set benchmark dose.** The median of the benchmark doses of a gene set's genes that entered the analysis, with the medians of their BMDLs and BMDUs, as NTP and ETAP roll gene BMDs up into Gene Ontology processes. [Gene-set benchmark doses](../statistics/potency.md#gene-set-benchmark-doses)
 
 **Group.** The first axis of a cube, usually a cell type, whose cells are pooled per sample, so that one group's layers form a samples x features matrix; a bulk cube has one group. [The layers](../statistics/cubes.md#cube-layers)
 
@@ -121,6 +125,8 @@ description: The terms the CytePool documentation uses, each in one sentence, wi
 **Log-CPM.** The log2 of counts per million after a small count is added to every count, so that zero counts have finite logs. [Counts per million and log-CPM](../statistics/normalization_and_filtering.md#log-cpm)
 
 **LOWESS span.** The share of the genes that each local fit of a LOWESS trend uses, which voom chooses from the number of genes. [The span](../statistics/limma_voom.md#voom-span)
+
+**Lowest consistent response dose.** A rule of transcriptomic points of departure: the lowest benchmark dose of the largest group of BMDs in ascending order in which no BMD is 1.66 times the one below it or more. [Points of departure](../statistics/potency.md#points-of-departure)
 
 **Lowest effective dose.** The lowest dose whose difference from the vehicle is called, in a gene that the gate passes, with no threshold on the size of the change: toxicology's lowest observed effect level (LOEL); the clinical minimum effective dose usually adds a clinically relevant size. [From which dose a gene responds](../statistics/dose_response.md#lowest-effective-dose)
 
@@ -180,6 +186,8 @@ description: The terms the CytePool documentation uses, each in one sentence, wi
 
 **Quasi-dispersion.** In edgeR's quasi-likelihood model, a gene's own multiplier of the negative binomial variance, which empirical Bayes moderates. [edgeR's quasi-likelihood F-tests](../statistics/count_models.md#quasi-likelihood)
 
+**Random collection.** A collection of gene sets with the real collection's number of sets and each set's number of measured genes, whose genes are drawn at random: its points of departure say what the sets' sizes and the BMDs give without the sets' biology. [Random gene sets](../statistics/potency.md#random-gene-sets)
+
 **Random intercept.** A shift shared by the samples of one level of a grouping factor, such as a donor, drawn from a normal distribution whose variance is estimated. [The model](../statistics/mixed_models.md#mixed-model)
 
 **Reference level.** The first level of a factor, from which the coefficients of its other levels are differences in a design with an intercept. [The design](../statistics/linear_models.md#designs-and-formulas)
@@ -213,6 +221,8 @@ description: The terms the CytePool documentation uses, each in one sentence, wi
 **SumRank.** A test of replication that ranks the genes within each study and sums every gene's ranks across the studies, so that a gene must rank high in study after study. [SumRank](../statistics/replication.md#sum-of-ranks)
 
 **Test 4.** BMDS's likelihood ratio test of a fitted curve against a free mean for each dose group, the fit p-value that BMDS and BMDExpress report; the lack-of-fit test in its likelihood form. [NTP's and ETAP's rule sets](../statistics/potency.md#rule-sets)
+
+**Transcriptomic point of departure (tPOD).** One potency per tissue or cell type, read by a rule from the benchmark doses of its genes, such as the median BMD of the most sensitive gene set (NTP 2018) or the 25th lowest gene BMD. [Points of departure](../statistics/potency.md#points-of-departure)
 
 **TREAT.** A test that a fold change exceeds a threshold, rather than that it is not zero. [Testing against a fold-change threshold](../statistics/empirical_bayes.md#treat-test)
 

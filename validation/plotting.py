@@ -57,6 +57,11 @@ with an outlying count.
   minus the vehicle's mean of R's own ``cpm(log = TRUE, prior.count = 3)``, and the
   points against R's dose-group means of those values. No R function draws this
   figure, so the values R computes for it are compared with the drawn artists.
+- ``plot_benchmark_doses`` of the points of departure of a series of the vehicle and 5
+  half-log doses x 3 (seed 20261218, 600 genes of which 40% respond), from the best
+  curves of BMDS's models at 1.349 SD: the drawn accumulation against R's
+  ``ecdf()`` of the same BMDs (its knots, and the genes at or below each, the
+  empirical distribution times the genes), and a line at each rule's value.
 
 Differences are scaled by max(|reference|, 1). Tiers: exact (1e-10) for values both
 programs compute by the same deterministic steps; close (1e-6) for iterative fits
@@ -90,6 +95,7 @@ import numpy as np
 from matplotlib.figure import Figure
 
 from cytepool import (
+    BenchmarkResponse,
     Cube,
     Design,
     DoseAxis,
@@ -99,6 +105,7 @@ from cytepool import (
     limma_voom,
     meta_analysis,
     plotting,
+    points_of_departure,
     propeller,
     simulate_dose_series,
 )
@@ -281,6 +288,10 @@ out <- list(grid = grid, model_curves = ll4, model_points = means[, -1] - means[
             points = sapply(seq_len(k), function(j) table(each, j)$logFC),
             versions = c(paste("R", getRversion()), paste("limma", packageVersion("limma")),
                          paste("edgeR", packageVersion("edgeR"))))
+# The accumulation of benchmark doses: each distinct BMD and the genes at or below it.
+accumulation <- ecdf(input$bmds)
+out$ecdf_x <- knots(accumulation)
+out$ecdf_y <- accumulation(knots(accumulation)) * length(input$bmds)
 jsonlite::write_json(out, file.path(root, "out.json"), digits = NA, matrix = "rowmajor")
 """
 
@@ -1013,6 +1024,63 @@ def check_dose_response(theirs, result, genes):
     ]
 
 
+def benchmark_doses():
+    """A dose series of the vehicle and 5 half-log doses x 3 (seed 20261218), 600 genes
+    of which 40% respond, and the points of departure of its genes, from the best
+    curves of BMDS's models at 1.349 SD."""
+    cube, _ = simulate_dose_series(
+        [0.0, 0.01, 0.03, 0.1, 0.3, 1.0],
+        replicates=3,
+        cell_types=1,
+        cells=300.0,
+        n_genes=600,
+        responsive=0.4,
+        rng=20261218,
+    )
+    axis = DoseAxis("dose", unit="ug/kg", metric="administered")
+    result = dose_response(
+        cube,
+        Design(cube.samples, "~ 1"),
+        dose=axis,
+        models="epa",
+        bmr=BenchmarkResponse.sd(1.349),
+    )
+    return points_of_departure(result)
+
+
+def check_benchmark_doses(theirs, points):
+    """The drawn accumulation of plot_benchmark_doses against R's ecdf() of the same
+    BMDs times their number, and the rules' lines at the summary's values."""
+    ax = plotting.plot_benchmark_doses(points, "cell_type_1", ax=axes())
+    (line,) = artists(ax, "accumulation")
+    # The first vertex starts the steps at 0 at the lowest BMD.
+    x, y = line.get_xdata()[1:], line.get_ydata()[1:]
+    summary = points.summary
+    values = np.asarray(summary["point_of_departure"])
+    expected = np.sort(values[np.isfinite(values)])
+    drawn = np.sort([a.get_xdata()[0] for a in artists(ax, "point_of_departure")])
+    return [
+        row(
+            "benchmark doses: the accumulation's steps, at each distinct BMD",
+            "R ecdf() knots",
+            scaled(x, column(theirs["ecdf_x"])),
+            EXACT,
+        ),
+        row(
+            "benchmark doses: the genes with a BMD at or below each step",
+            "R ecdf() times the genes",
+            scaled(y, column(theirs["ecdf_y"])),
+            EXACT,
+        ),
+        row(
+            "benchmark doses: a line at each rule's point of departure",
+            "the summary of points_of_departure",
+            bool(np.array_equal(drawn, expected)),
+            None,
+        ),
+    ]
+
+
 def matrix_of(values, rows):
     """R's genes x doses matrix, which jsonlite writes as rows."""
     return np.array(values, dtype=float).reshape(rows, -1)
@@ -1115,6 +1183,8 @@ def main():
     speckle = run_r(R_SPECKLE, {"cells.json": labels}, "SPECKLE_RSCRIPT")
 
     dose_cube, dose_result, dose_genes = dose_series()
+    points = benchmark_doses()
+    bmds = np.asarray(points.table("cell_type_1", "genes")["bmd"], dtype=float)
     dose = run_r(
         R_DOSE,
         {
@@ -1125,6 +1195,7 @@ def main():
                 "df": dose_result.spline_basis.df,
                 "genes": dose_genes,
                 "parameters": ll4_parameters(dose_result, dose_genes),
+                "bmds": bmds.tolist(),
             }
         },
         "RSCRIPT",
@@ -1145,6 +1216,7 @@ def main():
     rows += check_forests(ref, metas, features)
     rows += check_composition(ref, composition_data)
     rows += check_dose_response(dose, dose_result, dose_genes)
+    rows += check_benchmark_doses(dose, points)
     print("| check | reference | metric | value | tolerance | result |")
     print("| --- | --- | --- | --- | --- | --- |")
     for line in rows:

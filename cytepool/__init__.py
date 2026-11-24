@@ -35,9 +35,14 @@ question they answer, the default first:
   :class:`DoseResponseResult`, with the candidate shapes of its MCP step, the test of
   MCP-Mod (multiple comparison procedure and modelling), :class:`CandidateShapes`,
   and with the change from the vehicle that defines each gene's benchmark dose,
-  :class:`BenchmarkResponse`; whether its true doses pass more genes through its gate
-  than permuted doses, :func:`permutation_check`, :class:`PermutationCheck`; simulated
-  dose series with known curves, :func:`simulate_dose_series`, :class:`DoseTruth`.
+  :class:`BenchmarkResponse`; at what dose each cell type responds, from the
+  benchmark doses of its genes, :func:`points_of_departure`,
+  :class:`PointsOfDeparture`, and gene sets' benchmark doses,
+  :func:`gene_set_benchmark_doses`; whether its true doses pass more genes through
+  its gate, or give lower points of departure, than permuted doses,
+  :func:`permutation_check`, :class:`PermutationCheck`;
+  simulated dose series with known curves, :func:`simulate_dose_series`,
+  :class:`DoseTruth`.
 
 The building blocks, which work on arrays, are in ``cytepool.stats`` (linear and
 mixed models, empirical Bayes moderation, voom, count models, multiple testing,
@@ -111,6 +116,11 @@ from .simulated_dose_series import DoseTruth, simulate_dose_series  # noqa: E402
 from .study_results import StudyResults, analyse_each_study  # noqa: E402
 from .sumrank_across_studies import SumRankResult, sumrank  # noqa: E402
 from .table import Table  # noqa: E402
+from .transcriptomic_points_of_departure import (  # noqa: E402
+    PointsOfDeparture,
+    gene_set_benchmark_doses,
+    points_of_departure,
+)
 from .variance_components import (  # noqa: E402
     VariancePartitioningResult,
     variance_partitioning,
@@ -193,6 +203,9 @@ __all__ = [
     "DoseResponseResult",
     "CandidateShapes",
     "BenchmarkResponse",
+    "points_of_departure",
+    "PointsOfDeparture",
+    "gene_set_benchmark_doses",
     "permutation_check",
     "PermutationCheck",
     "simulate_dose_series",

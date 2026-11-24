@@ -37,6 +37,7 @@ from cytepool import (
     DifferentialExpressionResult,
     DoseAxis,
     MetaAnalysisResult,
+    PointsOfDeparture,
     StudyResults,
     Table,
     analyse_each_study,
@@ -1414,6 +1415,116 @@ def dose_result(placement: str = "own_group") -> Any:
 def top_genes(result: Any, n: int) -> list[str]:
     table = result.table("cell_type_1", "spline")
     return table.sort("p_value")["feature_id"][:n].tolist()
+
+
+def hand_points(
+    bmds: list[float], rules: list[tuple[str, float, str]]
+) -> PointsOfDeparture:
+    """Points of departure of one cell type built by hand: its genes' BMDs, each rule's
+    value and status, and doses 0, 1, 3 and 10 mg/kg."""
+    n = len(bmds)
+    genes = Table(
+        {
+            "feature_id": [f"g{i}" for i in range(n)],
+            "n_features": np.ones(n, dtype=np.int64),
+            "bmd": bmds,
+            "bmdl": [b / 2 for b in bmds],
+            "bmdu": [b * 2 for b in bmds],
+        }
+    )
+    summary = Table(
+        {
+            "group_id": ["liver"] * len(rules),
+            "rule": [rule for rule, _, _ in rules],
+            "point_of_departure": [value for _, value, _ in rules],
+            "status": [status for _, _, status in rules],
+        }
+    )
+    provenance = {
+        "result": {"unit": "mg/kg"},
+        "groups": [
+            {"group_id": "liver", "analysed": True, "doses": [0.0, 1.0, 3.0, 10.0]}
+        ],
+    }
+    return PointsOfDeparture(summary, {("liver", "genes"): genes}, provenance)
+
+
+def test_plot_benchmark_doses_draws_the_accumulation() -> None:
+    # BMDs 0.5, 1, 1, 2 and 4: the steps rise from 0 at 0.5 to 1, 3 at the tie at 1,
+    # 4 and 5; a line at each rule with a value, dotted for NTP's limit; the positive
+    # doses as ticks.
+    points = hand_points(
+        [2.0, 1.0, 0.5, 4.0, 1.0],
+        [
+            ("ntp_2018", 0.1, "below a tenth of the lowest dose"),
+            ("etap_2024", 0.4, "below the lowest dose"),
+            ("25th_gene", float("nan"), "no value"),
+            ("first_mode", 1.2, "within the doses"),
+        ],
+    )
+    ax = plotting.plot_benchmark_doses(points, ax=axes())
+    (line,) = artists(ax, "accumulation")
+    assert_array_equal(line.get_xdata(), [0.5, 0.5, 1.0, 2.0, 4.0])
+    assert_array_equal(line.get_ydata(), [0, 1, 3, 4, 5])
+    assert line.get_drawstyle() == "steps-post"
+    lines = artists(ax, "point_of_departure")
+    assert [a.get_xdata()[0] for a in lines] == [0.1, 0.4, 1.2]
+    assert [a.get_linestyle() for a in lines] == [":", "--", "--"]
+    (ticks,) = artists(ax, "doses")
+    assert_array_equal(ticks.get_xdata(), [1.0, 3.0, 10.0])
+    labels = [text.get_text() for text in ax.get_legend().get_texts()]
+    assert labels == [
+        "Genes (5)",
+        "ntp_2018: < 0.1 mg/kg",
+        "etap_2024: 0.4 mg/kg",
+        "first_mode: 1.2 mg/kg",
+        "25th_gene: no value",
+    ]
+    assert ax.get_xscale() == "log" and ax.get_title() == "liver"
+    assert "mg/kg" in ax.get_xlabel()
+
+
+def test_plot_benchmark_doses_names_rules_of_equal_value_together() -> None:
+    # The 5th percentile and the lowest consistent response dose share a value: one
+    # line each, in one hue, under one legend entry; a rule without a value has an
+    # entry without a line.
+    points = hand_points(
+        [0.5, 1.0, 2.0],
+        [
+            ("5th_percentile", 0.5, "below the lowest dose"),
+            ("first_mode", float("nan"), "no value"),
+            ("lowest_consistent_response_dose", 0.5, "below the lowest dose"),
+            ("25th_gene", 2.0, "within the doses"),
+        ],
+    )
+    ax = plotting.plot_benchmark_doses(points, ax=axes())
+    lines = artists(ax, "point_of_departure")
+    assert [a.get_xdata()[0] for a in lines] == [0.5, 0.5, 2.0]
+    assert lines[0].get_color() == lines[1].get_color() != lines[2].get_color()
+    legend = ax.get_legend()
+    labels = [text.get_text() for text in legend.get_texts()]
+    assert labels == [
+        "Genes (3)",
+        "5th_percentile and lowest_consistent_response_dose: 0.5 mg/kg",
+        "25th_gene: 2 mg/kg",
+        "first_mode: no value",
+    ]
+    handle = legend.legend_handles[-1]
+    assert (
+        handle.get_color() == "none"
+        and legend.get_texts()[-1].get_fontweight() != "bold"
+    )
+
+
+def test_plot_benchmark_doses_refuses_what_it_cannot_draw() -> None:
+    with pytest.raises(TypeError, match="points must be a PointsOfDeparture"):
+        plotting.plot_benchmark_doses(object())  # type: ignore[arg-type]
+    with pytest.raises(ValueError, match="no gene entered the rules of 'liver'"):
+        plotting.plot_benchmark_doses(hand_points([], []), "liver", ax=axes())
+    with pytest.raises(KeyError, match="no cell type 'kidney'"):
+        plotting.plot_benchmark_doses(hand_points([1.0], []), "kidney", ax=axes())
+    with pytest.raises(TypeError, match="ax must be a matplotlib Axes"):
+        plotting.plot_benchmark_doses(hand_points([1.0], []), ax=1)  # type: ignore[arg-type]
 
 
 @pytest.mark.parametrize("placement", ["own_group", "on_axis"])

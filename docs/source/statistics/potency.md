@@ -1,10 +1,10 @@
 ---
-description: Benchmark doses with one-sided 95% profile-likelihood bounds, the checks of guidance and NTP's and ETAP's workflows; EC50s with two-sided 95% intervals, Hill slopes and plateaus.
+description: Benchmark doses with profile-likelihood bounds, the checks of guidance and NTP's and ETAP's workflows; EC50s with intervals, Hill slopes and plateaus; gene-set BMDs and points of departure.
 ---
 
 # Potency and points of departure
 
-[Dose response](dose_response.md) fitted curves of named models to each gene's dose groups. A curve says what shape a response takes; a toxicologist also asks at which dose the response reaches a size that matters, and reads that dose as a benchmark dose (BMD): the dose at which the curve's change from its level at dose 0 reaches a stated benchmark response (BMR), with a lower bound (BMDL) and an upper bound (BMDU) [@crump1984; @usepa2012]. {api}`dose_response` with `bmr` computes BMDs for every gene with a curve in each cell type, and {api}`benchmark_doses` for curves fitted outside a cube; [Dose response per cell type](../guides/dose_response.ipynb) runs both on a simulated series. The lowest dose that a test calls against the vehicle answers a neighbouring question, at an error rate and without a curve ([Choosing a method](choosing_a_method.md#from-which-dose)). A pharmacologist reads the same curve as its potency, steepness and efficacy: the EC50, the dose of half the curve's full change, with its interval, the Hill slope and the plateaus ([EC50s, Hill slopes and plateaus](#ec50s)); a BMD is the dose of a stated change.
+[Dose response](dose_response.md) fitted curves of named models to each gene's dose groups. A curve says what shape a response takes; a toxicologist also asks at which dose the response reaches a size that matters, and reads that dose as a benchmark dose (BMD): the dose at which the curve's change from its level at dose 0 reaches a stated benchmark response (BMR), with a lower bound (BMDL) and an upper bound (BMDU) [@crump1984; @usepa2012]. {api}`dose_response` with `bmr` computes BMDs for every gene with a curve in each cell type, and {api}`benchmark_doses` for curves fitted outside a cube; [Dose response per cell type](../guides/dose_response.ipynb) runs both on a simulated series. The lowest dose that a test calls against the vehicle answers a neighbouring question, at an error rate and without a curve ([Choosing a method](choosing_a_method.md#from-which-dose)). A pharmacologist reads the same curve as its potency, steepness and efficacy: the EC50, the dose of half the curve's full change, with its interval, the Hill slope and the plateaus ([EC50s, Hill slopes and plateaus](#ec50s)); a BMD is the dose of a stated change. {api}`points_of_departure` reads one potency per cell type from the BMDs of its genes, a transcriptomic point of departure, under the documents' gene-set rules and rules on the distribution of the BMDs ([Points of departure](#points-of-departure)).
 
 (benchmark-doses)=
 ## Benchmark doses
@@ -137,6 +137,9 @@ In the hepatocytes of the example, 59 of the 873 genes with a mean count of at l
 | model choice | the lowest AIC, counting the parameters not at a bound, among the models with a BMD, BMDL and BMDU, after leaving out a Hill fit whose k is below a third of the lowest dose (Sec. 3.4.5.3) | the lowest AIC, counting the parameters not at a bound, among the models with a BMD, BMDL and BMDU (p. 8) | ETAP: bestPolyTest 2; flagHillWithKParameter true, kParameterValue 3, bestModelSelectionWithFlaggedHill 2; NTP: bestPolyTest 2; flagHillWithKParameter false |
 | fit test | BMDS's test 4: the likelihood ratio of the curve against a mean for each dose group (Sec. 3.4.5.3) | as ETAP (p. 9) | fitPValue |
 | acceptance | BMD below the highest dose, fit p-value above 0.1 and BMD / BMDL below 20 (Sec. 3.4.5.3) | BMD, BMDL and BMDU computed, BMD below the highest dose, fit p-value above 0.1 and BMDU / BMDL below 40; a BMD more than 10-fold below the lowest dose is flagged and kept (pp. 8 to 9) | ETAP: categoryAnalysisConfigs: removeBMDGreaterHighDose true, bmdPValueCutoff 0.1, bmdBMDLRatioMin 20; NTP: categoryAnalysisConfigs: removeBMDGreaterHighDose true, bmdPValueCutoff 0.1, bmduBMDLRatioMin 40 |
+| one gene per feature | applied by points_of_departure: each feature takes one gene id from the id column, and the BMD, BMDL and BMDU of a gene's accepted features are averaged (Sec. 3.4.5.4) | as ETAP (p. 9; averaging, BMDExpress 2) | categoryAnalysisConfigs: removePromiscuousProbes true; a gene's probes averaged |
+| gene-set roll-up | applied by points_of_departure: GO biological process classes of at least 3 accepted genes, each with the median BMD and BMDL of its genes (Sec. 3.4.5.4) | applied by points_of_departure: gene sets of at least 3 accepted genes and at least 5% of their annotated genes are active, each with the median BMD, BMDL and BMDU of its genes (p. 9) | category analysis: median BMD, BMDL and BMDU per category |
+| point of departure | applied by points_of_departure: the median BMDL of the class of lowest median BMD, ties broken by the lowest median BMDL, then the most genes, then the highest coverage; no value when that median BMD lies more than 3-fold below the lowest dose (Sec. 3.4.5.5) | applied by points_of_departure: the median BMD of the active set of lowest median BMD; below a tenth of the lowest dose it is reported as below that tenth, without BMDL or BMDU (pp. 3, 9 and 11) |  |
 
 `rules()` gives these settings with their sources, and for a cell type what each step found there. NTP 2018 leaves the prefilter's thresholds to each platform, and the NTP rule set takes those of NTP's study of the S1500+ platform [@gwinn2020], which match ETAP's: a p-value of [Williams' trend test](dose_response.md#williams-trend-test) below 0.05 on 10,000 permutations, and a 1.5-fold change. Where neither states a setting, it takes ETAP's, since ETAP states that its steps are consistent with NTP 2018. ETAP states no number of permutations; at 10,000, a p-value near 0.05 has a Monte Carlo SD of about 0.003.
 
@@ -148,7 +151,7 @@ In the hepatocytes of the example, 59 of the 873 genes with a mean count of at l
 
 The table `"rule_set"` has one row per gene the rule set kept, with the steps' statistics, the gene's model, its BMD and bounds at the document's BMR, the document's checks that the BMD fails and whether it is `accepted`; {api}`DoseResponseResult` lists the columns. The tables `"curves"` and `"benchmark_doses"` hold the rule set's curves of the genes that pass its prefilter. With `model=`, {api}`plot_dose_response` draws those curves over the means of the rule set's log2(CPM + 1) values, where the spline's figure draws the analysis's values. For curves fitted outside a cube with `models="bmdexpress"`, {api}`benchmark_doses` with `model="ntp_2018"` or `"etap_2024"` makes the document's choice, and {api}`BenchmarkDoses.accepted` gives its acceptance. A cell type where no gene passes the ANOVA pre-modelling test is inactive, as both documents state, and its table keeps the ANOVA columns alone. ETAP's minimums leave out a dose level of fewer than 2 passing samples and do not model a cell type of fewer than 3 passing vehicle samples. A cell type left with fewer than 3 dose groups is not modelled either, since the smallest model, a line, needs a spare group; one with a sample that has no counts in the genes the rule set keeps is not analysed, and its status names the sample, which ETAP's checks of sample quality would have removed. The summary's counts of each step are NaN where the step did not run.
 
-The rule sets read each cell type's counts, as BMDExpress reads a platform's, so they leave out the analysis's TMM factors, sample weights and moderated variances, and they analyse one data set, such as the samples of one sex: a design of other terms is refused. Where many genes rise with dose, they take a larger share of each profile's counts, so the counts per million of the others fall along the doses, a trend that Williams' trend test reads and the gate's TMM factors remove ([Dose response per cell type](../guides/dose_response.ipynb)). Steps the documents name that CytePool does not apply are listed by `rules()` with the reason: the samples' sequencing quality and outliers, which belong to pooling; one gene per feature, since a cube's features are its genes; NTP's calibration of the prefilter on vehicle controls of each platform, which pseudobulk profiles lack; and models without a spare dose group, which CytePool does not fit [@ringblom2014].
+The rule sets read each cell type's counts, as BMDExpress reads a platform's, so they leave out the analysis's TMM factors, sample weights and moderated variances, and they analyse one data set, such as the samples of one sex: a design of other terms is refused. Where many genes rise with dose, they take a larger share of each profile's counts, so the counts per million of the others fall along the doses, a trend that Williams' trend test reads and the gate's TMM factors remove ([Dose response per cell type](../guides/dose_response.ipynb)). Steps the documents name that CytePool does not apply are listed by `rules()` with the reason: the samples' sequencing quality and outliers, which belong to pooling; ETAP's flag of a gene whose probes conflict, which changes no value, and its GO level of a tie, which a collection of gene sets lacks; NTP's calibration of the prefilter on vehicle controls of each platform, which pseudobulk profiles lack; and models without a spare dose group, which CytePool does not fit [@ringblom2014].
 
 (bmds-recommended-model)=
 ## BMDS's recommended model
@@ -226,6 +229,180 @@ The intervals need replicates within dose groups. {api}`ec50s` refuses them for 
 
 drc's `ED(interval = "delta")` gives an interval symmetric on the dose scale, whose lower end fell below 0 for 2 of the 7 genes of the validation where drc reached CytePool's fit, and the `"fls"` interval of its `LL2.4`, back-transformed from the log scale, rests on the same delta method ([Validation](../validation.md#validation-ec50)); pertpy returns an EC50 with a standard error and no interval. On curves with normal errors that the log-logistic model fits exactly, at 9 dose groups with 2 or 3 replicates, the intervals held the true EC50 in 92.7% to 93.2% of genes for an EC50 midway along the doses, below the 95% they claim, and in 95.2% to 95.7% for one near the top dose. On simulated series of counts, 69% of the intervals of Hill genes with a true EC50 within the doses were open at an end at 3 replicates and 75% at 2, and an open end holds every EC50 beyond it; the closed intervals held the true EC50 in 91.2% of genes at 3 replicates and 92.9% at 2, and those of genes that pass the gate with two doses beyond each bend in 91.2% and 91.7%, each with a standard error of 2 to 3 points ([Validation](../validation.md#validation-dose-response-calibration)).
 
+(gene-set-benchmark-doses)=
+## Gene-set benchmark doses
+
+At what dose does a pathway respond? NTP 2018 and ETAP roll the BMDs of the accepted genes up into gene sets, Gene Ontology biological processes in ETAP, and give each set the median BMD, BMDL and BMDU of its genes [@ntp2018; @usepa2024]. {api}`gene_set_benchmark_doses` rolls up any table of gene BMDs, such as a bulk analysis's or BMDExpress's export, given the ids of every gene measured; {api}`points_of_departure` rolls up the genes of each cell type ([Points of departure](#points-of-departure)), and {api}`PointsOfDeparture.table` gives a cell type's roll-up as `"gene_sets"`.
+
+- **One gene per feature.** Each feature takes one gene id, from a column of the cube's features such as `symbol`, and features that share an id are averaged into one gene, as ETAP averages the BMD and BMDL of a gene's valid probes (Sec. 3.4.5.4) and BMDExpress the BMD, BMDL and BMDU of a gene's probes. A feature therefore never maps to several genes, NTP's condition for a probe to enter (p. 9).
+- **Coverage.** A set's coverage is the share of its measured genes that entered, `n_genes` / `n_genes_measured`: NTP's share of the "total annotated gene number", which BMDExpress counts on the platform, "All Genes (Platform)". In a cube the measured genes are the features with an id, so a gene that a cell type's filter removed, such as one with too few counts, still counts in the denominator and lowers the coverage, as a platform's genes that a study does not detect do.
+- **The documents' criteria.** NTP calls a set active with at least 3 genes and at least 5% coverage (`active_ntp_2018`); ETAP keeps classes of at least 3 genes (`active_etap_2024`).
+- **Medians.** The median of an even number of genes is the mean of the two middle values, as BMDExpress's category analysis computes it.
+
+On the ETAP run of the [rule sets' example](#rule-sets), with gene sets built from the simulation's truth, since its genes carry no annotation:
+
+```python
+# Gene sets: the hepatocytes' responding genes in sets of 10 by true BMD, each with
+# 20 flat genes, and 150 sets of 30 genes drawn at random.
+genes = truth.table("hepatocyte")
+ids = np.array(genes["feature_id"].tolist())
+true_bmd = np.asarray(genes["bmd_expression_sd"])
+responding = ids[np.argsort(true_bmd)][: int(np.isfinite(true_bmd).sum())]
+flat = ids[np.asarray(genes["max_log2_change"]) == 0]
+rng = np.random.default_rng(3)
+pathways = {
+    f"responding_{k}": [
+        *responding[10 * k : 10 * k + 10],
+        *rng.choice(flat, 20, replace=False),
+    ]
+    for k in range(responding.size // 10)
+}
+pathways |= {
+    f"random_{k}": list(rng.choice(ids, 30, replace=False)) for k in range(150)
+}
+
+# The genes that ETAP accepted in the hepatocytes, rolled up into the sets.
+accepted = etap.table("hepatocyte", "rule_set")
+accepted = accepted.filter(accepted["accepted"])
+sets = cp.gene_set_benchmark_doses(
+    accepted, pathways, measured_genes=cube.features["feature_id"]
+)
+```
+
+The table needs the columns `bmd`, `bmdl` and `bmdu`, so rename those of an export from another program first: BMDExpress's are `Best BMD`, `Best BMDL` and `Best BMDU`. Give infinity for a BMDU that the search did not reach, and leave out genes without a BMDL, as NTP's and ETAP's filters do. Sets without a measured gene are left out, so a collection as large as GO's runs on a targeted panel such as S1500+, and the provenance counts the sets given and those kept. The table has one row per set that holds a gene that entered, ordered by median BMD, then median BMDL, then more genes, then higher coverage, the order of ETAP's choice:
+
+| Column | What it holds |
+| --- | --- |
+| `gene_set` | The set |
+| `n_genes`, `n_genes_measured`, `percent_coverage` | The set's genes that entered, its measured genes, and 100 times their ratio |
+| `median_bmd`, `median_bmdl`, `median_bmdu` | The medians of its genes' BMD, BMDL and BMDU |
+| `active_ntp_2018`, `active_etap_2024` | Whether the set meets each document's criteria |
+| `genes` | Its genes that entered, joined by "; " |
+| `below_a_tenth_of_lowest_dose` | In a cell type's table, whether NTP reports the set's median BMD as below a tenth of the cell type's lowest positive dose |
+
+A gene-set BMD rolls up the BMDs of genes that respond one by one. A set scored in each sample and tested along dose as a signature has a curve of its own ([Signatures along dose](dose_response.md#dose-response-signatures)): roll up the genes' BMDs to compare with the documents and with BMDExpress, and score the set to ask whether the set responds as a whole, which includes sets whose genes each change too little to pass alone. {api}`points_of_departure` refuses a result of scores, whose curves are one per set already.
+
+(points-of-departure)=
+## Points of departure
+
+At what dose does a cell type respond? A toxicologist reports one potency per tissue, the transcriptomic point of departure (tPOD), read from the BMDs of its genes by a rule: the most sensitive gene set in NTP 2018 and ETAP [@ntp2018; @usepa2024], or a low quantile or the first mode of the BMDs [@reardon2023]. Seven rules applied to the same BMDs differed by a median of 0.84 to 1.87 log10 units per chemical across five groups of data sets [@reardon2023], so {api}`points_of_departure` reads six of them side by side in each cell type, on the same genes. On the ETAP run of the [rule sets' example](#rule-sets), with the gene sets of [Gene-set benchmark doses](#gene-set-benchmark-doses):
+
+```python
+pods = cp.points_of_departure(etap, gene_sets=pathways, study_rule="lowest", rng=3)
+print(pods)
+```
+
+```text
+PointsOfDeparture of 3 cell types, doses in ug/kg; genes accepted by the rule
+    set etap_2024
+  1,000 random collections of the gene sets, seed 3
+  hepatocyte: 59 genes
+    ntp_2018: 0.0244 (set random_76); random collections 0.0374, 100% with a
+              value, p = 0.26
+    etap_2024: 0.00444 (set random_76); random collections 0.0155, 100% with a
+               value, p = 0.039
+    5th_percentile: 0.0217
+    25th_gene: 2.42
+    first_mode: 7.03 (59 genes in its peak)
+    lowest_consistent_response_dose: 0.988
+  stellate: 34 genes
+    ntp_2018: 0.105 (set responding_10); random collections 0.0222, 100% with a
+              value, p = 0.77
+    etap_2024: 0.0238 (set responding_10); random collections 0.0093, 100% with
+               a value, p = 0.68
+    5th_percentile: 0.0108
+    25th_gene: 4.53
+    first_mode: 0.0174 (7 genes in its peak)
+    lowest_consistent_response_dose: 0.233
+  cholangiocyte: not analysed: the cell type was refused: no vehicle sample is
+                 left (3 vehicle samples left out); compare the doses with each
+                 other with limma_voom
+  study, by the lowest cell type:
+    ntp_2018: 0.0244 in hepatocyte (2 of 3 cell types compared)
+    etap_2024: 0.00444 in hepatocyte (2 of 3 cell types compared)
+    5th_percentile: 0.0108 in stellate (2 of 3 cell types compared)
+    25th_gene: 2.42 in hepatocyte (2 of 3 cell types compared)
+    first_mode: 0.0174 in stellate (2 of 3 cell types compared)
+    lowest_consistent_response_dose: 0.233 in stellate (2 of 3 cell types
+        compared)
+```
+
+The genes that enter are, under a rule set, those that its table `"rule_set"` accepts at the document's BMR ([NTP's and ETAP's rule sets](#rule-sets)), and otherwise those that pass the gate whose BMD at the first BMR lies below the top dose, whose fit p-value, BMDS's test 4, lies above 0.1 and whose BMDL lies above 0: the checks that both documents make, with a BMDL of 0 read as a bound beyond the search rather than an estimate. The rules:
+
+| Rule | The point of departure | Genes it needs | Source |
+| --- | --- | --- | --- |
+| `"ntp_2018"` | The median BMD of the active set of lowest median BMD; a median below a tenth of the lowest positive dose is reported as below that tenth, without BMDL or BMDU | 3 in a set, with 5% coverage | @ntp2018, pp. 3, 9 and 11 |
+| `"etap_2024"` | The median BMDL of the set of 3 genes or more of lowest median BMD, ties broken by the lowest median BMDL, then the most genes, then the highest coverage; no value when that median BMD lies more than 3-fold below the lowest positive dose | 3 in a set | @usepa2024, Sec. 3.4.5.5 |
+| `"5th_percentile"` | One gene's BMD: the gene at the 0-based rank floor(0.05 n) of the n BMDs in ascending order, CytePool's reading of Reardon et al.'s floor(0.05 n), which does not say where counting starts | 25 | @reardon2023 |
+| `"25th_gene"` | The 25th lowest BMD | 25 | @reardon2023 |
+| `"first_mode"` | The first local maximum of the Gaussian kernel density of the log10 BMDs, with Silverman's bandwidth, R's `bw.nrd0`; the genes of its peak are those below the density's next minimum | 25 | @reardon2023 |
+| `"lowest_consistent_response_dose"` | The BMDs in ascending order, split wherever one is at least 1.66 times the one below it; the lowest BMD of the largest group, the lower group on a tie | 25 | @crizer2021, as @reardon2023 modified it |
+
+`rules` names some of them; by default every rule runs, the two gene-set rules only with `gene_sets`. NTP states no rule for tied sets, so its sets are ordered as ETAP orders them, which cannot change the value, since tied sets share their median BMD; the summary names the chosen set with any sets still tied with it, joined by "; ". The four rules without gene sets need 25 genes, the minimum @costa2024 set for the first mode and the percentiles, which CytePool extends to the lowest consistent response dose: below 20 genes, the 5th percentile would be the lowest BMD.
+
+{api}`PointsOfDeparture.summary` has one row per cell type and rule, with the value, its `status`, the `reason` for no value, the cell type's genes that entered (`n_genes_entered`), the chosen set and its medians, the sets that met the rule's criteria (`n_active_gene_sets`), the genes of the first mode's peak (`n_genes_in_first_mode`), the cell type's lowest and top doses, and what random gene sets give ([Random gene sets](#random-gene-sets)); {api}`PointsOfDeparture.table` with `"genes"` lists the genes that entered with their BMDs. The printout counts the features that entered without an id in `id_column`, which are left out, and the genes averaged from several features. Each value has a status:
+
+| `status` | `point_of_departure` |
+| --- | --- |
+| `"within the doses"` | from the lowest positive dose up to the top dose |
+| `"below the lowest dose"` | below the lowest positive dose, an extrapolation from the curves |
+| `"below a tenth of the lowest dose"` | NTP's report of a median BMD below a tenth of the lowest positive dose, given as that tenth, a limit |
+| `"no value"` | NaN: too few genes or sets, ETAP's case of a median BMD more than 3-fold below the lowest dose, or no gene entered, as in a cell type that a rule set finds inactive |
+| `"not analysed"` | NaN: the cell type has no BMDs to read, such as one refused or one without a gate |
+
+In the hepatocytes of the example, 59 genes entered, and the six values span 3.2 log10 units, from 0.00444 ug/kg under ETAP's rule, a median BMDL below the lowest dose of 0.01 ug/kg, to 7.03 ug/kg under the first mode. The 5th percentile, 0.0217, and NTP's rule, 0.0244, read the low end of the BMDs; the lowest consistent response dose, 0.988, the 25th gene, 2.42, and the first mode read their bulk. Both gene-set rules chose `random_76`, one of the random sets, which holds 3 of the 59 genes, 10% of its 30 genes, among the 47 sets that hold 3 genes or more.
+
+{api}`plot_benchmark_doses` draws a cell type's genes as they accumulate along dose, the number of genes whose BMD lies at or below each dose, with each rule's value as a vertical line named in the legend with its value, so that six lines stay legible; NTP's limit is dotted:
+
+```python
+from cytepool.plotting import plot_benchmark_doses
+
+ax = plot_benchmark_doses(pods, "hepatocyte")
+```
+
+The distribution rules fall where the steps reach their gene: the 5th percentile where the count reaches floor(0.05 n) + 1, the 25th gene where it reaches 25. NTP's line lies at its set's median BMD, wherever along the steps the set's genes lie, and ETAP's at the set's median BMDL, which can lie left of every gene's BMD. Rules of equal value share a line's hue and a legend entry, and a rule without a value has an entry that says so.
+
+(random-gene-sets)=
+## Random gene sets
+
+Does a gene-set point of departure say more than the distribution of the BMDs? Random gene sets built to the sizes of real sets gave points of departure within a median absolute fold change of 1.3 to 1.4 of the real sets' under NTP's criteria of 3 genes and 5% coverage [@costa2024]: the lowest median among many sets follows the low end of the BMDs, whatever genes the sets hold. Beside each gene-set rule, {api}`points_of_departure` reads the same rule in random collections, 1,000 by default (`n_random_collections`), which keep the number of sets and each set's measured genes and draw the genes at random, as @costa2024 built theirs:
+
+- each set of a collection draws its measured genes from the measured genes of any set, a pool that @costa2024 do not name and CytePool chooses, so it holds a hypergeometric number k of the K genes that entered among them, and those k are drawn uniformly from the K: the law of drawing the set's genes and keeping those that entered, at the cost of the k alone;
+- the rule reads the collection as it reads the real sets, NTP's coverage and limit and ETAP's case of no value included;
+- each cell type draws from the seed and the CRC-32 of its name, so its collections depend neither on the other cell types nor on the order of the features.
+
+The summary gives `random_collections_point_of_departure`, the median of the collections' values where at least half of them give one, as @costa2024 report it, which can be NTP's limit of a tenth of the lowest dose; `share_of_random_collections_with_a_value`; and `random_collections_p_value`, (1 + b) / (1 + R) for the b of the R collections whose value is at most the real one. A collection without a value counts as above every value. A collection whose lowest median BMD lies more than 3-fold below the lowest dose, ETAP's case of no value, counts as below every value, since its sets are more potent than any value; a real set in that case gets the share of collections in it as its p-value. A small p-value says that random sets of the same sizes rarely give a value as low; a large one says that random sets of those sizes often give a value as low. The p-value tests a value against random sets, not a set's biology: a set can hold a few genes of low BMD by chance. In the hepatocytes of the example, random collections gave NTP's value of 0.0244 or lower in about a quarter of draws (median 0.0374, p = 0.26), as expected of a set drawn at random; ETAP's value, the same set's median BMDL of 0.00444, lay below most draws' (median 0.0155, p = 0.039), so a low p-value can come from a set drawn at random too.
+
+(point-of-departure-checks)=
+## Check a point of departure against the top dose and against noise
+
+Does a point of departure depend on the top dose, and could it come from noise? The top dose moves the rules that read the bulk of the BMDs: in two HepaRG data sets, cyclophosphamide's 5th-percentile tPOD was 0.013 µM from 14 genes at a top concentration of 300 µM, and 804 µM from 394 genes at 10,000 µM [@reardon2023]. With `without_top_dose=True`, {api}`points_of_departure` runs the analysis again without each cell type's top dose, with every setting of the result, and gives the points of departure of those runs as `without_top_dose`, a {api}`PointsOfDeparture` of their own, with statuses, genes and sets:
+
+```python
+top = cp.points_of_departure(
+    etap, gene_sets=pathways, without_top_dose=True, n_random_collections=0
+)
+moved = top.without_top_dose.summary
+```
+
+Each cell type drops its own top dose, the highest dose of its curves, so the stellate cells, whose dose group at 30 ug/kg kept too few cells, drop 10 ug/kg; a cell type needs 3 treated doses, and a recorded `spline_df` must fit the doses left. In the example, without 30 ug/kg the hepatocytes' 46 genes moved the 25th gene from 2.42 to 0.562, the first mode from 7.03 to 0.056 and the lowest consistent response dose from 0.988 to 0.0114, while NTP's rule moved from 0.0244 to 0.0357: the rules that read the bulk of the BMDs follow the doses tested. The first mode's peak held all 59 genes with the top dose and 17 of the 46 without it, so a small group of low BMDs became the first mode.
+
+{api}`permutation_check` takes a {api}`PointsOfDeparture` and asks whether the true doses give lower points of departure than permuted ones. Each run analyses the cell type again on permuted doses, with every setting of the result, and reads the same rules with the same gene sets, without random collections; {api}`PermutationCheck.points_of_departure` gives for each cell type and rule the true value, how often the runs give one and the p-value (1 + b) / (1 + B), for the b of B runs whose value is at most the true one:
+
+```python
+check = cp.permutation_check(pods, n_permutations=20, groups="hepatocyte", rng=1)
+check.points_of_departure
+```
+
+In the hepatocytes, the gene-set rules gave a value in 1 of the 20 runs, above the true one, and the other rules in none, so each p-value is 1/21, the smallest that 20 runs can give. The runs count as random collections count ([Random gene sets](#random-gene-sets)): a run without a value above every value, and one where ETAP finds the lowest median BMD more than 3-fold below the lowest dose below every value. {api}`PermutationCheck.table` gives each run's `n_genes_entered`: under a rule set the genes it accepts, which can outnumber those the gate passes, and on the gate's path NaN for a run that stopped at the gate with some genes passing. On the gate's path a run whose gate passes fewer genes than the rules need, 3 for a gene-set rule and 25 for the others, stops at the gate; otherwise each run fits curves and bounds for its genes, about 30 s per 10,000 genes on two threads, and a rule set stops a run early only where its ANOVA pre-modelling test passes no gene. In vehicle-only data, BMDExpress's default prefilter gave a 25th-gene tPOD in 93% of runs at 4 mock doses of 6 samples [@lee2024]; on 100 simulated vehicle-only cell types of that design, no cell type got a point of departure by any rule on the gate's path and 3% to 4% under the rule sets, whose ANOVA pre-modelling test stops the others, while the documents' prefilter alone, Williams' trend test with a 1.5-fold change, passed 3 genes or more in every one ([Validation](../validation.md#validation-points-of-departure)).
+
+(study-point-of-departure)=
+## A value for the study
+
+How do cell types combine into one value? No document says. ETAP's rule across tissues and sexes is the nearest precedent: it takes the lowest median BMD across all tissues and both sexes, with the same ties, and that class's median BMDL [@usepa2024]. `study_rule="lowest"` applies that rule across cell types, and for the other rules takes the lowest cell type's value, the first in the result's order on a tie; NTP's rule takes the cell type whose chosen set has the lowest median BMD, with that cell type's limit. `study` has one row per rule with the value, its status, the cell type and set it comes from, `n_cell_types`, the cell types of the analysis, and `n_cell_types_compared`, the cell types whose chosen sets, or values for the other rules, the rule compared. In the example, the cholangiocytes were refused, so each rule compared 2 of the 3 cell types: the gene-set rules and the 25th gene took the hepatocytes' values, and the 5th percentile, the first mode and the lowest consistent response dose the stellate cells', at 0.0108, 0.0174 and 0.233 ug/kg.
+
+No value for the study is given by default. A minimum over more cell types is lower in expectation, so annotating more cell types lowers it even where the biology does not change, and the counts say over how many cell types the minimum ran. A cell type's point of departure applies a document's workflow to one stratum of the study; ETAP does not say whether an analysis per cell type counts as a modification of its standard methods, so report one as an analysis outside the standard methods, not as an ETAP.
+
 (potency-defaults)=
 ## Defaults and choices
 
@@ -236,6 +413,7 @@ drc's `ED(interval = "delta")` gives an interval symmetric on the dose scale, wh
 - **The search.** From a hundredth of the lowest positive dose to 50 times the top dose.
 - **Variance.** That of the curves: constant until simulations show that weighted fits keep their coverage ([Curves of named models](dose_response.md#dose-response-model-curves)). The curves are functions of dose, so the offset of a vehicle on the axis changes no BMD.
 - **EC50s.** Those of the set's Hill curve, for every gene it was fitted to, with two-sided 95% profile-likelihood intervals at GraphPad's F threshold, the Hill slope in GraphPad's sign, and two doses beyond each bend, the vehicle not counted, as the reporting rule. Intervals need replicates within dose groups; `intervals=False` gives the EC50s alone.
+- **Points of departure.** Every rule the inputs allow, side by side, since no rule is agreed; under a rule set the genes it accepts, and otherwise the genes that pass the gate with the documents' shared checks; 1,000 random collections beside the gene-set rules; no run without the top dose and no value for the study unless asked for.
 
 (potency-limits)=
 ## Limits and differences
@@ -258,11 +436,16 @@ drc's `ED(interval = "delta")` gives an interval symmetric on the dose scale, wh
 - **Steep curves.** The profile holds the slope at or below 18, as the fit does, where Prism's slope has no bound. For a step between two doses the data cannot place the EC50 within the gap: with an unbounded slope, every EC50 in the gap fits as well. The bounded slope cuts off the gap's outer parts, so a step between doses 3 and 10 got the interval [3.17, 9.54], and a true step just above dose 3 falls outside it. Where `hill_slope` sits at its bound, read the interval as at least the gap between the doses around the EC50.
 - **Thresholds of the two potencies.** Under constant variance BMD bounds read chi-square and EC50 intervals F, each as its community's tool reads it: BMDS for BMDs, Prism for EC50s. At few samples F's interval is the wider.
 - **drc.** drc's `LL.4` stopped below CytePool's maximum for 16 of 23 genes of the validation, 10 of them steep curves whose slope CytePool holds at its bound of 18 ([Validation](../validation.md#validation-ec50)).
+- **Rules of points of departure.** The rules read different parts of the BMDs, so their values differ by orders of magnitude on the same genes ([Points of departure](#points-of-departure)); give the rule with every value. Agreement is good only where the signal is strong: among molecules with at least 300 responsive probe sets, all rules agreed within 4-fold for 90% [@costa2024].
+- **Gene-set rules.** The lowest median among many sets follows the low end of the BMDs, so a gene-set point of departure depends on the number and sizes of the sets as much as on their genes; read the random collections beside it ([Random gene sets](#random-gene-sets)).
+- **The genes behind the distribution rules.** The 5th percentile, the 25th gene and the first mode depend on how many genes entered, which grows with the top dose and the replicates, so compare them between cell types or studies with the genes behind them.
+- **The first mode.** The bandwidth is R's default, Silverman's rule of thumb; @costa2024 took the Sheather-Jones bandwidth with a floor of 0.015 log10 units and a minimum density of 5.5%, whose scale the text does not state, so their first mode is not reproduced. A few genes can form the first mode, as Reardon et al.'s definition allows, and on measured data they often do: on CytePool's fits of the livers of DE-71 [@gwinn2020], the first mode was 0.282 mg/kg under NTP's rule set and 0.453 under ETAP's, below their 5th percentiles of 9.2 and 3.65, from a peak of [PEAK_NTP] of 416 genes and [PEAK_ETAP] of 464 ([Validation](../validation.md#validation-points-of-departure)). Read `n_genes_in_first_mode` beside the value.
+- **Cell types.** A point of departure per cell type applies a document's workflow to one stratum of the study, which no document addresses; it is not an ETAP ([A value for the study](#study-point-of-departure)).
 
 (potency-checks)=
 ## Checks and further reading
 
-Benchmark doses and their bounds are compared with DRomics, pybmds, scipy and mpmath, run as separate programs on the same inputs, and the flag sets with the same rules coded in R ([Validation](#validation-benchmark-doses)); their coverage of true BMDs is in [the calibration](#validation-dose-response-calibration). The rule sets are compared with BMDExpress 2.30.520 on the rat liver counts of @gwinn2020, and BMDS's recommended model with pybmds 25.2 ([Validation](#validation-toxicology-rule-sets)). EC50 intervals are compared with the documented profile computed by mpmath, the Hill slope's sign with drc and the map to GraphPad's equation with the equation itself ([Validation](#validation-ec50)).
+Benchmark doses and their bounds are compared with DRomics, pybmds, scipy and mpmath, run as separate programs on the same inputs, and the flag sets with the same rules coded in R ([Validation](#validation-benchmark-doses)); their coverage of true BMDs is in [the calibration](#validation-dose-response-calibration). The rule sets are compared with BMDExpress 2.30.520 on the rat liver counts of @gwinn2020, and BMDS's recommended model with pybmds 25.2 ([Validation](#validation-toxicology-rule-sets)). EC50 intervals are compared with the documented profile computed by mpmath, the Hill slope's sign with drc and the map to GraphPad's equation with the equation itself ([Validation](#validation-ec50)). The roll-up into gene sets is compared with BMDExpress's category analysis and DRomics, the rules and the study rule with the same rules coded in R, and the random collections with sets that R draws whole ([Validation](#validation-points-of-departure)).
 
 Further reading:
 
@@ -273,5 +456,6 @@ Further reading:
 - @efsa2022 gives EFSA's guidance on benchmark dose modelling and its indicators; @fieller1954 derived the exact bound of a ratio.
 - @neubig2003 define potency, efficacy and the Hill slope for pharmacology; @sebaugh2011 sets out how to estimate and report EC50s, and @sebaugh2003 defines the bend points.
 - @venzon1988 search for the ends of profile-likelihood intervals, as GraphPad Prism does [@graphpad2026].
+- @reardon2023 compared rules of transcriptomic points of departure on the same benchmark concentrations, @crizer2021 defined the lowest consistent response dose, and @costa2024 compared gene-set and distribution rules against random gene sets.
 
 [Gene-set tests](gene_set_tests.md) begins the part that turns the results for genes into results for pathways and regulators.

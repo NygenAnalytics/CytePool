@@ -80,6 +80,22 @@ N_PERMUTATIONS = 10_000
 2020), which ETAP does not state; at this many, a p-value near 0.05 has a Monte Carlo
 SD of about 0.003."""
 
+# The roll-up of accepted genes into gene sets and the point of departure (NTP 2018,
+# pp. 3 and 9; US EPA 2024 Sec. 3.4.5.4 and 3.4.5.5).
+FIT_P_VALUE = 0.1
+"""A BMD's fit p-value, BMDS's test 4, lies above this in both documents (NTP 2018,
+p. 9; US EPA 2024, Sec. 3.4.5.3), the check that the genes of a gate share."""
+SET_GENES = 3
+"""A gene set enters either document's choice with at least this many genes."""
+NTP_COVERAGE = 5
+"""NTP's active sets also hold at least this percentage of their annotated genes."""
+NTP_CENSORING = 10
+"""NTP reports a median BMD below the lowest dose divided by this as "<" that dose,
+without BMDL or BMDU."""
+ETAP_NO_VALUE = 3
+"""ETAP declares no value when the lowest median BMD lies below the lowest dose
+divided by this."""
+
 
 @dataclass(frozen=True)
 class Setting:
@@ -121,14 +137,6 @@ _BOUNDS = Setting(
     "BMDS 2's programs in BMDExpress 2.30.520, observed",
 )
 
-_ONE_GENE_PER_FEATURE = Setting(
-    "one gene per feature",
-    "not applied: a cube's features are taken as genes; map probes to genes and keep "
-    "one feature per gene before pooling",
-    "categoryAnalysisConfigs: removePromiscuousProbes",
-    f"{_NTP}, p. 9; {_ETAP}, Sec. 3.4.5.4",
-)
-
 _NO_SPARE_GROUP = Setting(
     "models without a spare dose group",
     "not fitted: a model of p mean parameters needs K - p >= 1 dose groups, where "
@@ -145,6 +153,16 @@ _PREFILTER_CALIBRATION = Setting(
     "",
     f"{_NTP}, p. 5",
 )
+
+_ONE_GENE = (
+    "applied by points_of_departure: each feature takes one gene id from the id "
+    "column, and the BMD, BMDL and BMDU of a gene's accepted features are averaged"
+)
+_ONE_GENE_BMDEXPRESS = (
+    "categoryAnalysisConfigs: removePromiscuousProbes true; a gene's probes averaged"
+)
+_ROLL_UP_BMDEXPRESS = "category analysis: median BMD, BMDL and BMDU per category"
+
 
 ETAP = RuleSet(
     name=ETAP_2024,
@@ -250,6 +268,29 @@ ETAP = RuleSet(
             "0.1, bmdBMDLRatioMin 20",
             f"{_ETAP}, Sec. 3.4.5.3",
         ),
+        Setting(
+            "one gene per feature",
+            _ONE_GENE,
+            _ONE_GENE_BMDEXPRESS,
+            f"{_ETAP}, Sec. 3.4.5.4",
+        ),
+        Setting(
+            "gene-set roll-up",
+            f"applied by points_of_departure: GO biological process classes of at "
+            f"least {SET_GENES} accepted genes, each with the median BMD and BMDL of "
+            "its genes",
+            _ROLL_UP_BMDEXPRESS,
+            f"{_ETAP}, Sec. 3.4.5.4",
+        ),
+        Setting(
+            "point of departure",
+            "applied by points_of_departure: the median BMDL of the class of lowest "
+            "median BMD, ties broken by the lowest median BMDL, then the most genes, "
+            "then the highest coverage; no value when that median BMD lies more than "
+            f"{ETAP_NO_VALUE}-fold below the lowest dose",
+            "",
+            f"{_ETAP}, Sec. 3.4.5.5",
+        ),
     ),
     not_applied=(
         Setting(
@@ -265,7 +306,21 @@ ETAP = RuleSet(
             "",
             f"{_ETAP}, Sec. 3.4.5.2",
         ),
-        _ONE_GENE_PER_FEATURE,
+        Setting(
+            "conflicting probes",
+            "not applied: ETAP flags a gene whose probes correlate below 0.5 across "
+            "doses for review, which changes no value",
+            "categoryAnalysisConfigs: identifyConflictingProbeSets, "
+            "correlationCutoffForConflictingProbeSets 0.5",
+            f"{_ETAP}, Sec. 3.4.5.4",
+        ),
+        Setting(
+            "GO level of a tie",
+            "not applied: a collection of gene sets holds no GO levels; sets still "
+            "tied are named together, and share the value",
+            "",
+            f"{_ETAP}, Sec. 3.4.5.5",
+        ),
         _NO_SPARE_GROUP,
     ),
 )
@@ -370,8 +425,30 @@ NTP = RuleSet(
             "0.1, bmduBMDLRatioMin 40",
             f"{_NTP}, pp. 8 to 9",
         ),
+        Setting(
+            "one gene per feature",
+            _ONE_GENE,
+            _ONE_GENE_BMDEXPRESS,
+            f"{_NTP}, p. 9; averaging, BMDExpress 2",
+        ),
+        Setting(
+            "gene-set roll-up",
+            f"applied by points_of_departure: gene sets of at least {SET_GENES} "
+            f"accepted genes and at least {NTP_COVERAGE}% of their annotated genes "
+            "are active, each with the median BMD, BMDL and BMDU of its genes",
+            _ROLL_UP_BMDEXPRESS,
+            f"{_NTP}, p. 9",
+        ),
+        Setting(
+            "point of departure",
+            "applied by points_of_departure: the median BMD of the active set of "
+            "lowest median BMD; below a tenth of the lowest dose it is reported as "
+            "below that tenth, without BMDL or BMDU",
+            "",
+            f"{_NTP}, pp. 3, 9 and 11",
+        ),
     ),
-    not_applied=(_ONE_GENE_PER_FEATURE, _NO_SPARE_GROUP, _PREFILTER_CALIBRATION),
+    not_applied=(_NO_SPARE_GROUP, _PREFILTER_CALIBRATION),
 )
 
 BY_NAME = {NTP_2018: NTP, ETAP_2024: ETAP}

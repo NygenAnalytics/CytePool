@@ -31,20 +31,23 @@ from numpy.testing import assert_array_equal
 
 import cytepool
 from cytepool import (
+    BenchmarkResponse,
     CandidateShapes,
     Cube,
     Design,
     DoseAxis,
     DoseResponseResult,
     PermutationCheck,
+    PointsOfDeparture,
     Table,
     dose_response,
     dream_voom,
     limma_trend,
     permutation_check,
+    points_of_departure,
     simulate_dose_series,
 )
-from cytepool.permutation_checks import _statistics, _units
+from cytepool.permutation_checks import _PointsStage, _statistics, _units
 
 DATA = Path(__file__).parent / "data" / "dose_gate"
 AXIS = DoseAxis("dose", unit="ug/kg", metric="administered")
@@ -1231,3 +1234,319 @@ def test_the_chapter_s_table_of_the_smallest_p_values() -> None:
         "its own as the default axis places it, no p-value of the default gate falls "
         "below 0.05"
     ) in text
+
+
+# Points of departure.
+
+
+@functools.cache
+def dosed_points(rules: str | None = None, variance: str = "constant") -> Any:
+    """Points of departure of a series of the vehicle and 3 doses x 3, 200 genes of
+    which 40% respond, with 40 gene sets of 20 genes and one of the responsive genes,
+    on the gate's path, with the curves' variance, or under a rule set."""
+    cube, truth = simulate_dose_series(
+        [0.0, 1.0, 3.0, 10.0],
+        replicates=3,
+        cell_types=1,
+        cells=300.0,
+        n_genes=200,
+        responsive=0.4,
+        rng=31,
+    )
+    design = Design(cube.samples, "~ 1")
+    if rules is None:
+        result = dose_response(
+            cube,
+            design,
+            dose=AXIS,
+            models="epa",
+            variance=variance,
+            bmr=BenchmarkResponse.sd(1.349),
+            rng=1,
+        )
+    else:
+        result = dose_response(cube, design, dose=AXIS, rules=rules, rng=1)
+    ids = cube.features["feature_id"].tolist()
+    generator = np.random.default_rng(32)
+    sets = {
+        f"s{k}": [ids[i] for i in generator.choice(200, 20, replace=False)]
+        for k in range(40)
+    }
+    genes = truth.table("cell_type_1")
+    sets["responsive"] = [
+        gene
+        for gene, shape in zip(genes["feature_id"], genes["shape"], strict=True)
+        if shape != "flat"
+    ]
+    return points_of_departure(result, gene_sets=sets, n_random_collections=0)
+
+
+def run_value(summary: Table, row: int) -> float:
+    """A rule's value as a check's runs record it: NaN without a value, and -inf for
+    ETAP's no value of a set whose median BMD lies more than 3-fold below the lowest
+    dose, the rows without a value that name a set."""
+    if summary["status"][row] == "no value" and summary["gene_set"][row]:
+        return -math.inf
+    return float(summary["point_of_departure"][row])
+
+
+@pytest.mark.parametrize("rules", [None, "etap_2024"])
+def test_a_run_of_points_of_departure_is_made_again_from_its_record(
+    rules: str | None,
+) -> None:
+    # Each run's points of departure against dose_response and points_of_departure on
+    # the recorded doses, run in the test; the stage's table from the runs by hand.
+    points = dosed_points(rules)
+    assert np.isfinite(points.summary["point_of_departure"]).any()
+    check = permutation_check(points, n_permutations=4, rng=2)
+    entry = check.provenance["groups"][0]
+    table = check.table("cell_type_1")
+    result = points.result
+    assert result is not None and result.cube is not None and result.design is not None
+    samples = result.design.samples
+    position = {s: i for i, s in enumerate(samples["sample_id"].tolist())}
+    rule_names = points.settings["rules"]
+    for run, assignment in enumerate(entry["assignments"]):
+        doses = np.asarray(samples["dose"], dtype=np.float64).copy()
+        for sample, label in zip(entry["samples"], assignment, strict=True):
+            doses[position[sample]] = entry["doses"][label]
+        design = Design(samples.with_columns({"dose": doses}), "~ 1")
+        if rules is None:
+            again = dose_response(
+                result.cube,
+                design,
+                dose=AXIS,
+                models="epa",
+                bmr=BenchmarkResponse.sd(1.349),
+                rng=1,
+            )
+        else:
+            again = dose_response(result.cube, design, dose=AXIS, rules=rules, rng=1)
+        found = points_of_departure(
+            again, gene_sets=points.gene_sets, n_random_collections=0
+        ).summary
+        for rule in rule_names:
+            row = int(np.flatnonzero(found["rule"] == rule)[0])
+            expected = run_value(found, row)
+            ours = float(table[f"point_of_departure_{rule}"][run])
+            assert (math.isnan(ours) and math.isnan(expected)) or ours == expected
+        genes = float(table["n_genes_entered"][run])
+        assert math.isnan(genes) or genes == float(found["n_genes_entered"][0])
+    stage = check.points_of_departure
+    assert stage is not None and stage["rule"].tolist() == rule_names
+    for i, rule in enumerate(rule_names):
+        values = np.asarray(table[f"point_of_departure_{rule}"])
+        true = float(points.summary["point_of_departure"][i])
+        assert stage["n_runs"][i] == 4
+        assert stage["share_of_runs_with_a_point_of_departure"][i] == np.mean(
+            np.isfinite(values)
+        )
+        if math.isnan(true):
+            assert math.isnan(stage["p_value"][i])
+        else:
+            below = int(np.count_nonzero(values[np.isfinite(values)] <= true))
+            assert stage["p_value"][i] == (1 + below) / 5
+
+
+def test_runs_that_pass_too_few_genes_stop_at_the_gate(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # On the gate's path, a run whose gate passes fewer genes than any rule needs (3
+    # for the gene-set rules) runs no curves: its values are NaN, and its genes 0 when
+    # the gate passes none, unknown (NaN) otherwise. At this seed the first run's gate
+    # passes exactly 3 genes, which a whole run must follow.
+    points = dosed_points()
+    calls = []
+    original = cytepool.permutation_checks.dose_response
+
+    def counted(*args: Any, **kwargs: Any) -> Any:
+        calls.append(kwargs.get("models"))
+        return original(*args, **kwargs)
+
+    monkeypatch.setattr(cytepool.permutation_checks, "dose_response", counted)
+    check = permutation_check(points, n_permutations=6, rng=16)
+    table = check.table("cell_type_1")
+    passing = np.asarray(table["n_genes_passing_gate"])
+    genes = np.asarray(table["n_genes_entered"])
+    short = passing < 3
+    assert short.any() and passing.tolist().count(3) == 1
+    assert np.isfinite(genes[passing == 3]).all()
+    assert (genes[short & (passing == 0)] == 0).all()
+    assert np.isnan(genes[short & (passing > 0)]).all()
+    for rule in points.settings["rules"]:
+        assert np.isnan(np.asarray(table[f"point_of_departure_{rule}"])[short]).all()
+    # One gate run per run and for the true doses, and a whole run for the true doses
+    # and for each run whose gate passes 3 genes or more.
+    whole = sum(model is not None for model in calls)
+    assert len(calls) - whole == 7 and whole == 1 + int(np.count_nonzero(~short))
+
+
+def test_a_check_of_points_of_departure_refuses_what_it_cannot_run() -> None:
+    points = dosed_points()
+    with pytest.raises(TypeError, match="or a PointsOfDeparture"):
+        permutation_check(points.summary)  # type: ignore[arg-type]
+    rebuilt = PointsOfDeparture(points.summary, {}, points.provenance)
+    with pytest.raises(ValueError, match="keep no analysis to run again"):
+        permutation_check(rebuilt)
+    # Points whose values the true doses no longer give.
+    summary = points.summary
+    changed = summary.with_columns(
+        {"point_of_departure": np.asarray(summary["point_of_departure"]) * 1.01}
+    )
+    altered = PointsOfDeparture(
+        changed, {}, points.provenance, result=points.result, gene_sets=points.gene_sets
+    )
+    with pytest.raises(ValueError, match="does not give its points of departure"):
+        permutation_check(altered, n_permutations=2, rng=1)
+
+
+def test_runs_that_tie_the_true_point_of_departure_count_against_it() -> None:
+    # NTP's report of a limit gives every run below it the same value, a tenth of the
+    # lowest dose, so runs can tie the true value; ties count as at most it, and a
+    # run without a value as above it: b = 2 of B = 4, p = 3/5, 3 of 4 with a value.
+    # ETAP's no value more than 3-fold below the lowest dose (-inf in the runs, a set
+    # named without a value in the summary) lies below every value: against a true
+    # value of 0.5 the runs -inf and 0.3 count, and a true value in that case ties
+    # with the runs in it.
+    def stage_of(etap: float, status: str) -> _PointsStage:
+        summary = Table(
+            {
+                "group_id": ["liver"] * 2,
+                "rule": ["ntp_2018", "etap_2024"],
+                "point_of_departure": [0.1, etap],
+                "status": ["below a tenth of the lowest dose", status],
+                "gene_set": ["s1", "s2"],
+                "n_genes_entered": [10.0] * 2,
+            }
+        )
+        return _PointsStage(
+            points=PointsOfDeparture(summary, {}, {}),
+            analysis=None,  # type: ignore[arg-type]
+            arguments={},
+            rules=("ntp_2018", "etap_2024"),
+            fewest_genes=3,
+            rule_set=False,
+        )
+
+    runs = Table(
+        {
+            "point_of_departure_ntp_2018": np.array([0.1, 0.1, 0.3, np.nan]),
+            "point_of_departure_etap_2024": np.array([-np.inf, 0.3, 0.7, np.nan]),
+        }
+    )
+    stage = stage_of(0.5, "below the lowest dose")
+    assert stage.true_values("liver").points.tolist() == [0.1, 0.5]
+    found = stage.table([{"group_id": "liver"}], {"liver": runs})
+    assert found["p_value"].tolist() == [3 / 5, 3 / 5]
+    assert found["share_of_runs_with_a_point_of_departure"].tolist() == [0.75, 0.5]
+    assert found["n_runs"].tolist() == [4, 4]
+    stage = stage_of(np.nan, "no value")
+    assert stage.true_values("liver").points.tolist() == [0.1, -np.inf]
+    found = stage.table([{"group_id": "liver"}], {"liver": runs})
+    assert found["p_value"].tolist() == [3 / 5, 2 / 5]
+    assert math.isnan(found["point_of_departure"][1])
+
+
+def test_a_check_of_points_of_departure_prints_its_rules_and_skips_cell_types() -> None:
+    # The printout gives each rule's true value, the share of runs with a value and
+    # the p-value, from the stage's table; a rule without a true value has no p-value.
+    points = dosed_points()
+    check = permutation_check(points, n_permutations=4, rng=2)
+    stage = check.points_of_departure
+    assert stage is not None
+    text = " ".join(repr(check).split())
+    assert f"and of points of departure, genes {points.settings['genes']}" in text
+    for row in range(len(stage)):
+        value, p = float(stage["point_of_departure"][row]), float(stage["p_value"][row])
+        share = float(stage["share_of_runs_with_a_point_of_departure"][row])
+        shown = "no value" if math.isnan(value) else f"{value:.3g}"
+        tail = "" if math.isnan(p) else f", p = {p:.2g}"
+        line = f"{stage['rule'][row]}: {shown}; runs with a value {share:.2f}{tail}"
+        assert line in text, line
+    assert np.isnan(stage["p_value"]).any() and np.isfinite(stage["p_value"]).any()
+    with pytest.raises(TypeError, match="points_of_departure must be a Table or None"):
+        PermutationCheck(
+            check.summary,
+            {},
+            check.provenance,
+            points_of_departure=[],  # type: ignore[arg-type]
+        )
+    # A cell type whose points of departure were not analysed is not checked, and
+    # its rows of the stage's table have no runs.
+    result = points.result
+    assert result is not None
+    rebuild, args = result.__reduce__()
+    summary, tables, fits, report, provenance, curves, _, cube, design = args
+    no_doses = rebuild(
+        summary, tables, fits, report, provenance, curves, {}, cube, design
+    )
+    unanalysed = points_of_departure(
+        no_doses, gene_sets=points.gene_sets, n_random_collections=0
+    )
+    skipped = permutation_check(unanalysed, n_permutations=2, rng=1)
+    reason = str(unanalysed.summary["reason"][0])
+    assert skipped.summary["checked"].tolist() == [False]
+    assert skipped.provenance["groups"][0]["reason"] == (
+        f"its points of departure were not analysed: {reason}"
+    )
+    rows = skipped.points_of_departure
+    assert rows is not None and rows["n_runs"].tolist() == [0] * len(rows)
+    assert np.isnan(rows["point_of_departure"]).all()
+
+
+@pytest.mark.parametrize(
+    ("rules", "variance"), [(None, "weighted"), ("etap_2024", "constant")]
+)
+def test_runs_near_the_true_doses_are_made_again_with_their_values(
+    rules: str | None, variance: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Permuted runs of these series give no value, so each run here swaps one sample
+    # of a dose with one of the next dose: its gate passes genes and its rules have
+    # values. Each run's values against dose_response and points_of_departure on the
+    # recorded doses, with the result's settings, weighted curves on the gate's path.
+    points = dosed_points(rules, variance)
+    swaps = iter([(0, 1), (1, 2), (2, 3)])
+
+    def near_true(self: Any, generator: Any) -> tuple[int, ...]:
+        labels = list(self.labels)
+        a, b = next(swaps)
+        i, j = labels.index(a), labels.index(b)
+        labels[i], labels[j] = labels[j], labels[i]
+        return tuple(labels)
+
+    monkeypatch.setattr(cytepool.permutation_checks._Units, "draw", near_true)
+    check = permutation_check(points, n_permutations=3, rng=2)
+    entry = check.provenance["groups"][0]
+    table = check.table("cell_type_1")
+    result = points.result
+    assert result is not None and result.cube is not None and result.design is not None
+    samples = result.design.samples
+    position = {s: i for i, s in enumerate(samples["sample_id"].tolist())}
+    finite = 0
+    for run, assignment in enumerate(entry["assignments"]):
+        doses = np.asarray(samples["dose"], dtype=np.float64).copy()
+        for sample, label in zip(entry["samples"], assignment, strict=True):
+            doses[position[sample]] = entry["doses"][label]
+        design = Design(samples.with_columns({"dose": doses}), "~ 1")
+        if rules is None:
+            again = dose_response(
+                result.cube,
+                design,
+                dose=AXIS,
+                models="epa",
+                variance=variance,
+                bmr=BenchmarkResponse.sd(1.349),
+                rng=1,
+            )
+        else:
+            again = dose_response(result.cube, design, dose=AXIS, rules=rules, rng=1)
+        found = points_of_departure(
+            again, gene_sets=points.gene_sets, n_random_collections=0
+        ).summary
+        for rule in points.settings["rules"]:
+            row = int(np.flatnonzero(found["rule"] == rule)[0])
+            expected = run_value(found, row)
+            ours = float(table[f"point_of_departure_{rule}"][run])
+            assert (math.isnan(ours) and math.isnan(expected)) or ours == expected
+            finite += math.isfinite(ours)
+    assert finite >= 3

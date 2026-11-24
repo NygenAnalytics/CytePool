@@ -68,6 +68,7 @@ from cytepool import (
     limma_voom,
     meta_analysis,
     over_representation,
+    points_of_departure,
     propeller,
     replication,
     simulate_dose_series,
@@ -426,6 +427,27 @@ def _dose_result() -> Any:
         [0.0, 0.1, 1.0, 10.0], replicates=2, cell_types=1, n_genes=60, rng=1
     )
     return dose_response(cube, Design(cube.samples, "~ 1"), dose=DOSE_AXIS)
+
+
+@functools.cache
+def _benchmark_dose_result() -> Any:
+    """The dose tests, curves and benchmark doses of a small simulated series."""
+    cube, _ = simulate_dose_series(
+        [0.0, 0.1, 1.0, 10.0], replicates=3, cell_types=1, n_genes=60, rng=1
+    )
+    return dose_response(
+        cube,
+        Design(cube.samples, "~ 1"),
+        dose=DOSE_AXIS,
+        models="epa",
+        bmr=BenchmarkResponse.sd(1.0),
+    )
+
+
+@functools.cache
+def _points_of_departure() -> Any:
+    """The points of departure of the small series' cell type, without gene sets."""
+    return points_of_departure(_benchmark_dose_result(), rules="5th_percentile")
 
 
 def _weighted_by_cells(context: Context) -> dict[str, Any]:
@@ -2346,6 +2368,50 @@ ENTRY_POINTS: dict[str, Entry] = {
         options=("n_permutations", "rng"),
         objects=("result",),
     ),
+    # Points of departure: the rules named and the genes of each set.
+    "cytepool.transcriptomic_points_of_departure.points_of_departure": Entry(
+        lambda c: {
+            "result": _benchmark_dose_result(),
+            "gene_sets": {"set": ["gene_01", "gene_02", "gene_03"]},
+            "rules": ["etap_2024", "5th_percentile"],
+            "id_column": "feature_id",
+            "study_rule": "lowest",
+            "without_top_dose": False,
+            "n_random_collections": 2,
+            "rng": 1,
+        },
+        {"gene_sets": None, "rules": None},
+        options=(
+            "id_column",
+            "study_rule",
+            "without_top_dose",
+            "n_random_collections",
+            "rng",
+        ),
+        objects=("result",),
+        keys={"gene_sets": "set"},
+    ),
+    # The roll-up of a table of genes: the genes of each set and the measured genes,
+    # which mark missing ids with None.
+    "cytepool.transcriptomic_points_of_departure.gene_set_benchmark_doses": Entry(
+        lambda c: {
+            "genes": Table(
+                {
+                    "feature_id": ["g1", "g2", "g3"],
+                    "bmd": [1.0, 2.0, 3.0],
+                    "bmdl": [0.5, 1.0, 1.5],
+                    "bmdu": [2.0, 4.0, np.inf],
+                }
+            ),
+            "gene_sets": {"set": ["g1", "g2", "g3"]},
+            "measured_genes": ["g1", "g2", "g3", None],
+            "id_column": "feature_id",
+        },
+        {"gene_sets": None, "measured_genes": "None"},
+        options=("id_column",),
+        objects=("genes",),
+        keys={"gene_sets": "set"},
+    ),
     "cytepool.dose_responses.DoseResponseResult.curve": Entry(
         lambda c: {
             "group": "cell_type_1",
@@ -3134,6 +3200,17 @@ ENTRY_POINTS: dict[str, Entry] = {
         options=("group", "model"),
         objects=("result", "ax"),
     ),
+    # The accumulation of a cell type's gene BMDs: no array argument.
+    "cytepool.plotting.plot_benchmark_doses": Entry(
+        lambda c: {
+            "points": _points_of_departure(),
+            "group": "cell_type_1",
+            "ax": _axes(),
+        },
+        {},
+        options=("group",),
+        objects=("points", "ax"),
+    ),
     "cytepool.plotting.plot_top_activities": Entry(
         lambda c: {
             "activities": _activities(),
@@ -3448,9 +3525,27 @@ NO_ARRAY_INPUT = {
         "built, and a record kept as JSON, which cannot hold an array",
     ),
     "cytepool.permutation_checks.PermutationCheck": (
-        ("summary", "tables", "provenance"),
+        ("summary", "tables", "provenance", "points_of_departure"),
         "Tables, which were checked when they were built, and a record kept as JSON, "
         "which cannot hold an array",
+    ),
+    "cytepool.transcriptomic_points_of_departure.PointsOfDeparture": (
+        (
+            "summary",
+            "tables",
+            "provenance",
+            "result",
+            "gene_sets",
+            "study",
+            "without_top_dose",
+        ),
+        "Tables, a DoseResponseResult, a GeneSets and the PointsOfDeparture of a run "
+        "without the top dose, which were checked when they were built, and a record "
+        "kept as JSON, which cannot hold an array",
+    ),
+    "cytepool.transcriptomic_points_of_departure.PointsOfDeparture.table": (
+        ("group", "name"),
+        "a cell type and a table name, looked up",
     ),
     "cytepool.permutation_checks.PermutationCheck.table": (
         ("group",),

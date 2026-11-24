@@ -62,6 +62,11 @@ MODULES = {
     "cytepool.study_results": ("StudyResults", "analyse_each_study"),
     "cytepool.sumrank_across_studies": ("SumRankResult", "sumrank"),
     "cytepool.table": ("Table",),
+    "cytepool.transcriptomic_points_of_departure": (
+        "PointsOfDeparture",
+        "gene_set_benchmark_doses",
+        "points_of_departure",
+    ),
     "cytepool.variance_components": (
         "VariancePartitioningResult",
         "variance_partitioning",
@@ -73,8 +78,8 @@ OPTIONAL = ("anndata", "matplotlib", "mudata", "pandas")
 
 def test_the_top_level_lists_the_names_of_its_docstring() -> None:
     documented = re.findall(r":(?:class|func):`(\w+)`", cytepool.__doc__ or "")
-    assert len(documented) == len(set(documented)) == 67
-    assert len(cytepool.__all__) == len(set(cytepool.__all__)) == 68
+    assert len(documented) == len(set(documented)) == 70
+    assert len(cytepool.__all__) == len(set(cytepool.__all__)) == 71
     assert set(cytepool.__all__) == {*documented, "__version__"}
     assert isinstance(cytepool.__version__, str) and cytepool.__version__
 
