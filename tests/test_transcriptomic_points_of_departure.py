@@ -2136,10 +2136,12 @@ def code_blocks(section: str) -> list[str]:
     return re.findall(r"```python\n(.*?)```", section, re.S)
 
 
-def test_the_chapter_s_examples_run() -> None:
+def test_the_chapter_s_examples_run(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     """The chapter's points of departure on the ETAP run of its rule sets' example:
     what it prints, and every number its text reads from the summary, the run without
-    the top dose, the permutation check and the study's values."""
+    the top dose, the permutation check, the study's values and the records."""
     import cytepool
 
     series = code_blocks(CHAPTER.read_text())[0]
@@ -2297,3 +2299,60 @@ def test_the_chapter_s_examples_run() -> None:
         "the other rules in none, so each p-value is 1/21, the smallest that 20 runs "
         "can give"
     ) in checks_prose
+    # The records, written where the test runs.
+    monkeypatch.chdir(tmp_path)
+    records = chapter_section("dose-response-records")
+    (record_block,) = code_blocks(records)
+    output = io.StringIO()
+    with contextlib.redirect_stdout(output):
+        exec(record_block, namespace)  # noqa: S102
+    etap = namespace["etap"]
+    assert output.getvalue() == etap.methods_text(points_of_departure=pods) + "\n"
+    manifest = namespace["manifest"]
+    files = manifest["file"].tolist()
+    tables = [f for f in files if f.endswith(".tsv")]
+    rows = dict(zip(files, manifest["n_rows"].tolist(), strict=True))
+    samples = etap.design_report.samples
+    assert rows["samples.tsv"] == len(samples) and rows["rule_set.tsv"] == sum(
+        len(etap.table(g, "rule_set")) for g in ("hepatocyte", "stellate")
+    )
+    records_prose = " ".join(records.split())
+    assert (
+        f"the directory holds {len(files)} files besides the manifest: the methods "
+        f"paragraph, the records of the {len(etap.groups)} cell types, and "
+        f"{len(tables)} tab-separated tables, from the {len(samples)} rows of "
+        f"`samples.tsv`, one per sample and cell type, to the "
+        f"{int(rows['rule_set.tsv']):,} of `rule_set.tsv`"
+    ) in records_prose
+    items = namespace["record"]["oecd_2023"]["items"]
+    assert [n for n, item in items.items() if item["report"] == "NA"] == ["4.3.5.4"]
+    refused = etap.record("cholangiocyte")["oecd_2023"]["items"]
+    assert {n for n, item in refused.items() if item["report"] == "NA"} == {
+        n for n in items if n.startswith(("4.3.4.", "4.3.5.", "4.3.6."))
+    } - {"4.3.4.5"}
+    filters = ("relevance", "spurious spike", "third quartile")
+    statements = {
+        group: {
+            row["rule"]: row
+            for row in etap.record(group, points_of_departure=pods)["r_odaf"]["rules"]
+        }
+        for group in ("hepatocyte", "stellate")
+    }
+    passing = {
+        group: int(np.sum(etap.table(group, "rule_set")["passes_prefilter"]))
+        for group in statements
+    }
+    hepatocyte_rows = statements["hepatocyte"]
+    assert all(hepatocyte_rows[rule]["status"] == "met" for rule in filters)
+    spikes = statements["stellate"]["spurious spike"]["n_selected_failing"]
+    assert (
+        f"In the hepatocytes all {passing['hepatocyte']} genes that pass ETAP's "
+        "prefilter meet the three filters; in the stellate cells, "
+        f"{spikes} of the {passing['stellate']} fail the spike rule"
+    ) in records_prose
+    assert statements["stellate"]["relevance"]["status"] == "met"
+    assert statements["stellate"]["third quartile"]["status"] == "met"
+    departures = " ".join(namespace["record"]["rule_set"]["departures"])
+    assert "animals_per_sex_and_dose (Sec. 3.4.2): 4 in each dose group" in departures
+    assert "3 animals per dose group where ETAP asks for 4" in records_prose
+    assert (tmp_path / "records" / "manifest.json").is_file()

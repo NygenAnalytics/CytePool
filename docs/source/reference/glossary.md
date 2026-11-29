@@ -62,6 +62,8 @@ description: The terms the CytePool documentation uses, each in one sentence, wi
 
 **Dispersion outlier.** A gene whose own dispersion estimate lies so far above DESeq2's trend that DESeq2 keeps it rather than shrink it towards the trend. [DESeq2](../statistics/count_models.md#deseq2)
 
+**Dose-response record.** The record of one cell type's dose-response analysis that a reviewer receives: the answers to the reporting items of module 4.3 of the OECD Omics Reporting Framework, by number, with the cells pooled per profile, the moderation, a statement on R-ODAF's rules, the run time and the arguments that run the analysis again. [Record each cell type's analysis](../statistics/potency.md#dose-response-records)
+
 **Dose axis.** The axis along which a curve of dose is fitted, usually log10 of the dose, with the unit, what the dose measures (administered, nominal, measured or internal), and where the vehicle goes: in a group of its own, or on the axis at a recorded offset. [Dose axes and the vehicle](../statistics/dose_response.md#dose-axes)
 
 **Dose group.** The samples given one dose, the vehicle's included; in a cell type, the samples of a dose group that pass the cell type's filter of samples. [What a number of dose groups supports](../statistics/dose_response.md#dose-groups)
@@ -154,6 +156,8 @@ description: The terms the CytePool documentation uses, each in one sentence, wi
 
 **Normalized enrichment score.** A GSEA score divided by the mean of the scores of random sets of its sign, so that sets of different sizes compare. [p-values from random sets](../statistics/over_representation_and_gsea.md#gsea-p-values)
 
+**OECD Omics Reporting Framework (OORF).** The OECD's guidance on what a study that uses omics data for regulatory toxicology reports, whose module 4.3 lists 31 items of a benchmark-dose analysis, from the input data and software to the models, BMRs and files (OECD 2023). [Record each cell type's analysis](../statistics/potency.md#dose-response-records)
+
 **One-sided test.** A test of a change in one stated direction, such as a fall with dose, which spends its whole error rate on that direction; for one t-statistic its p-value is half the two-sided one when t points the stated way, and 1 minus half of it otherwise. [Tests in one direction](../statistics/dose_response.md#one-sided-dose-tests)
 
 **Optimal contrast.** The contrast of group means that best detects an expected shape, the one whose t-statistic has the largest non-centrality: for independent groups, each group's weight is proportional to its samples times the difference between the shape's mean in the group and the shape's mean weighted by the groups' samples. [Trends, doses against the vehicle and candidate shapes](../statistics/dose_response.md#dose-response-contrasts)
@@ -185,6 +189,8 @@ description: The terms the CytePool documentation uses, each in one sentence, wi
 **Pseudobulk profile.** The sums over the cells of one sample and group, which make the sample, not the cell, the unit of replication. [Why pseudobulk](../why_pseudobulk.ipynb)
 
 **Quasi-dispersion.** In edgeR's quasi-likelihood model, a gene's own multiplier of the negative binomial variance, which empirical Bayes moderates. [edgeR's quasi-likelihood F-tests](../statistics/count_models.md#quasi-likelihood)
+
+**R-ODAF.** The Regulatory Omics Data Analysis Framework, a workflow and rules for RNA-seq data in a regulatory application: checks of each sample's reads, and filters of each gene called, its relevance at 1 CPM, no spurious spike in one replicate and medians beyond the other group's third quartile (Verheijen et al. 2022). [Record each cell type's analysis](../statistics/potency.md#dose-response-records)
 
 **Random collection.** A collection of gene sets with the real collection's number of sets and each set's number of measured genes, whose genes are drawn at random: its points of departure say what the sets' sizes and the BMDs give without the sets' biology. [Random gene sets](../statistics/potency.md#random-gene-sets)
 

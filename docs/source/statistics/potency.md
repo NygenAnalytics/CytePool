@@ -403,6 +403,28 @@ How do cell types combine into one value? No document says. ETAP's rule across t
 
 No value for the study is given by default. A minimum over more cell types is lower in expectation, so annotating more cell types lowers it even where the biology does not change, and the counts say over how many cell types the minimum ran. A cell type's point of departure applies a document's workflow to one stratum of the study; ETAP does not say whether an analysis per cell type counts as a modification of its standard methods, so report one as an analysis outside the standard methods, not as an ETAP.
 
+(dose-response-records)=
+## Record each cell type's analysis
+
+What does a reviewer need to judge a cell type's point of departure and repeat it? The OECD Omics Reporting Framework lists what a benchmark-dose analysis of omics data reports, in the 31 items of its module 4.3, from the input data and the software to the models, the benchmark responses and the files handed over [@oecd2023], and ETAP reports carry it as an appendix [@usepa2024]. The module has no field for what a pseudobulk analysis adds, such as the cells pooled per profile, voom's weights and the moderation's prior, and the framework has no module for single-cell data [@mitchell2025]. {api}`write_dose_response_records` writes one new directory with a dose-response record of each cell type in the shape of module 4.3, the tables behind the records, a methods paragraph with its references, and a manifest that lists every file with its description, rows, columns and SHA-256:
+
+```python
+manifest = cp.write_dose_response_records(
+    etap,
+    "records",
+    points_of_departure=pods,
+    study_conditions={"species": "mouse, simulated", "tissue": "liver"},
+)
+record = etap.record("hepatocyte", points_of_departure=pods)
+print(etap.methods_text(points_of_departure=pods))
+```
+
+In the example the directory holds 12 files besides the manifest: the methods paragraph, the records of the 3 cell types, and 8 tab-separated tables, from the 81 rows of `samples.tsv`, one per sample and cell type, to the 1,416 of `rule_set.tsv`. {api}`DoseResponseResult.record` gives one cell type's record and {api}`DoseResponseResult.methods_text` the paragraph. Each record answers OECD's items by number, with what the run did or `"NA"` and the reason where it did not take a step, the framework's own convention: the hepatocytes' record leaves only model averaging, item 4.3.5.4, not applicable, and the refused cholangiocytes' leaves the tests and the curves. A record adds the cells and counts of each dose group's profiles, the run time of each stage, the computer and libraries that ran it, and `rerun`, every argument that runs the analysis again ([Dose-response records](../reference/dose_response_records.md#dose-response-rerun)).
+
+`r_odaf` states which rules of the Regulatory Omics Data Analysis Framework (R-ODAF) the run meets [@verheijen2022]. R-ODAF's checks of each sample's reads need the sequencing libraries, which a cube does not hold, so they are not assessed; its three filters of a treatment against its control are checked on the genes the run selected, each treated dose against the vehicle: 75% of a group's replicates at 1 CPM or more, no replicate holding more than 1.4 n^-0.66 of its group's normalized count of a gene, and the median of one group above the third quartile of the other. In the hepatocytes all 108 genes that pass ETAP's prefilter meet the three filters; in the stellate cells, 2 of the 61 fail the spike rule. The record applies none of these filters and does not change the run.
+
+Under a rule set, `rule_set` lists the departures from the document's methods: for ETAP, each unmet minimum, such as the example's 3 animals per dose group where ETAP asks for 4, each step CytePool does not apply, and the analysis of a cell type's pseudobulk profiles in place of bulk RNA of the tissue. It quotes ETAP's rule that an assessment with substantive modifications of the standardized methods also receives independent external peer review [@usepa2024], and leaves the judgement of whether these departures are such modifications to EPA. `study_conditions` sets what the analyst states about the study (species, strain, sex, age, route, exposure, tissue) beside ETAP's conditions.
+
 (potency-defaults)=
 ## Defaults and choices
 
@@ -414,6 +436,7 @@ No value for the study is given by default. A minimum over more cell types is lo
 - **Variance.** That of the curves: constant until simulations show that weighted fits keep their coverage ([Curves of named models](dose_response.md#dose-response-model-curves)). The curves are functions of dose, so the offset of a vehicle on the axis changes no BMD.
 - **EC50s.** Those of the set's Hill curve, for every gene it was fitted to, with two-sided 95% profile-likelihood intervals at GraphPad's F threshold, the Hill slope in GraphPad's sign, and two doses beyond each bend, the vehicle not counted, as the reporting rule. Intervals need replicates within dose groups; `intervals=False` gives the EC50s alone.
 - **Points of departure.** Every rule the inputs allow, side by side, since no rule is agreed; under a rule set the genes it accepts, and otherwise the genes that pass the gate with the documents' shared checks; 1,000 random collections beside the gene-set rules; no run without the top dose and no value for the study unless asked for.
+- **Records.** A new directory for each run, never written over an existing one; a record of every cell type checked, refused ones included, with `"NA"` and the reason where a step did not run; R-ODAF's filters checked on the genes the run selected, not applied.
 
 (potency-limits)=
 ## Limits and differences
@@ -441,11 +464,12 @@ No value for the study is given by default. A minimum over more cell types is lo
 - **How many genes entered.** The 5th percentile, the 25th gene and the first mode depend on how many genes entered, which grows with the top dose and the replicates, so compare them between cell types or studies with `n_genes_entered` beside them.
 - **The first mode.** The bandwidth is R's default, Silverman's rule of thumb; @costa2024 took the Sheather-Jones bandwidth with a floor of 0.015 log10 units and a minimum density of 5.5%, whose scale the text does not state, so their first mode is not reproduced. A few genes can form the first mode, as Reardon et al.'s definition allows, and on measured data they often do: on CytePool's fits of the livers of DE-71 [@gwinn2020], the first mode was 0.282 mg/kg under NTP's rule set and 0.453 under ETAP's, below their 5th percentiles of 9.2 and 3.65, from a peak of 5 of 416 genes and 11 of 464 ([Validation](../validation.md#validation-points-of-departure)). Read `n_genes_in_first_mode` beside the value.
 - **Cell types.** A point of departure per cell type applies a document's workflow to one stratum of the study, which no document addresses; it is not an ETAP ([A value for the study](#study-point-of-departure)).
+- **R-ODAF's sample checks.** Read depth, base quality, alignment and outliers on a PCA plot are properties of the sequencing libraries or a judgement, which a cube does not hold, so a record states them not assessed; CytePool runs neither DESeq2's Wald test nor R-ODAF's FDR of 0.01, so those rows say how the run differs.
 
 (potency-checks)=
 ## Checks and further reading
 
-Benchmark doses and their bounds are compared with DRomics, pybmds, scipy and mpmath, run as separate programs on the same inputs, and the flag sets with the same rules coded in R ([Validation](#validation-benchmark-doses)); their coverage of true BMDs is in [the calibration](#validation-dose-response-calibration). The rule sets are compared with BMDExpress 2.30.520 on the rat liver counts of @gwinn2020, and BMDS's recommended model with pybmds 25.2 ([Validation](#validation-toxicology-rule-sets)). EC50 intervals are compared with the documented profile computed by mpmath, the Hill slope's sign with drc and the map to GraphPad's equation with the equation itself ([Validation](#validation-ec50)). The roll-up into gene sets is compared with BMDExpress's category analysis and DRomics, the rules and the study rule with the same rules coded in R, and the random collections with sets that R draws whole ([Validation](#validation-points-of-departure)).
+Benchmark doses and their bounds are compared with DRomics, pybmds, scipy and mpmath, run as separate programs on the same inputs, and the flag sets with the same rules coded in R ([Validation](#validation-benchmark-doses)); their coverage of true BMDs is in [the calibration](#validation-dose-response-calibration). The rule sets are compared with BMDExpress 2.30.520 on the rat liver counts of @gwinn2020, and BMDS's recommended model with pybmds 25.2 ([Validation](#validation-toxicology-rule-sets)). EC50 intervals are compared with the documented profile computed by mpmath, the Hill slope's sign with drc and the map to GraphPad's equation with the equation itself ([Validation](#validation-ec50)). The roll-up into gene sets is compared with BMDExpress's category analysis and DRomics, the rules and the study rule with the same rules coded in R, and the random collections with sets that R draws whole ([Validation](#validation-points-of-departure)). The records' items are compared with module 4.3's numbers and titles extracted from the framework's PDF, the statement on R-ODAF's filters with the filters coded in R from the paper and with Health Canada's relevance filter, and the written tables, reruns and files with the result's own ([Validation](#validation-dose-response-records)).
 
 Further reading:
 
@@ -457,5 +481,6 @@ Further reading:
 - @neubig2003 define potency, efficacy and the Hill slope for pharmacology; @sebaugh2011 sets out how to estimate and report EC50s, and @sebaugh2003 defines the bend points.
 - @venzon1988 search for the ends of profile-likelihood intervals, as GraphPad Prism does [@graphpad2026].
 - @reardon2023 compared rules of transcriptomic points of departure on the same benchmark concentrations, @crizer2021 defined the lowest consistent response dose, and @costa2024 compared gene-set and distribution rules against random gene sets.
+- @oecd2023 sets out what an omics study reports for regulatory use, and @verheijen2022 R-ODAF's rules for RNA-seq data.
 
 [Gene-set tests](gene_set_tests.md) begins the part that turns the results for genes into results for pathways and regulators.

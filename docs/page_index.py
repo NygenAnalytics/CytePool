@@ -64,7 +64,9 @@ API_REFERENCE = "API reference"
 # Pages whose prose explains the names it links to: their links become "Explained
 # in" on the API entries.
 EXPLANATION_SECTIONS = frozenset({"Understand the methods"})
-EXPLANATION_PAGES = frozenset({"reference/cube_files.md"})
+EXPLANATION_PAGES = frozenset(
+    {"reference/cube_files.md", "reference/dose_response_records.md"}
+)
 # Pages that list or point to many names without using or explaining them: their
 # links give no backlinks and do not count as coverage.
 INDEX_PAGES = frozenset(
