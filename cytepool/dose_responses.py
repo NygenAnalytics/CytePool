@@ -112,6 +112,9 @@ References:
     analysis tools for RNA-seq read counts. Genome Biology 15, R29.
     doi:10.1186/gb-2014-15-2-r29
 
+    Buckland ST, Burnham KP, Augustin NH (1997). Model selection: an integral part of
+    inference. Biometrics 53, 603-618. doi:10.2307/2533961
+
     Hoffman GE, Roussos P (2021). Dream: powerful differential expression analysis for
     repeated measures designs. Bioinformatics 37, 192-201.
     doi:10.1093/bioinformatics/btaa687
@@ -260,7 +263,7 @@ from .normalization import library_sizes, log2_cpm, tmm_factors
 from .pathway_scores import PathwayScores
 from .stats._benchmark_dose_flags import checked_flag_sets
 from .stats._benchmark_dose_search import search_settings
-from .stats._dose_curve_models import curve_values, model_of
+from .stats._dose_curve_models import SETS, curve_values, model_of
 from .stats._dose_curve_search import fitter_settings
 from .stats._mean_variance_trend import voom_log_cpm
 from .stats.distributions import t_ppf
@@ -289,14 +292,19 @@ from .stats.multiple_contrasts import (
 )
 from .stats.multiple_testing import adjust_p_values
 from .stats.potency import (
+    AVERAGE,
     BEST,
     BMDS_2026,
+    N_RESAMPLES,
     BenchmarkDoses,
     EC50s,
+    TargetDoses,
+    _benchmark_doses,
     _benchmark_record,
     _bmds_at_changes,
     _checked_responses,
     _status_counts,
+    _target_doses,
     benchmark_doses,
     ec50s,
 )
@@ -365,6 +373,9 @@ _BUILT_TABLES = (CURVES, BENCHMARK_DOSES, EC50S)
 # cell types that support only description use too.
 _VALUE_OPTIONS = ("expression_filter", "normalization", "prior_count")
 _BEST = "best"
+AKAIKE = "akaike"
+AVERAGING = (AKAIKE,)
+"""How curves are averaged over a set's models: by their Akaike weights."""
 # The columns that name the features of a table: a cube's genes, or the gene sets or
 # sources of scores.
 _ID_COLUMNS = ("feature_id", "symbol", "gene_set", "source")
@@ -1058,8 +1069,9 @@ class DoseResponseResult:
                 the vehicle when it sits on the axis, to the highest; a vehicle in a
                 group of its own, where the curve is 0, is left out.
             model: None for the spline; a model of the cell type's curves, such as
-                ``"hill"``, or ``"best"`` for each gene's best model, where genes
-                without one are left out when ``genes`` is None.
+                ``"hill"``; ``"best"`` for each gene's best model; or ``"average"``
+                for each gene's curve averaged over its models by their Akaike
+                weights; genes without one are left out when ``genes`` is None.
 
         Returns:
             One row per gene and dose, the genes in the order given and each gene's
@@ -1080,8 +1092,8 @@ class DoseResponseResult:
                 estimate the spline, or no spline is placed; a symbol names several
                 genes tested there; or a dose of ``at`` is not finite, is negative,
                 or lies outside the doses the cell type compares; ``model`` is not
-                one of the cell type's models or ``"best"``, or a gene named has no
-                best model.
+                one of the cell type's models, ``"best"`` or ``"average"``, or a gene
+                named has no best model.
             KeyError: If the cell type was not checked or not tested, or has no
                 curves with ``model``, or a gene was not tested or fitted there.
         """
@@ -1363,6 +1375,97 @@ class DoseResponseResult:
             ),
         )
 
+    def target_doses(
+        self,
+        group: str | None = None,
+        *,
+        change: float | Sequence[float],
+        genes: str | Sequence[str] | None = None,
+    ) -> TargetDoses:
+        """Return the dose at which each gene's curve reaches a target change, with
+        its two-sided 95% bootstrap interval, computed when called.
+
+        The target doses of :func:`~cytepool.stats.potency.target_doses` on
+        :meth:`curve_fits`, DoseFinding's TD: the lowest dose whose change from dose 0
+        reaches ``change`` in its direction, read on each gene's averaged curve under
+        ``averaging="akaike"`` and on its best curve otherwise, with the result's
+        resamples (``n_resamples``) and the cell type's seed of the bootstrap, so
+        that a gene's interval is the same whether it is named or passes the gate.
+        Each resample refits the set, so the intervals cost about as much as fitting
+        the curves to ``n_resamples`` genes per gene: about 1 s per gene with
+        ``"dosefinding"`` and 4 s with ``"epa"`` at 1,000 resamples on 2 threads.
+        Several changes in one call share the resamples' fits; ``genes`` keeps the
+        cost small. A cell type that supports only description gets target doses
+        without intervals.
+        https://docs.nygen.io/CytePool/statistics/potency#target-doses explains them.
+
+        Args:
+            group: A cell type with curves; it may be left out when one cell type
+                was checked.
+            change: The target change from dose 0 in log2 units (the scores' units
+                for scores), such as -1.0 for a halving; finite and not 0. A list
+                gives several.
+            genes: A feature id or symbol, or a list of them, among the genes with
+                curves there; None for the genes that pass the gate, or every gene
+                of a cell type that supports only description.
+
+        Returns:
+            The target doses of the genes, in the order given or the curves' order,
+            with their ids.
+
+        Raises:
+            ValueError: If ``group`` is left out and several cell types were
+                checked, the result ran ``rules``, whose documents choose each gene's
+                model for its BMDs, or a change is 0, not finite or repeated.
+            TypeError: If ``group`` is not a string, ``change`` is not a number or a
+                list of them, or ``genes`` is not a feature id or symbol or a list of
+                them.
+            KeyError: If the cell type was not checked or has no curves, the gate
+                did not run there with ``genes`` left out, or a gene has no curves
+                there; the message says why.
+        """
+        reject_masked(genes, "genes")
+        group = self._group(group)
+        settings = self.settings
+        if settings.get("rules") is not None:
+            raise ValueError(
+                f"target doses read each gene's best or averaged curve, and "
+                f"rules={settings['rules']!r} chooses each gene's model by its "
+                "document's rules for its BMDs; run dose_response with models, "
+                "without rules"
+            )
+        found, fits = self._curve_pair(group)
+        entry = next(e for e in self.provenance["groups"] if e["group_id"] == group)
+        inferential = entry["status"] == INFERENTIAL
+        if genes is not None:
+            rows = _gene_rows(genes, found, group, "fitted")
+        elif inferential:
+            gate = self._tables.get((group, GATE))
+            if gate is None:
+                raise KeyError(
+                    f"the gate was not run in {group!r}: {self._no_gate(entry)}; name "
+                    "the genes with genes="
+                )
+            rows = _gated_rows(found, gate)
+        else:
+            rows = np.arange(len(found))
+        model = AVERAGE if settings["averaging"] == AKAIKE else BEST
+        doses = _target_doses(
+            fits,
+            change,
+            model,
+            inferential,
+            settings["n_resamples"] if inferential else None,
+            _cell_type_seed(settings["seed"], group) if inferential else None,
+            rows,
+            self._n_threads(),
+        )
+        ids = found[found.columns[0]].tolist()
+        return replace(
+            doses,
+            feature_ids=read_only(np.asarray([ids[r] for r in rows], dtype=object)),
+        )
+
     def _curve_pair(self, group: str) -> tuple[Table, DoseCurveFits]:
         """The genes and curves of a checked cell type, which must have curves."""
         found = self._curves.get(group)
@@ -1393,11 +1496,11 @@ class DoseResponseResult:
             raise TypeError(
                 f"model must be a model name (str), got {type(model).__name__}"
             )
-        if model != _BEST and model not in fits.models:
+        if model not in (_BEST, AVERAGE) and model not in fits.models:
             raise ValueError(
                 f"model {model!r} is not one of the curves of {group!r}, "
-                f"{quoted(list(fits.models))}, or 'best'"
-                + close_matches(model, [*fits.models, _BEST])
+                f"{quoted(list(fits.models))}, 'best' or 'average'"
+                + close_matches(model, [*fits.models, _BEST, AVERAGE])
             )
         axis = self.dose
         doses = np.asarray(fits.doses, dtype=np.float64)
@@ -1407,7 +1510,7 @@ class DoseResponseResult:
             else _model_curve_doses(at, axis, doses, group)
         )
         rows = _gene_rows(genes, found, group, "fitted")
-        if model == _BEST:
+        if model in (_BEST, AVERAGE):
             chosen = np.asarray(fits.best[rows], dtype=np.int64)
             missing = chosen < 0
             if missing.any():
@@ -1415,27 +1518,40 @@ class DoseResponseResult:
                     names = found[found.columns[0]][rows[missing]].tolist()
                     raise ValueError(
                         f"{quoted(names)} {'has' if len(names) == 1 else 'have'} no "
-                        f"best model in {group!r}: no model was fitted to it there, "
+                        f"{model} curve in {group!r}: no model was fitted to it there, "
                         "as the not_fitted_reason column of its curves table says"
                     )
                 rows, chosen = rows[~missing], chosen[~missing]
         else:
             chosen = np.full(rows.size, fits.models.index(model), dtype=np.int64)
-        values = np.empty((rows.size, at_doses.size))
-        for m in np.unique(chosen):
-            mine = chosen == m
-            spec = model_of(fits.model_set, fits.models[m])
-            positions = [fits.parameter_names.index(n) for n in spec.parameters]
-            values[mine] = curve_values(
-                spec, fits.parameters[rows[mine], m][:, positions], at_doses
-            )
+        if model == AVERAGE:
+            # Each model's curve weighted by its Akaike weight, 0 where not fitted.
+            weights = np.nan_to_num(fits.akaike_weight[rows])
+            values = np.zeros((rows.size, at_doses.size))
+            for m, name in enumerate(fits.models):
+                used = weights[:, m] > 0.0
+                spec = model_of(fits.model_set, name)
+                positions = [fits.parameter_names.index(n) for n in spec.parameters]
+                curves = curve_values(
+                    spec, fits.parameters[rows[used], m][:, positions], at_doses
+                )
+                values[used] += weights[used, m, None] * curves
+            names = [AVERAGE] * (rows.size * at_doses.size)
+        else:
+            values = np.empty((rows.size, at_doses.size))
+            for m in np.unique(chosen):
+                mine = chosen == m
+                spec = model_of(fits.model_set, fits.models[m])
+                positions = [fits.parameter_names.index(n) for n in spec.parameters]
+                values[mine] = curve_values(
+                    spec, fits.parameters[rows[mine], m][:, positions], at_doses
+                )
+            names = [fits.models[m] for m in np.repeat(chosen, at_doses.size)]
         change = values - fits.means[rows, 0][:, None]
         genes_of_rows = found.take(np.repeat(rows, at_doses.size))
         return genes_of_rows.with_columns(
             {
-                "model": text_column(
-                    [fits.models[m] for m in np.repeat(chosen, at_doses.size)]
-                ),
+                "model": text_column(names),
                 "dose": np.tile(at_doses, rows.size),
                 self._change(): change.ravel(),
             }
@@ -1516,8 +1632,14 @@ class DoseResponseResult:
             "  gate: " + gate_text(settings["gate"]),
         ]
         if settings.get("models") is not None:
+            averaged = (
+                "; averaged by Akaike weights"
+                if settings.get("averaging") == AKAIKE
+                else ""
+            )
             lines.append(
                 f"  curves: {settings['models']}, {settings['variance']} variance"
+                + averaged
             )
         if settings.get("rules") is not None:
             rule_set = BY_NAME[settings["rules"]]
@@ -1783,7 +1905,16 @@ class DoseResponseResult:
             f"BMDs at {_bmr_text(bmr)}: {_status_counts(found.status[i])}"
             for i, bmr in enumerate(found.benchmark_responses)
         ]
-        bounds = "" if found.bounds else " (no bounds)"
+        if not found.bounds:
+            bounds = " (no bounds)"
+        elif found.n_resamples:
+            bounded = int(np.count_nonzero(found.bounded))
+            bounds = (
+                f"; bootstrap bounds for {bounded:,} gene{'' if bounded == 1 else 's'} "
+                "that pass the gate"
+            )
+        else:
+            bounds = ""
         return "; " + "; ".join(parts) + bounds
 
     def _calls(self, group: str, test: str) -> int:
@@ -1851,6 +1982,8 @@ def dose_response(
     bmr: BenchmarkResponse | Sequence[BenchmarkResponse] | None = None,
     flags: str | Sequence[str] | None = None,
     selection: str | None = None,
+    averaging: str | None = None,
+    n_resamples: int | None = None,
     rules: str | None = None,
     analysis: Callable[..., DifferentialExpressionResult] = limma_voom,
     batch: str | None = None,
@@ -2067,8 +2200,10 @@ def dose_response(
             ``"epa"`` (the eight models of NTP and ETAP in BMDS's forms),
             ``"bmdexpress"`` (the same with the bounds of BMDS 2's programs, as
             BMDExpress fits them), ``"ll4"`` (drc's four-parameter log-logistic
-            curve) or ``"dromics"`` (DRomics' models, with curves that rise and then
-            fall); None (default) for no curves.
+            curve), ``"dromics"`` (DRomics' models, with curves that rise and then
+            fall) or ``"dosefinding"`` (DoseFinding's Emax, sigmoid Emax,
+            exponential and quadratic models, the modelling step of MCP-Mod); None
+            (default) for no curves.
         variance: How the curves weigh each cell type's dose groups:
             ``"constant"`` (default), each gene's values in the cell type's fit
             refitted against dose under constant variance, as BMDS refits a gene's
@@ -2097,6 +2232,25 @@ def dose_response(
             ``model="bmds_2026"``. Needs ``models="epa"``, ``bmr`` and constant
             variance; a cell type that supports only description, whose BMDs have
             no bounds, gets curves without BMDs.
+        averaging: None (default) for each gene's best curve by AICc;
+            ``"akaike"`` for each gene's curve averaged over the set's models fitted
+            to it by their Akaike weights (Buckland et al. 1997), whose BMDs, with
+            ``bmr``, and target doses (:meth:`DoseResponseResult.target_doses`)
+            carry the uncertainty of the model's choice: the BMDs' bounds are the
+            5th and 95th percentiles of the BMDs of ``n_resamples`` resamples of the
+            dose-group means, each refitted with every model and averaged again,
+            computed for the genes that pass the gate in cell types that support
+            tests (https://docs.nygen.io/CytePool/statistics/potency#averaged-curves).
+            An averaged curve's BMD above the top dose is not given. Needs a set of
+            several models; refused with ``selection`` and ``rules``, which choose
+            one model per gene as their documents do.
+        n_resamples: The resamples of the bootstrap of each gene's curves, for the
+            bounds of averaged curves and the intervals of target doses; None gives
+            1,000, DRomics' least number and DoseFinding's default. Each resample
+            refits the set: a gene's 1,000 resamples take about as long as fitting
+            its curves to 1,000 genes, about 4 s with ``"epa"`` and 1 s with
+            ``"dosefinding"`` on 2 threads, so a cell type of 200 genes that pass the
+            gate takes about 13 minutes with ``"epa"``. Needs ``models``.
         rules: ``"ntp_2018"`` or ``"etap_2024"`` to run that document's workflow in
             every cell type that supports tests, as BMDExpress 2.30.520 runs it:
             log2(CPM + 1) values of the genes with a mean count of at least 5, the
@@ -2126,14 +2280,18 @@ def dose_response(
             fits. ``groups``, ``min_cells`` and ``min_counts`` stay at their defaults
             for scores, which chose their samples when they were computed.
         rng: A numpy random generator, an integer seed, or None, for the Monte Carlo
-            error of the multiple contrast tests' p-values and the permutations of
-            Williams' trend test under ``rules``. dose_response takes one
-            seed, the integer given or one drawn from the generator, and records it
-            in ``settings["seed"]``; each cell type and test draws from a generator
-            seeded by it, the cell type's name and the test, so that
-            ``rng=<recorded seed>`` gives the same p-values whatever the other cell
-            types, the other tests named and the threads. Tests of two contrasts or
-            fewer use no random numbers.
+            error of the multiple contrast tests' p-values, the permutations of
+            Williams' trend test under ``rules`` and the bootstrap of curves.
+            dose_response takes one seed, the integer given or one drawn from the
+            generator, and records it in ``settings["seed"]``; each cell type and
+            test draws from a generator seeded by it, the cell type's name and the
+            test, so that ``rng=<recorded seed>`` gives the same p-values and bounds
+            whatever the other cell types, the other tests named and the threads.
+            The bootstrap of a cell type's curves draws gene g from
+            ``numpy.random.default_rng([s, g])``, s the cell type's seed that its
+            ``benchmark_doses(group).seed`` records and g the gene's row in its
+            curves, so that the potency functions given ``rng=s`` draw the same
+            resamples. Tests of two contrasts or fewer use no random numbers.
         **options: The analysis's other options, such as ``prior_weights``,
             ``quality_weights``, ``robust``, ``expression_filter``,
             ``contrast_standard_errors``, ``n_threads`` (which the multiple contrast
@@ -2163,7 +2321,8 @@ def dose_response(
             other than ``trend``, ``robust`` and ``n_threads``; ``tests``, ``direction``,
             ``spline_df``, ``candidates``, ``gate`` or one of its settings,
             ``models``, ``variance``, ``bmr``, ``flags``, ``selection``,
-            ``rules`` or ``rng`` has the wrong type, or an argument is of a type that
+            ``averaging``, ``n_resamples``, ``rules`` or ``rng`` has the wrong type,
+            or an argument is of a type that
             :func:`~cytepool.check_dose_design` or the analysis refuses.
         ValueError: If ``tests`` names no test or a test twice, or names a test
             that the design cannot support; ``spline_df`` is below 1 or above the
@@ -2187,11 +2346,14 @@ def dose_response(
             a BMR or is given without ``models``; ``flags`` names an unknown set or
             one twice, or is given without ``bmr``; ``selection`` is not
             ``"bmds_2026"``, or is given with ``rules``, without ``models="epa"``
-            and ``bmr``, or with variance other than constant; ``rules`` names no
-            rule set, or is given with ``models``, ``variance``, ``bmr`` or
-            ``flags``, which it sets, with scores, or with a design of other terms
-            or random intercepts; or as :func:`~cytepool.check_dose_design` and the
-            analysis raise.
+            and ``bmr``, or with variance other than constant; ``averaging`` is not
+            ``"akaike"``, or is given without ``models``, with a set of one model,
+            with ``selection`` or with ``rules``; ``n_resamples`` is below 1 or given
+            without ``models``; ``rules`` names no rule set, or is given with
+            ``models``, ``variance``, ``bmr``, ``flags`` or ``averaging``, which it
+            sets, with scores, or with a design of other terms or random
+            intercepts; or as :func:`~cytepool.check_dose_design` and the analysis
+            raise.
         KeyError: If a group is not in the cube.
     """
     clock = RunTimes()
@@ -2238,11 +2400,22 @@ def dose_response(
             "refuses them too; leave contrast_standard_errors out, for the exact default"
         )
     rule_set = _rule_set_setting(
-        rules, models, variance, bmr, flags, selection, design, scores is not None
+        rules,
+        models,
+        variance,
+        bmr,
+        flags,
+        selection,
+        averaging,
+        design,
+        scores is not None,
     )
     model_set, variance = _curve_settings(models, variance, method, design)
     responses, flag_sets = _benchmark_settings(
         bmr, flags, selection, model_set, variance
+    )
+    averaged, resamples = _averaging_settings(
+        averaging, n_resamples, model_set, selection
     )
     if isinstance(design, Design) and "expression_filter" in options:
         # The column of sample groups, if any, is checked here for every cell type,
@@ -2375,21 +2548,16 @@ def dose_response(
                 if responses is not None and (
                     selection is None or status == INFERENTIAL
                 ):
-                    genes = found[0]
                     with clock.stage("benchmark_doses", group):
-                        doses_of[group] = replace(
-                            benchmark_doses(
-                                found[1],
-                                responses,
-                                model=BEST if selection is None else selection,
-                                bounds=status == INFERENTIAL,
-                                n_threads=options.get("n_threads"),
-                            ),
-                            feature_ids=read_only(
-                                np.asarray(
-                                    genes[genes.columns[0]].tolist(), dtype=object
-                                )
-                            ),
+                        doses_of[group] = _cell_type_benchmark_doses(
+                            found,
+                            fits[-1],
+                            responses,
+                            selection,
+                            averaged,
+                            resamples,
+                            seed,
+                            options.get("n_threads"),
                         )
         if rule_set is not None:
             # The rule sets refuse scores, so the data are a cube here. Their stage
@@ -2420,10 +2588,12 @@ def dose_response(
         spline_df,
         method,
         shapes,
-        seed if named or rule_set is not None else None,
+        # Target doses can draw resamples after the run, from the seed of a result
+        # with curves.
+        seed if named or rule_set is not None or model_set is not None else None,
         named,
         chosen,
-        (model_set, variance, curves, curve_records),
+        (model_set, variance, averaged, resamples, curves, curve_records),
         side,
         (responses, flag_sets, doses_of),
         (rule_set, selection, rule_tables, rule_records),
@@ -2834,6 +3004,46 @@ def _benchmark_settings(
             "models='epa'"
         )
     return responses, flag_sets
+
+
+def _averaging_settings(
+    averaging: Any, n_resamples: Any, model_set: str | None, selection: str | None
+) -> tuple[str | None, int | None]:
+    """Whether curves are averaged by Akaike weights, and the resamples of their
+    bounds and of target doses' intervals, recorded with curves (1,000 by default);
+    refused before anything runs when they do not suit the curves."""
+    reject_masked(averaging, "averaging")
+    reject_masked(n_resamples, "n_resamples")
+    if averaging is not None:
+        checked_choice(averaging, "averaging", AVERAGING)
+        if model_set is None:
+            raise ValueError(
+                "averaging='akaike' averages each gene's curves over the models of a "
+                "set, and models is None, so no curves are fitted; name a model set, "
+                "such as models='epa'"
+            )
+        if len(SETS[model_set]) == 1:
+            raise ValueError(
+                f"averaging='akaike' averages a set's models, and {model_set!r} holds "
+                "one; name a set of several, such as models='epa' or 'dosefinding'"
+            )
+        if selection is not None:
+            raise ValueError(
+                f"selection={selection!r} chooses one model per gene, as BMDS does, "
+                "and averaging='akaike' averages the models; give one or the other"
+            )
+    if model_set is None:
+        if n_resamples is not None:
+            raise ValueError(
+                "n_resamples sets the resamples of the bootstrap of curves, and "
+                "models is None, so no curves are fitted; name a model set, such as "
+                "models='epa', or leave n_resamples out"
+            )
+        return averaging, None
+    count = (
+        N_RESAMPLES if n_resamples is None else positive_integer(n_resamples, "n_resamples")
+    )
+    return averaging, count
 
 
 # The splines of the design.
@@ -3740,6 +3950,72 @@ def _cell_type_curves(
     return (genes.select(kept), fits), record
 
 
+def _cell_type_benchmark_doses(
+    found: tuple[Table, DoseCurveFits],
+    fit: "_CellTypeFit",
+    responses: list[BenchmarkResponse],
+    selection: str | None,
+    averaging: str | None,
+    n_resamples: int | None,
+    seed: int,
+    n_threads: int | None,
+) -> BenchmarkDoses:
+    """A cell type's BMDs, with the genes' ids: of each gene's best curve or BMDS's
+    choice with profile bounds, or of its averaged curve with bootstrap bounds for
+    the genes that pass the gate; without bounds where the cell type supports only
+    description."""
+    genes, curve_fits = found
+    inferential = fit.status == INFERENTIAL
+    if averaging is None:
+        doses = benchmark_doses(
+            curve_fits,
+            responses,
+            model=BEST if selection is None else selection,
+            bounds=inferential,
+            n_threads=n_threads,
+        )
+    else:
+        rows = _gated_rows(genes, fit.tables[GATE]) if inferential else None
+        doses = _benchmark_doses(
+            curve_fits,
+            responses,
+            AVERAGE,
+            inferential,
+            n_resamples if inferential else None,
+            _cell_type_seed(seed, fit.group) if inferential else None,
+            rows,
+            n_threads,
+        )
+    ids = np.asarray(genes[genes.columns[0]].tolist(), dtype=object)
+    return replace(doses, feature_ids=read_only(ids))
+
+
+def _gated_rows(genes: Table, gate: Table) -> np.ndarray:
+    """The rows of a cell type's genes with curves that pass its gate, matched by
+    id."""
+    column = genes.columns[0]
+    passes = dict(
+        zip(
+            gate[column].tolist(),
+            np.asarray(gate["passes_gate"], dtype=bool).tolist(),
+            strict=True,
+        )
+    )
+    calls = np.array([passes[gene] for gene in genes[column].tolist()], dtype=bool)
+    return np.flatnonzero(calls)
+
+
+def _cell_type_seed(seed: int, group: str) -> int:
+    """A cell type's seed of the bootstrap of curves, drawn from the run's seed and
+    the cell type's name: gene g of its curves draws from
+    ``numpy.random.default_rng([seed, g])``, as the potency functions draw with
+    ``rng=seed``."""
+    stream = np.random.default_rng(
+        [seed, zlib.crc32(group.encode("utf-8")), _BOOTSTRAP_STREAM]
+    )
+    return int(stream.integers(0, 2**63))
+
+
 def _complete(data: _CurveData) -> np.ndarray:
     """The features whose curve data are finite: every mean, the variance that scales
     their covariance where their samples leave residual degrees of freedom (a cell
@@ -4018,7 +4294,12 @@ def _result(
     named: Sequence[str],
     gate: dict[str, Any],
     curve_parts: tuple[
-        str | None, str, dict[str, tuple[Table, DoseCurveFits]], dict[str, Any]
+        str | None,
+        str,
+        str | None,
+        int | None,
+        dict[str, tuple[Table, DoseCurveFits]],
+        dict[str, Any],
     ],
     direction: str | None,
     benchmark_parts: tuple[
@@ -4031,7 +4312,7 @@ def _result(
     ],
     clock: RunTimes,
 ) -> DoseResponseResult:
-    model_set, variance, curves, curve_records = curve_parts
+    model_set, variance, averaging, n_resamples, curves, curve_records = curve_parts
     responses, flag_sets, doses_of = benchmark_parts
     rule_set, selection, rule_tables, rule_records = rule_parts
     check = report.settings
@@ -4072,6 +4353,8 @@ def _result(
         "bmr": None if responses is None else [bmr.to_dict() for bmr in responses],
         "flags": None if flag_sets is None else list(flag_sets),
         "selection": selection,
+        "averaging": averaging,
+        "n_resamples": n_resamples,
         "rules": None if rule_set is None else rule_set.name,
         "analysis": method,
         "batch": check["batch"],
@@ -4515,6 +4798,9 @@ def _slope_unit(axis: DoseAxis) -> str:
 # of its own beside those of the multiple contrast tests (0 to 2) and of
 # permutation_check (1000).
 _WILLIAMS_STREAM = 2000
+# The third word of the seed sequence from which each cell type's seed of the
+# bootstrap of curves is drawn.
+_BOOTSTRAP_STREAM = 3000
 # The curves need a spare dose group for the smallest model, the line.
 _CURVE_GROUPS = 3
 
@@ -4526,6 +4812,7 @@ def _rule_set_setting(
     bmr: Any,
     flags: Any,
     selection: Any,
+    averaging: Any,
     design: Any,
     scored: bool,
 ) -> RuleSet | None:
@@ -4547,6 +4834,7 @@ def _rule_set_setting(
         "bmr": bmr is not None,
         "flags": flags is not None,
         "selection": selection is not None,
+        "averaging": averaging is not None,
     }
     given = [option for option, present in set_here.items() if present]
     if given:

@@ -2310,7 +2310,9 @@ def plot_dose_response(
             tested in the cell type, or fitted with ``model``; for scores, gene sets
             or sources by name.
         model: None for the spline; a model of the cell type's curves, such as
-            ``"hill"``, or ``"best"`` for each gene's best model.
+            ``"hill"``; ``"best"`` for each gene's best model; or ``"average"`` for
+            its curve averaged over the models by their Akaike weights, named
+            ``average`` in the legend.
         ax: The Axes to draw into, or None for a new figure.
 
     Returns:

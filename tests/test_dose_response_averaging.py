@@ -1,0 +1,326 @@
+"""dose_response with averaged curves and DoseResponseResult.target_doses.
+
+The stats functions they call, benchmark_doses and target_doses, are checked against
+MuMIn, R and DoseFinding in test_model_averaging.py and test_target_doses.py. These
+tests pin what dose_response adds: bounds for the genes that pass the gate, each cell
+type's seed of the bootstrap and its record, the averaged curve, the refusals, and
+that the stats functions given the recorded seed draw the same resamples.
+"""
+
+import math
+import pickle
+from functools import cache
+
+import numpy as np
+import pytest
+from numpy.testing import assert_allclose, assert_array_equal
+
+from cytepool import BenchmarkResponse, Cube, Design, DoseAxis, dose_response
+from cytepool.dose_responses import DoseResponseResult, _cell_type_seed
+from cytepool.plotting import plot_dose_response
+from cytepool.simulated_dose_series import simulate_dose_series
+from cytepool.stats.potency import _target_doses, benchmark_doses, target_doses
+
+AXIS = DoseAxis("dose", unit="ug/kg", metric="administered")
+HALF_LOG = [0.0, 0.01, 0.03, 0.1, 0.3, 1.0, 3.0, 10.0, 30.0]
+BMR = BenchmarkResponse.absolute(math.log2(1.5))
+
+
+@cache
+def series() -> tuple:
+    return simulate_dose_series(
+        HALF_LOG,
+        rng=20261263,
+        replicates=3,
+        cell_types=["many", "few"],
+        cells=[400.0, 40.0],
+        n_genes=60,
+        responsive=0.5,
+    )
+
+
+@cache
+def averaged() -> DoseResponseResult:
+    cube, _ = series()
+    return dose_response(
+        cube,
+        Design(cube.samples, "~ 1"),
+        dose=AXIS,
+        models="dosefinding",
+        bmr=BMR,
+        averaging="akaike",
+        n_resamples=30,
+        rng=5,
+    )
+
+
+def gate_calls(result: DoseResponseResult, group: str) -> np.ndarray:
+    """Each curve gene's call by the gate, matched by id."""
+    genes = result.table(group, "curves")["feature_id"].tolist()[
+        :: len(result.curve_fits(group).models)
+    ]
+    gate = result.table(group, "gate")
+    calls = dict(
+        zip(gate["feature_id"].tolist(), gate["passes_gate"].tolist(), strict=True)
+    )
+    return np.array([calls[g] for g in genes], dtype=bool)
+
+
+def test_averaged_bmds_are_bounded_for_the_genes_that_pass_the_gate() -> None:
+    result = averaged()
+    for group in result.groups:
+        found = result.benchmark_doses(group)
+        calls = gate_calls(result, group)
+        assert 0 < calls.sum() < calls.size
+        assert_array_equal(found.bounded, calls)
+        assert found.model == "average" and found.n_resamples == 30
+        assert found.seed == _cell_type_seed(5, group)
+        assert np.all(np.isnan(found.bmdl[:, ~calls]))
+        assert np.isfinite(found.bmdl[:, calls]).any()
+        # The stats function given the cell type's seed draws the same resamples.
+        again = benchmark_doses(
+            result.curve_fits(group),
+            BMR,
+            model="average",
+            n_resamples=30,
+            rng=found.seed,
+        )
+        assert_array_equal(again.bmdl[:, calls], found.bmdl[:, calls])
+        assert_array_equal(again.bmdu[:, calls], found.bmdu[:, calls])
+        assert_array_equal(again.bmd, found.bmd)
+    seeds = {result.benchmark_doses(g).seed for g in result.groups}
+    assert len(seeds) == 2
+
+
+def test_the_settings_record_and_printout_of_averaging() -> None:
+    result = averaged()
+    settings = result.settings
+    assert settings["averaging"] == "akaike" and settings["n_resamples"] == 30
+    assert settings["seed"] == 5
+    entry = result.provenance["groups"][0]["benchmark_doses"]
+    found = result.benchmark_doses(result.groups[0])
+    assert entry["model"] == "average" and entry["n_resamples"] == 30
+    assert entry["seed"] == found.seed
+    assert entry["n_genes_bounded"] == int(found.bounded.sum())
+    assert (
+        entry["thresholds"]["1 SD"] == "5th and 95th percentiles of the resamples' BMDs"
+    )
+    text = " ".join(repr(result).split())
+    assert "curves: dosefinding, constant variance; averaged by Akaike weights" in text
+    assert (
+        f"bootstrap bounds for {int(found.bounded.sum())} genes that pass the gate"
+        in text
+    )
+    table = result.table(result.groups[0], "benchmark_doses")
+    assert set(table["model"].tolist()) <= {"average", ""}
+    back = pickle.loads(pickle.dumps(result))
+    assert_array_equal(
+        back.benchmark_doses("many").bmdl, result.benchmark_doses("many").bmdl
+    )
+
+
+def test_the_seed_is_recorded_with_curves() -> None:
+    cube, _ = series()
+    design = Design(cube.samples, "~ 1")
+    given = dose_response(cube, design, dose=AXIS, models="dosefinding", rng=11)
+    assert given.settings["seed"] == 11 and given.settings["averaging"] is None
+    assert given.settings["n_resamples"] == 1000
+    drawn = dose_response(cube, design, dose=AXIS, models="dosefinding")
+    assert isinstance(drawn.settings["seed"], int)
+    plain = dose_response(cube, design, dose=AXIS)
+    assert plain.settings["seed"] is None and plain.settings["n_resamples"] is None
+
+
+def test_averaging_is_refused_where_one_model_is_chosen() -> None:
+    cube, _ = series()
+    design = Design(cube.samples, "~ 1")
+    with pytest.raises(ValueError, match="models is None"):
+        dose_response(cube, design, dose=AXIS, averaging="akaike")
+    with pytest.raises(ValueError, match="holds one"):
+        dose_response(cube, design, dose=AXIS, models="ll4", averaging="akaike")
+    with pytest.raises(ValueError, match="give one or the other"):
+        dose_response(
+            cube,
+            design,
+            dose=AXIS,
+            models="epa",
+            bmr=BMR,
+            selection="bmds_2026",
+            averaging="akaike",
+        )
+    with pytest.raises(ValueError, match="'averaging'"):
+        dose_response(cube, design, dose=AXIS, rules="ntp_2018", averaging="akaike")
+    with pytest.raises(ValueError, match="akaike"):
+        dose_response(cube, design, dose=AXIS, models="epa", averaging="bayes")
+    with pytest.raises(ValueError, match="n_resamples sets the resamples"):
+        dose_response(cube, design, dose=AXIS, n_resamples=100)
+    with pytest.raises(ValueError, match="n_resamples"):
+        dose_response(cube, design, dose=AXIS, models="epa", n_resamples=0)
+
+
+def test_descriptive_cell_types_get_averaged_bmds_without_bounds() -> None:
+    cube, _ = simulate_dose_series(
+        [0.0, 0.1, 0.3, 1.0, 3.0, 10.0],
+        replicates=[3, 1, 1, 1, 1, 1],
+        cell_types=1,
+        n_genes=40,
+        rng=34,
+    )
+    result = dose_response(
+        cube,
+        Design(cube.samples, "~ 1"),
+        dose=AXIS,
+        models="dosefinding",
+        bmr=BMR,
+        averaging="akaike",
+        n_resamples=20,
+    )
+    group = result.groups[0]
+    found = result.benchmark_doses(group)
+    assert not found.bounds and not found.bounded.any() and found.n_resamples == 0
+    assert np.isfinite(found.bmd).any() and np.isnan(found.bmdl).all()
+    doses = result.target_doses(group, change=0.5)
+    assert not doses.intervals and doses.target_dose.shape[1] == len(
+        result.table(group, "curves")
+    ) // len(result.curve_fits(group).models)
+
+
+def test_target_doses_of_a_result() -> None:
+    result = averaged()
+    group = "many"
+    fits = result.curve_fits(group)
+    calls = gate_calls(result, group)
+    found = result.target_doses(group, change=[0.5, -0.5])
+    rows = np.flatnonzero(calls)
+    ids = result.table(group, "curves")["feature_id"].tolist()[:: len(fits.models)]
+    assert found.feature_ids.tolist() == [ids[r] for r in rows]
+    assert found.model == "average" and found.n_resamples == 30
+    seed = _cell_type_seed(5, group)
+    assert found.seed == seed
+    expected = _target_doses(fits, [0.5, -0.5], "average", True, 30, seed, rows, None)
+    assert_array_equal(found.target_dose_lower, expected.target_dose_lower)
+    # The stats function given the seed reads the same intervals at those rows.
+    full = target_doses(fits, 0.5, model="average", n_resamples=30, rng=seed)
+    assert_array_equal(found.target_dose_upper[0], full.target_dose_upper[0, rows])
+    # A gene named has the interval it has among the gated genes.
+    named = result.target_doses(group, change=[0.5, -0.5], genes=ids[rows[1]])
+    assert_array_equal(named.target_dose_lower[:, 0], found.target_dose_lower[:, 1])
+    assert named.table()["feature_id"].tolist() == [ids[rows[1]]] * 2
+
+
+def test_target_doses_without_averaging_read_the_best_curves() -> None:
+    cube, _ = series()
+    result = dose_response(
+        cube,
+        Design(cube.samples, "~ 1"),
+        dose=AXIS,
+        models="dosefinding",
+        n_resamples=20,
+        rng=2,
+    )
+    found = result.target_doses("many", change=0.5)
+    assert found.model == "best"
+    fits = result.curve_fits("many")
+    assert set(found.gene_models) <= set(fits.models)
+
+
+def test_target_doses_are_refused_without_their_inputs() -> None:
+    result = averaged()
+    with pytest.raises(ValueError, match="finite and not 0"):
+        result.target_doses("many", change=0.0)
+    with pytest.raises(KeyError, match="no curves"):
+        dose_response(
+            series()[0], Design(series()[0].samples, "~ 1"), dose=AXIS
+        ).target_doses("many", change=0.5)
+    with pytest.raises(KeyError, match="gene_9999"):
+        result.target_doses("many", change=0.5, genes="gene_9999")
+    cube = series()[0]
+    ruled = dose_response(
+        cube, Design(cube.samples, "~ 1"), dose=AXIS, rules="ntp_2018"
+    )
+    with pytest.raises(ValueError, match="rules='ntp_2018' chooses each gene's model"):
+        ruled.target_doses("many", change=0.5)
+
+
+def test_target_doses_name_genes_where_the_gate_did_not_run() -> None:
+    """A cell type of the vehicle and the two lowest doses cannot estimate the spline
+    the design asks for, so its gate does not run: its curves' target doses need the
+    genes named, and then come with intervals."""
+    cube, _ = simulate_dose_series(
+        [0.0, 0.1, 0.3, 1.0, 3.0, 10.0],
+        replicates=3,
+        cell_types=["all", "low"],
+        cells=300.0,
+        n_genes=40,
+        rng=11,
+    )
+    n_cells = np.array(cube.n_cells, copy=True)
+    n_cells[:, 1] = [300] * 9 + [5] * 9
+    cube = Cube(
+        {"counts": np.stack([cube.layer("counts", g) for g in range(cube.n_groups)])},
+        samples=cube.samples,
+        groups=cube.groups,
+        features=cube.features,
+        n_cells=n_cells,
+    )
+    result = dose_response(
+        cube,
+        Design(cube.samples, "~ 1"),
+        dose=AXIS,
+        models="epa",
+        averaging="akaike",
+        n_resamples=20,
+        rng=2,
+    )
+    assert ("low", "gate") not in result.tables
+    with pytest.raises(KeyError, match="the gate was not run in 'low': its test"):
+        result.target_doses("low", change=0.5)
+    n_models = len(result.curve_fits("low").models)
+    genes = result.table("low", "curves")["feature_id"].tolist()[::n_models][:2]
+    named = result.target_doses("low", change=[0.5, -0.5], genes=genes)
+    assert named.feature_ids.tolist() == genes and named.n_resamples == 20
+
+
+def test_the_averaged_curve_is_the_weighted_sum_of_the_models_curves() -> None:
+    result = averaged()
+    group = "many"
+    fits = result.curve_fits(group)
+    ids = result.table(group, "curves")["feature_id"].tolist()[:: len(fits.models)]
+    genes = ids[:3]
+    curve = result.curve(group, genes, model="average")
+    assert set(curve["model"].tolist()) == {"average"}
+    expected = np.zeros(len(curve))
+    for m, name in enumerate(fits.models):
+        weights = np.repeat(np.nan_to_num(fits.akaike_weight[:3, m]), len(curve) // 3)
+        expected += weights * np.asarray(
+            result.curve(group, genes, model=name)["log2_fold_change"], dtype=float
+        )
+    assert_allclose(
+        np.asarray(curve["log2_fold_change"], dtype=float),
+        expected,
+        rtol=1e-12,
+        atol=1e-12,
+    )
+    with pytest.raises(
+        ValueError, match="'averages' is not one of the curves of 'many', .*'average'"
+    ):
+        result.curve(group, genes, model="averages")
+
+
+def test_the_figure_draws_the_averaged_curve() -> None:
+    import matplotlib
+
+    matplotlib.use("Agg")
+    result = averaged()
+    group = "many"
+    fits = result.curve_fits(group)
+    gene = result.table(group, "curves")["feature_id"].tolist()[0]
+    ax = plot_dose_response(result, group, genes=gene, model="average")
+    line = next(item for item in ax.get_lines() if item.get_gid() == "model_curve")
+    curve = result.curve(group, gene, model="average")
+    assert_allclose(
+        line.get_ydata(), np.asarray(curve["log2_fold_change"], dtype=float)
+    )
+    labels = [text.get_text() for text in ax.get_legend().get_texts()]
+    assert any(label.endswith("(average)") for label in labels)
+    assert len(fits.models) == 4
