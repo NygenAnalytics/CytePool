@@ -861,6 +861,14 @@ def _check_averaged(fits: DoseCurveFits) -> None:
         )
 
 
+# What gives a bootstrap where none runs.
+_NO_BOOTSTRAP = {
+    "bounds": "one model per gene has profile-likelihood bounds by default, so pass "
+    "bounds='bootstrap' or model='average'",
+    "intervals": "intervals=False computes none",
+}
+
+
 def _bootstrap_settings(
     bootstrap: bool, n_resamples: Any, rng: Any, what: str
 ) -> tuple[int, int | None]:
@@ -870,12 +878,14 @@ def _bootstrap_settings(
         for name, value in (("n_resamples", n_resamples), ("rng", rng)):
             if value is not None:
                 raise ValueError(
-                    f"{name} sets the resamples of bootstrap {what}, and none are "
-                    f"computed here; leave {name} out"
+                    f"{name} sets the resamples of bootstrap {what}, and no bootstrap "
+                    f"runs here: {_NO_BOOTSTRAP[what]}; or leave {name} out"
                 )
         return 0, None
     count = (
-        N_RESAMPLES if n_resamples is None else positive_integer(n_resamples, "n_resamples")
+        N_RESAMPLES
+        if n_resamples is None
+        else positive_integer(n_resamples, "n_resamples")
     )
     return count, recorded_seed(rng)
 
@@ -923,7 +933,7 @@ def _chosen_models(fits: DoseCurveFits, model: Any) -> np.ndarray:
     names = [m.name for m in SETS[fits.model_set]]
     if model not in names:
         raise ValueError(
-            f"model must be 'best' or a model of the set {fits.model_set!r}, "
+            f"model must be 'best', 'average' or a model of the set {fits.model_set!r}, "
             f"{listing(names)}; got {model!r}{close_matches(model, names)}"
         )
     if model not in fits.models:
@@ -1055,7 +1065,13 @@ def _about_curves(
     if fits.variance == "constant":
         n = float(fits.n_samples.sum())
         variance = _curve_variance(
-            fits.variance, _within_sum(fits), fits.covariance_scale, fits.df, q_min, n, n_groups
+            fits.variance,
+            _within_sum(fits),
+            fits.covariance_scale,
+            fits.df,
+            q_min,
+            n,
+            n_groups,
         )
         errors = np.sqrt(variance)[:, None] / np.sqrt(fits.n_samples)[None, :]
     else:
@@ -1514,7 +1530,7 @@ def _averaged_doses(
 
 
 def _direction_text(signs: FloatArray) -> np.ndarray:
-    """"up", "down" or empty, for the signs of changes."""
+    """ "up", "down" or empty, for the signs of changes."""
     return np.array(
         ["up" if d > 0 else "down" if d < 0 else "" for d in signs], dtype=object
     )
@@ -1691,9 +1707,7 @@ class _GeneResampleCurves:
             fits.doses.size,
         )
         vehicle = (
-            1.0
-            if fits.variance == "constant"
-            else _vehicle_scale(fits)[g] * np.ones(n)
+            1.0 if fits.variance == "constant" else _vehicle_scale(fits)[g] * np.ones(n)
         )
         with np.errstate(invalid="ignore"):
             sizes = bmr.value * vehicle * np.sqrt(variance)
@@ -2201,20 +2215,24 @@ class TargetDoses:
         top_dose: The highest dose of the fits.
         target_dose: The lowest dose at which the curve's change from dose 0 reaches
             the change in its direction (DoseFinding's TD), in the doses' unit; NaN
-            above the top dose, where the curve extrapolates, where not reached and
-            without a curve (``status``).
+            where not reached up to 50 times the top dose, without a curve, and for an
+            averaged curve above the top dose, where its members extrapolate
+            (``status``).
         target_dose_lower: The interval's lower end, the 2.5th percentile of the
             resamples' target doses; 0 where it lies below the search's lowest dose;
-            infinity where it lies beyond the top dose; NaN without intervals or
-            where more than half the resamples had no curve.
+            infinity where it lies among the resamples that do not reach the change;
+            NaN without intervals or where more than half the resamples had no curve.
         target_dose_upper: The upper end, the 97.5th percentile, resamples that do
-            not reach the change within the doses counting as infinity; NaN as for
-            ``target_dose_lower``. A target dose not reached can have an interval
-            whose lower end is a dose, from which some resamples reach the change.
+            not reach the change, up to 50 times the top dose for one model per gene
+            and within the doses for averaged curves, counting as infinity; NaN as
+            for ``target_dose_lower``. A target dose not reached can have an
+            interval whose lower end is a dose, from which some resamples reach the
+            change.
         status: Where the target dose lies: ``"within the doses"``, ``"below the
             lowest dose"``, ``"below a hundredth of the lowest dose"`` (given as
-            that dose), ``"above the top dose"`` (not given), ``"not reached"``
-            (no crossing up to 50 times the top dose) or ``"no curve"``.
+            that dose), ``"above the top dose"`` (given for one model per gene, not
+            for an averaged curve), ``"not reached"`` (no crossing up to 50 times the
+            top dose) or ``"no curve"``.
         feature_ids: ``(n_genes,)`` the genes' ids that :meth:`table` writes, from
             :meth:`DoseResponseResult.target_doses
             <cytepool.DoseResponseResult.target_doses>`; None from
@@ -2324,14 +2342,16 @@ def target_doses(
 
     The target dose is the lowest dose whose change from dose 0 reaches the change in
     its direction, DoseFinding's TD (Pinheiro et al. 2014; Bornkamp et al. 2026): a
-    rise for a change above 0, a fall below. It is read within the doses; above the
-    top dose, where a curve extrapolates, it is not given. The interval holds the
+    rise for a change above 0, a fall below. An averaged curve is read within the
+    doses, since beyond the top dose its members extrapolate, and one model per gene
+    up to 50 times the top dose, as its benchmark doses are. The interval holds the
     2.5th to 97.5th percentiles of the target doses of resamples of the gene's
     dose-group means, as DoseFinding's ``bFitMod(type = "bootstrap")`` draws them,
     each refitted and read on its own curve: the best model chosen again, the curve
     averaged again or the named model refitted, so that the interval carries the
     uncertainty of the model's choice. A resample that does not reach the change
-    within the doses counts as infinity, and one below the search's lowest dose as 0.
+    within that range counts as infinity, and one below the search's lowest dose, a
+    hundredth of the lowest positive dose, as 0.
     https://docs.nygen.io/CytePool/statistics/potency#target-doses defines them and
     how to read them.
 
@@ -2385,7 +2405,9 @@ def target_doses(
         >>> round(float(found.target_dose[0, 0]), 2)
         1.0
     """
-    return _target_doses(fits, change, model, intervals, n_resamples, rng, None, n_threads)
+    return _target_doses(
+        fits, change, model, intervals, n_resamples, rng, None, n_threads
+    )
 
 
 def _checked_changes(change: Any) -> tuple[float, ...]:

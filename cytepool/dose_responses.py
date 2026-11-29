@@ -93,7 +93,12 @@ Benchmark doses:
     With ``bmr`` as well, each gene's best curve gives its benchmark dose at each
     benchmark response, and at 1 SD beside them, with one-sided 95% profile-likelihood
     bounds given the chosen model in cell types that support tests and without bounds
-    in those that support only description (:mod:`cytepool.stats.potency`).
+    in those that support only description (:mod:`cytepool.stats.potency`). With
+    ``averaging="akaike"``, each gene's curve is averaged over the set's models by
+    their Akaike weights, and its benchmark doses get bootstrap bounds for the genes
+    that pass the gate;
+    :meth:`DoseResponseResult.target_doses <cytepool.DoseResponseResult.target_doses>`
+    reads the dose of a target change on the same curves.
 
 Adjustment for multiple testing:
     ``adjusted_p_value`` adjusts the p-values of one cell type and test by
@@ -468,7 +473,8 @@ class DoseResponseResult:
       ``"10 - vehicle"``, ``"3 to 30 - vehicle"`` or a candidate shape's name: for
       the MCP step, the candidate whose contrast best matches the observed changes,
       not a fitted shape, since the shapes' contrasts are strongly correlated and
-      fitting a shape is MCP-Mod's modelling step, not implemented yet), its ``t``,
+      fitting the shapes is MCP-Mod's modelling step, the curves of
+      ``models="dosefinding"``), its ``t``,
       ``df`` (of the multivariate t), ``p_value`` (adjusted for the gene's
       contrasts, the single-step max-t test) and ``p_value_error`` (its Monte Carlo
       standard error), ``adjusted_p_value`` (Benjamini-Hochberg over the cell
@@ -497,7 +503,9 @@ class DoseResponseResult:
       with ``symbol`` and ``passes_gate`` (as in the table ``"gate"``, in cell types
       where the gate ran) after ``feature_id``, and a column of failed checks per set
       of ``flags``, built from :meth:`benchmark_doses` when asked for; for cell types
-      that support only description, without bounds or ``passes_gate``.
+      that support only description, without bounds or ``passes_gate``. Under
+      ``averaging="akaike"``, the BMDs of each gene's averaged curve (``model``
+      ``"average"``), with bootstrap bounds for the genes that pass the gate.
     - ``"ec50s"``, with ``models`` or ``rules``: one row per gene with curves, the
       columns of :meth:`EC50s.table <cytepool.stats.potency.EC50s.table>` with
       ``symbol`` and ``passes_gate`` after ``feature_id``, as for the benchmark doses:
@@ -531,7 +539,9 @@ class DoseResponseResult:
     (https://docs.nygen.io/CytePool/statistics/dose-response#dose-response-signatures).
 
     :meth:`lowest_effective_doses` calls each dose against the vehicle in the genes
-    that pass the gate, and gives each gene's lowest effective dose.
+    that pass the gate, and gives each gene's lowest effective dose; with ``models``,
+    :meth:`target_doses` reads the dose at which each gene's curve reaches a target
+    change, with its bootstrap interval.
 
     ``summary`` has one row per cell type checked: ``group_id``; ``status``, the
     check's (``"inferential"``, ``"descriptive"`` or ``"refused"``); ``tested``;
@@ -3041,7 +3051,9 @@ def _averaging_settings(
             )
         return averaging, None
     count = (
-        N_RESAMPLES if n_resamples is None else positive_integer(n_resamples, "n_resamples")
+        N_RESAMPLES
+        if n_resamples is None
+        else positive_integer(n_resamples, "n_resamples")
     )
     return averaging, count
 
