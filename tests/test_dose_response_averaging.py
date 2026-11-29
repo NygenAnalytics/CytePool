@@ -20,6 +20,7 @@ from cytepool.dose_responses import DoseResponseResult, _cell_type_seed
 from cytepool.plotting import plot_dose_response
 from cytepool.simulated_dose_series import simulate_dose_series
 from cytepool.stats.potency import _target_doses, benchmark_doses, target_doses
+from cytepool.table import Table
 
 AXIS = DoseAxis("dose", unit="ug/kg", metric="administered")
 HALF_LOG = [0.0, 0.01, 0.03, 0.1, 0.3, 1.0, 3.0, 10.0, 30.0]
@@ -324,3 +325,56 @@ def test_the_figure_draws_the_averaged_curve() -> None:
     labels = [text.get_text() for text in ax.get_legend().get_texts()]
     assert any(label.endswith("(average)") for label in labels)
     assert len(fits.models) == 4
+
+
+def test_points_of_departure_read_averaged_benchmark_doses() -> None:
+    """The genes that pass the gate enter with their averaged BMDs and bootstrap
+    bounds, and a run without the top dose averages again with the same settings."""
+    from cytepool import points_of_departure
+    from cytepool._reruns import dose_response_arguments
+
+    result = averaged()
+    arguments = dose_response_arguments(result, potency=True)
+    assert arguments["averaging"] == "akaike" and arguments["n_resamples"] == 30
+    assert "averaging" not in dose_response_arguments(result, potency=False)
+    found = points_of_departure(result, rules="25th_gene", n_random_collections=0)
+    entered = found.table("many", "genes")
+    doses = result.benchmark_doses("many")
+    ids = list(doses.feature_ids)
+    for gene, bmdl in zip(
+        entered["feature_id"].tolist(), entered["bmdl"].tolist(), strict=True
+    ):
+        g = ids.index(gene)
+        assert doses.bounded[g] and bmdl == doses.bmdl[0, g]
+    again = points_of_departure(result, rules="25th_gene", without_top_dose=True)
+    assert again.summary["group_id"].tolist()
+
+
+def test_bounds_that_miss_the_bmd_are_reported_as_they_are() -> None:
+    """Percentile bounds need not hold the BMD: a BMDL above it keeps its value, the
+    flags read the ratio below 1 as no failure, and the points of departure of a table
+    refuse it with the reason."""
+    import dataclasses
+
+    from cytepool import gene_set_benchmark_doses
+
+    result = averaged()
+    doses = result.benchmark_doses("many")
+    g = int(np.flatnonzero(doses.bounded & np.isfinite(doses.bmd[0]))[0])
+    bmdl = np.array(doses.bmdl)
+    bmdl[0, g] = 1.5 * doses.bmd[0, g]
+    moved = dataclasses.replace(doses, bmdl=bmdl)
+    table = moved.table(flags="efsa_2022")
+    assert "BMD / BMDL > 20" not in table["flags_efsa_2022"][g]
+    assert moved.bmdl[0, g] > moved.bmd[0, g]
+    gene = str(doses.feature_ids[g])
+    genes = Table(
+        {
+            "feature_id": [gene],
+            "bmd": [float(moved.bmd[0, g])],
+            "bmdl": [float(moved.bmdl[0, g])],
+            "bmdu": [float(moved.bmdu[0, g])],
+        }
+    )
+    with pytest.raises(ValueError, match="at most the BMD"):
+        gene_set_benchmark_doses(genes, {"a": [gene]}, measured_genes=[gene])

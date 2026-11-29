@@ -70,7 +70,8 @@ def dose_response_arguments(
     """The keyword arguments that run :func:`~cytepool.dose_response` again as the
     result ran it, but for the cube, design, dose axis, groups, batch and seed: the
     gate's test alone, the gate and the analysis's options; with ``potency``, also
-    the curves and benchmark responses, or the rule set.
+    the curves, benchmark responses, averaging and resamples, or the rule set. A run
+    of averaged curves bootstraps the genes its gate passes again.
 
     A fold change reads each dose's fit, which the dose-group test holds, so a gate of
     each dose runs that test.
@@ -97,6 +98,8 @@ def dose_response_arguments(
             "bmr": [BenchmarkResponse(**bmr) for bmr in settings["bmr"]],
             "flags": settings["flags"],
             "selection": settings["selection"],
+            "averaging": settings["averaging"],
+            "n_resamples": settings["n_resamples"],
         }
     return arguments
 
