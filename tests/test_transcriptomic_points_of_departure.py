@@ -1,5 +1,5 @@
 """Tests for points_of_departure, PointsOfDeparture, gene_set_benchmark_doses and the
-rules on arrays behind them.
+rules on arrays that they call.
 
 References: values derived by hand from the rules' texts (NTP 2018, pp. 3 and 9; US
 EPA 2024, Sec. 3.4.5.4 and 3.4.5.5; Reardon et al. 2023; Crizer et al. 2021; Costa et

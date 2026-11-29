@@ -250,7 +250,7 @@ class PointsOfDeparture:
     @property
     def summary(self) -> Table:
         """One row per cell type and rule, holding the point of departure, its
-        status, the genes and gene set behind it and the random collections'
+        status, the genes and gene set it comes from and the random collections'
         values."""
         return self._summary
 
