@@ -3,12 +3,25 @@
 A result of :func:`~cytepool.limma_voom`, :func:`~cytepool.limma_trend` or
 :func:`~cytepool.dream_voom` records the settings its analysis checked. A permutation
 test runs the analysis again on permuted labels with the options read back from that
-record, so that each run is the analysis of the result.
+record, so that each run is the analysis of the result. A result of
+:func:`~cytepool.dose_response` runs again on other doses or samples the same way.
 """
 
 import inspect
 from collections.abc import Callable, Collection, Mapping
 from typing import Any
+
+from .benchmark_responses import BenchmarkResponse
+from .design import Design
+from .dose_responses import (
+    ANALYSES,
+    DOSE_GROUPS,
+    EACH_DOSE,
+    MCP,
+    SET_BY_DOSE_RESPONSE,
+    DoseResponseResult,
+)
+from .table import Table
 
 
 def recorded_options(
@@ -35,3 +48,56 @@ def recorded_options(
     if options.get("expression_filter", True) is None:
         options["expression_filter"] = False  # recorded as None when it was off
     return options
+
+
+def dose_response_arguments(
+    result: DoseResponseResult, *, potency: bool
+) -> dict[str, Any]:
+    """The keyword arguments that run :func:`~cytepool.dose_response` again as the
+    result ran it, but for the cube, design, dose axis, groups, batch and seed: the
+    gate's test alone, the gate and the analysis's options; with ``potency``, also
+    the curves and benchmark responses, or the rule set.
+
+    A fold change reads each dose's fit, which the dose-group test holds, so a gate of
+    each dose runs that test.
+    """
+    settings, gate = result.settings, result.gate
+    analysis = ANALYSES[result.method]
+    test = gate["test"]
+    arguments: dict[str, Any] = {
+        "tests": [DOSE_GROUPS if test == EACH_DOSE else test],
+        "direction": settings["direction"],
+        "spline_df": settings["spline_df"],
+        "candidates": result.candidates if test == MCP else None,
+        "gate": gate,
+        "analysis": analysis,
+        "min_cells": settings["min_cells"],
+        "min_counts": settings["min_counts"],
+        **recorded_options(
+            analysis,
+            result.provenance["analysis_settings"] or {},
+            set_by_caller=SET_BY_DOSE_RESPONSE,
+        ),
+    }
+    if potency and settings["rules"] is not None:
+        arguments["rules"] = settings["rules"]
+    elif potency:
+        arguments |= {
+            "models": settings["models"],
+            "variance": settings["variance"],
+            "bmr": [BenchmarkResponse(**bmr) for bmr in settings["bmr"]],
+            "flags": settings["flags"],
+            "selection": settings["selection"],
+        }
+    return arguments
+
+
+def design_of(design: Design, samples: Table) -> Design:
+    """A design of other samples, or of other values of its samples, with the
+    design's formula, random effects and levels."""
+    return Design(
+        samples,
+        design.formula,
+        random=[str(effect) for effect in design.random] or None,
+        levels={name: list(values) for name, values in design.levels.items()},
+    )

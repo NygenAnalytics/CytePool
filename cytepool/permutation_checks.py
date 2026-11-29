@@ -7,6 +7,9 @@ on each permuted labelling with the result's settings, and counts the genes that
 the result's gate: how often the gate passes genes with the doses permuted, and a
 permutation p-value that tests whether the true doses pass more
 (https://docs.nygen.io/CytePool/statistics/dose-response#dose-permutation-check).
+Given a result's :class:`~cytepool.PointsOfDeparture`, each run also reads the
+points of departure of the cell type analysed again whole, and the check tests whether
+the true doses give lower ones.
 
 Exchangeable units:
     Under the null hypothesis that no gene responds to dose, samples that the design
@@ -57,22 +60,27 @@ from ._group_fits import group_positions
 from ._masked_arrays import reject_masked
 from ._messages import close_matches, fitted_lines, listing
 from ._options import positive_integer, recorded_seed
-from ._reruns import recorded_options
+from ._reruns import design_of, dose_response_arguments
 from .cube import Cube
 from .design import Design
 from .dose_axes import DoseAxis
 from .dose_responses import (
-    ANALYSES,
-    DOSE_GROUPS,
-    EACH_DOSE,
     GATE,
-    MCP,
-    SET_BY_DOSE_RESPONSE,
     DoseResponseResult,
     dose_response,
     gate_text,
 )
+from ._rule_sets import SET_GENES
+from .stats._points_of_departure import (
+    MIN_GENES,
+    NO_VALUE,
+    NOT_ANALYSED,
+    SET_RULES,
+    compared_values,
+    random_summary,
+)
 from .table import Table
+from .transcriptomic_points_of_departure import PointsOfDeparture, points_of_departure
 
 __all__ = ["PermutationCheck", "permutation_check"]
 
@@ -119,25 +127,42 @@ class PermutationCheck:
     :meth:`table` gives each run of a cell type, with ``run`` and
     ``n_genes_passing_gate``. The provenance records each run's assignment, so that
     any run can be made again with :func:`~cytepool.dose_response` and the result's
-    seed, which every run takes. Built by :func:`permutation_check`; immutable.
+    seed, which every run takes. A check of points of departure also has
+    ``points_of_departure``, one row per cell type and rule: ``group_id``, ``rule``,
+    ``point_of_departure`` (the true doses'), ``n_runs``,
+    ``share_of_runs_with_a_point_of_departure`` and ``p_value``, (1 + b) / (1 + B)
+    for the b of the B runs whose point of departure is at most the true one, NaN
+    without a true value or where the cell type was not checked. A run without a
+    value counts as above every value, and one where ETAP finds the lowest median BMD
+    more than 3-fold below the lowest dose as below every value, as random
+    collections count them. Its runs gain ``n_genes_entered``, the genes that entered
+    the rules: under a rule set, the genes it accepts, which can outnumber those the
+    gate passes, and on the gate's path NaN for a run that stopped at the gate with
+    some genes passing; and ``point_of_departure_<rule>`` for each rule, NaN without
+    a value and -inf in ETAP's case above. Built by :func:`permutation_check`;
+    immutable.
 
     Raises:
         TypeError: If ``summary`` is not a ``Table``, ``tables`` not a mapping of cell
-            type to ``Table``, or ``provenance`` not a mapping that JSON can write.
+            type to ``Table``, ``provenance`` not a mapping that JSON can write, or
+            ``points_of_departure`` not a ``Table``.
         ValueError: If ``provenance`` holds a NaN or an infinity.
     """
 
-    __slots__ = ("_summary", "_tables", "_record")
+    __slots__ = ("_summary", "_tables", "_record", "_points")
 
     _summary: Table
     _tables: Mapping[str, Table]
     _record: str
+    _points: Table | None
 
     def __init__(
         self,
         summary: Table,
         tables: Mapping[str, Table],
         provenance: Mapping[str, Any],
+        *,
+        points_of_departure: Table | None = None,
     ) -> None:
         if not isinstance(summary, Table):
             raise TypeError(f"summary must be a Table, got {type(summary).__name__}")
@@ -159,11 +184,19 @@ class PermutationCheck:
             raise TypeError(
                 f"provenance must be a mapping, got {type(provenance).__name__}"
             )
+        if points_of_departure is not None and not isinstance(
+            points_of_departure, Table
+        ):
+            raise TypeError(
+                "points_of_departure must be a Table or None, got "
+                f"{type(points_of_departure).__name__}"
+            )
         state = {
             "_summary": summary,
             "_tables": MappingProxyType(dict(tables)),
             # JSON holds no arrays: json.dumps raises TypeError for one.
             "_record": json.dumps(provenance, allow_nan=False),
+            "_points": points_of_departure,
         }
         for name, value in state.items():
             object.__setattr__(self, name, value)
@@ -176,8 +209,8 @@ class PermutationCheck:
 
     def __reduce__(self) -> tuple[Any, tuple[Any, ...]]:
         return (
-            PermutationCheck,
-            (self._summary, dict(self._tables), self.provenance),
+            _rebuilt,
+            (self._summary, dict(self._tables), self.provenance, self._points),
         )
 
     @property
@@ -186,6 +219,13 @@ class PermutationCheck:
         runs, the genes the gate passes, how often its runs pass genes, and the
         p-value."""
         return self._summary
+
+    @property
+    def points_of_departure(self) -> Table | None:
+        """For a check of points of departure, one row per cell type and rule,
+        holding the true point of departure, the runs, how often they give one and
+        the p-value; None for a check of a dose-response result."""
+        return self._points
 
     @property
     def settings(self) -> dict[str, Any]:
@@ -253,9 +293,13 @@ class PermutationCheck:
         summary = self._summary
         checked = int(np.count_nonzero(summary["checked"]))
         n = len(summary)
+        stage = record.get("points_of_departure")
+        checked_of = f"the gate ({gate_text(record['result']['gate'])})"
+        if stage is not None:
+            checked_of += f" and of points of departure, genes {stage['genes']}"
         lines = [
-            f"PermutationCheck of the gate ({gate_text(record['result']['gate'])}): "
-            f"{n:,} cell type{'' if n == 1 else 's'}, {checked:,} checked; seed "
+            f"PermutationCheck of {checked_of}: {n:,} cell type"
+            f"{'' if n == 1 else 's'}, {checked:,} checked; seed "
             f"{record['settings']['seed']}"
         ]
         for row, entry in enumerate(record["groups"]):
@@ -264,7 +308,34 @@ class PermutationCheck:
                 lines.append(f"  {group}: not checked: {entry['reason']}")
                 continue
             lines.append(f"  {group}: " + _row_text(summary, row, entry))
+            if self._points is not None:
+                lines.extend(_points_text(self._points, group))
         return fitted_lines("\n".join(lines))
+
+
+def _rebuilt(
+    summary: Table,
+    tables: Mapping[str, Table],
+    provenance: Mapping[str, Any],
+    points: Table | None,
+) -> PermutationCheck:
+    """A PermutationCheck from its parts, as pickles rebuild it."""
+    return PermutationCheck(summary, tables, provenance, points_of_departure=points)
+
+
+def _points_text(points: Table, group: str) -> list[str]:
+    """What the runs say of a cell type's points of departure, for the printout."""
+    lines = []
+    for row in np.flatnonzero(points["group_id"] == group).tolist():
+        value = float(points["point_of_departure"][row])
+        share = float(points["share_of_runs_with_a_point_of_departure"][row])
+        text = "no value" if math.isnan(value) else f"{value:.3g}"
+        p = float(points["p_value"][row])
+        tail = "" if math.isnan(p) else f", p = {p:.2g}"
+        lines.append(
+            f"    {points['rule'][row]}: {text}; runs with a value {share:.2f}{tail}"
+        )
+    return lines
 
 
 def _row_text(summary: Table, row: int, entry: Mapping[str, Any]) -> str:
@@ -297,14 +368,15 @@ def _row_text(summary: Table, row: int, entry: Mapping[str, Any]) -> str:
 
 
 def permutation_check(
-    result: DoseResponseResult,
+    result: DoseResponseResult | PointsOfDeparture,
     *,
     n_permutations: int = 100,
     groups: str | Sequence[str] | None = None,
     rng: np.random.Generator | int | None = None,
 ) -> PermutationCheck:
     """Check whether the true doses of a dose series pass more genes through its gate
-    than permuted doses do.
+    than permuted doses do, and, given its points of departure, whether they give
+    lower ones.
 
     For each cell type, the dose labels of the samples it uses are permuted among the
     samples that the design treats alike (the module documentation gives the units),
@@ -340,9 +412,25 @@ def permutation_check(
     0.7 s for 20,000 genes and 24 samples with the spline test on two threads, twice
     that with a fold change, and more for a multiple contrast test or under dream.
 
+    Given the :class:`~cytepool.PointsOfDeparture` of a result, each run also
+    analyses the cell type again whole, with every setting of the result (its curves
+    and benchmark responses, or its rule set), and reads the same rules with the
+    same gene sets and id column, without random collections, a run without the top
+    dose or a value for the study; ``points_of_departure`` of the check gives, for
+    each cell type and rule, how often the runs give a value and the p-value
+    (1 + b) / (1 + B) for the b runs whose point of departure is at most the true
+    one (https://docs.nygen.io/CytePool/statistics/potency#point-of-departure-checks).
+    The true doses first run whole and must give the points of departure again. On
+    the gate's path, a run whose gate passes fewer genes than the rules need, 3 for
+    a gene-set rule and 25 for the others, stops at the gate, since no rule can have
+    a value; a whole run takes the time of the cell type's curves and bounds, about
+    40 s per 10,000 genes on two threads, and under a rule set it stops early where
+    the ANOVA pre-modelling test passes no gene.
+
     Args:
         result: The result of :func:`~cytepool.dose_response` to check, which keeps
-            its cube and design.
+            its cube and design, or the :class:`~cytepool.PointsOfDeparture` of one,
+            whose analysis is checked with its points of departure.
         n_permutations: The runs per cell type, at least 1: random assignments, or
             every other assignment when there are at most this many.
         groups: A cell type or a list of them, each tested with its gate run; all
@@ -357,21 +445,27 @@ def permutation_check(
         The summary of each cell type, its runs and a provenance record.
 
     Raises:
-        TypeError: If ``result`` is not a :class:`~cytepool.DoseResponseResult`,
-            ``n_permutations`` is not an integer, or ``groups`` or ``rng`` has the
-            wrong type, or is or holds a numpy masked array.
+        TypeError: If ``result`` is not a :class:`~cytepool.DoseResponseResult` or
+            a :class:`~cytepool.PointsOfDeparture`, ``n_permutations`` is not an
+            integer, or ``groups`` or ``rng`` has the wrong type, or is or holds a
+            numpy masked array.
         ValueError: If ``n_permutations`` is below 1, ``groups`` is empty or names a
             cell type twice, ``rng`` is a negative seed, the result tests pathway
             scores or activities or keeps no cube and design, its design has more
             than one random effect or a random slope, a cell type's true doses do
-            not give the result's gate again, or a run does not run the gate.
+            not give the result's gate or its points of departure again, the points
+            of departure keep no analysis, or a run does not run the gate.
         KeyError: If a cell type asked for is not in the cube, was not checked by
             the result, not tested, or did not run the gate.
     """
-    if not isinstance(result, DoseResponseResult):
+    stage = None
+    if isinstance(result, PointsOfDeparture):
+        stage = _PointsStage.of(result)
+        result = stage.analysis
+    elif not isinstance(result, DoseResponseResult):
         raise TypeError(
-            "result must be a DoseResponseResult, from dose_response, got "
-            f"{type(result).__name__}"
+            "result must be a DoseResponseResult, from dose_response, or a "
+            f"PointsOfDeparture, from points_of_departure, got {type(result).__name__}"
         )
     reject_masked(n_permutations, "n_permutations")
     runs = positive_integer(n_permutations, "n_permutations")
@@ -380,15 +474,10 @@ def permutation_check(
     seed = recorded_seed(rng)
     records, tables = [], {}
     for group in asked:
-        record, counts = _check_cell_type(result, rerun, group, runs, seed)
+        record, found = _check_cell_type(result, rerun, group, runs, seed, stage)
         records.append(record)
         if record["checked"]:
-            tables[group] = Table(
-                {
-                    "run": np.arange(1, len(counts) + 1, dtype=np.int64),
-                    "n_genes_passing_gate": np.array(counts, dtype=np.int64),
-                }
-            )
+            tables[group] = _runs_table(found, stage)
     provenance = {
         "method": "permutation_check",
         "versions": software_versions(),
@@ -404,7 +493,15 @@ def permutation_check(
         },
         "groups": records,
     }
-    return PermutationCheck(_summary(records, tables), tables, provenance)
+    if stage is None:
+        return PermutationCheck(_summary(records, tables), tables, provenance)
+    provenance["points_of_departure"] = stage.record()
+    return PermutationCheck(
+        _summary(records, tables),
+        tables,
+        provenance,
+        points_of_departure=stage.table(records, tables),
+    )
 
 
 def _asked_groups(groups: Any, result: DoseResponseResult, cube: Cube) -> list[str]:
@@ -465,52 +562,33 @@ class _Rerun:
                 "that permutation_check can tell: it permutes samples, or the units of "
                 "one random intercept such as '(1 | donor)'"
             )
-        settings, gate = result.settings, result.gate
-        analysis = ANALYSES[result.method]
-        recorded = result.provenance["analysis_settings"]
-        test = gate["test"]
         return cls(
             cube=cube,
             design=design,
             axis=result.dose,
-            seed=settings["seed"],
-            arguments={
-                # A fold change reads each dose's fit, which every test holds.
-                "tests": [DOSE_GROUPS if test == EACH_DOSE else test],
-                "direction": settings["direction"],
-                "spline_df": settings["spline_df"],
-                "candidates": result.candidates if test == MCP else None,
-                "gate": gate,
-                "analysis": analysis,
-                "min_cells": settings["min_cells"],
-                "min_counts": settings["min_counts"],
-                **recorded_options(
-                    analysis, recorded, set_by_caller=SET_BY_DOSE_RESPONSE
-                ),
-            },
+            seed=result.settings["seed"],
+            arguments=dose_response_arguments(result, potency=False),
         )
 
     def __call__(
-        self, group: str, rows: list[int], doses: Sequence[float]
+        self,
+        group: str,
+        rows: list[int],
+        doses: Sequence[float],
+        arguments: dict[str, Any] | None = None,
     ) -> DoseResponseResult:
         """dose_response on one cell type, with the doses of the design's rows
-        replaced."""
+        replaced, and the gate's arguments or those given."""
         samples = self.design.samples
         values = np.array(samples[self.axis.column], dtype=np.float64)
         values[rows] = doses
-        design = Design(
-            samples.with_columns({self.axis.column: values}),
-            self.design.formula,
-            random=[str(effect) for effect in self.design.random] or None,
-            levels={name: list(v) for name, v in self.design.levels.items()},
-        )
         return dose_response(
             self.cube,
-            design,
+            design_of(self.design, samples.with_columns({self.axis.column: values})),
             dose=self.axis,
             groups=[group],
             rng=self.seed,
-            **self.arguments,
+            **(self.arguments if arguments is None else arguments),
         )
 
 
@@ -530,6 +608,179 @@ def _same_gate(theirs: Table, ours: Table) -> bool:
         )
         and np.array_equal(theirs["passes_gate"], ours["passes_gate"])
     )
+
+
+# The points of departure of runs.
+
+
+@dataclass(frozen=True)
+class _PointsStage:
+    """The stage of a check of points of departure: the analysis they read, the
+    arguments that run it again whole, its rules, the fewest genes a rule needs, and
+    whether a rule set chooses the genes."""
+
+    points: PointsOfDeparture
+    analysis: DoseResponseResult
+    arguments: dict[str, Any]
+    rules: tuple[str, ...]
+    fewest_genes: int
+    rule_set: bool
+
+    @classmethod
+    def of(cls, points: PointsOfDeparture) -> "_PointsStage":
+        analysis = points.result
+        if analysis is None:
+            raise ValueError(
+                "the points of departure keep no analysis to run again: they are the "
+                "runs without the top dose, or were rebuilt without it; check the "
+                "PointsOfDeparture that points_of_departure returned"
+            )
+        rules = tuple(points.settings["rules"])
+        return cls(
+            points=points,
+            analysis=analysis,
+            arguments=dose_response_arguments(analysis, potency=True),
+            rules=rules,
+            fewest_genes=min(SET_GENES if r in SET_RULES else MIN_GENES for r in rules),
+            rule_set=analysis.settings["rules"] is not None,
+        )
+
+    def values(self, run: DoseResponseResult, group: str) -> "_Values":
+        """The genes that entered a run's rules, and each rule's value and status."""
+        found = points_of_departure(
+            run,
+            gene_sets=self.points.gene_sets,
+            rules=list(self.rules),
+            id_column=self.points.settings["id_column"],
+            n_random_collections=0,
+            rng=0,
+        )
+        return _values_of(found.summary, group)
+
+    def unchecked(self, group: str) -> str:
+        """Why a cell type's points of departure cannot be checked, or ''."""
+        summary = self.points.summary
+        rows = np.flatnonzero(summary["group_id"] == group)
+        if rows.size and summary["status"][rows[0]] == NOT_ANALYSED:
+            return f"its points of departure were not analysed: {summary['reason'][rows[0]]}"
+        return ""
+
+    def true_values(self, group: str) -> "_Values":
+        return _values_of(self.points.summary, group)
+
+    def record(self) -> dict[str, Any]:
+        """The stage's settings, for the provenance."""
+        settings = self.points.settings
+        return {
+            "rules": list(self.rules),
+            "genes": settings["genes"],
+            "id_column": settings["id_column"],
+            "gene_sets": self.points.provenance["gene_sets"],
+        }
+
+    def table(
+        self, records: list[dict[str, Any]], tables: Mapping[str, Table]
+    ) -> Table:
+        """One row per cell type asked for and rule: the true point of departure, the
+        runs, the share of runs with a value and the p-value; NaN where a cell type
+        was not checked."""
+        rows: list[dict[str, Any]] = []
+        for record in records:
+            group = record["group_id"]
+            for i, rule in enumerate(self.rules):
+                row: dict[str, Any] = {"group_id": group, "rule": rule}
+                found = tables.get(group)
+                if found is not None:
+                    true = float(self.true_values(group).points[i])
+                    values = np.asarray(found[f"point_of_departure_{rule}"])
+                    _, share, p = random_summary(true, values)
+                    row |= {
+                        "point_of_departure": true if math.isfinite(true) else math.nan,
+                        "n_runs": len(found),
+                        "share_of_runs_with_a_point_of_departure": share,
+                        "p_value": p,
+                    }
+                rows.append(row)
+
+        def numbers(name: str) -> np.ndarray:
+            return np.array([row.get(name, np.nan) for row in rows], dtype=np.float64)
+
+        return Table(
+            {
+                "group_id": text_column([row["group_id"] for row in rows]),
+                "rule": text_column([row["rule"] for row in rows]),
+                "point_of_departure": numbers("point_of_departure"),
+                "n_runs": np.array([row.get("n_runs", 0) for row in rows], np.int64),
+                "share_of_runs_with_a_point_of_departure": numbers(
+                    "share_of_runs_with_a_point_of_departure"
+                ),
+                "p_value": numbers("p_value"),
+            }
+        )
+
+
+def _values_of(summary: Table, group: str) -> "_Values":
+    """A cell type's genes, values and statuses in a summary of points of
+    departure."""
+    rows = np.flatnonzero(summary["group_id"] == group)
+    return _Values(
+        float(summary["n_genes_entered"][rows[0]]),
+        compared_values(
+            summary["point_of_departure"][rows],
+            summary["status"][rows],
+            summary["gene_set"][rows],
+        ),
+        tuple(summary["status"][rows].tolist()),
+    )
+
+
+@dataclass(frozen=True)
+class _Values:
+    """The genes that entered a run's rules (NaN where the run stopped at the gate),
+    and each rule's point of departure as random collections compare it (NaN without
+    a value, -inf for ETAP's no value more than 3-fold below the lowest dose) and
+    status."""
+
+    n_genes: float
+    points: np.ndarray
+    statuses: tuple[str, ...]
+
+    def same(self, other: "_Values") -> bool:
+        return (
+            self.statuses == other.statuses
+            and bool(
+                np.allclose(
+                    self.points, other.points, rtol=_ROUNDING, atol=0.0, equal_nan=True
+                )
+            )
+            and self.n_genes == other.n_genes
+        )
+
+
+@dataclass(frozen=True)
+class _Found:
+    """A cell type's runs: the genes each passes through the gate, and with points of
+    departure, the values of each."""
+
+    counts: list[int]
+    values: list[_Values]
+
+
+def _runs_table(found: _Found, stage: _PointsStage | None) -> Table:
+    """A cell type's runs, with the genes and points of departure of each."""
+    columns: dict[str, Any] = {
+        "run": np.arange(1, len(found.counts) + 1, dtype=np.int64),
+        "n_genes_passing_gate": np.array(found.counts, dtype=np.int64),
+    }
+    if stage is not None:
+        columns["n_genes_entered"] = np.array(
+            [values.n_genes for values in found.values], dtype=np.float64
+        )
+        for i, rule in enumerate(stage.rules):
+            columns[f"point_of_departure_{rule}"] = np.array(
+                [values.points[i] for values in found.values], dtype=np.float64
+            )
+    return Table(columns)
 
 
 # Exchangeable units and assignments.
@@ -691,17 +942,21 @@ def _check_cell_type(
     group: str,
     n_permutations: int,
     seed: int,
-) -> tuple[dict[str, Any], list[int]]:
-    """Run the gate of a cell type on permuted dose labels, or say why not: the cell
-    type's record, and the genes that each run passes."""
+    stage: _PointsStage | None,
+) -> tuple[dict[str, Any], _Found]:
+    """Run the gate of a cell type on permuted dose labels, and with points of
+    departure the whole analysis and the rules, or say why not: the cell type's
+    record, and what each run found."""
     record: dict[str, Any] = {
         "group_id": group,
         "checked": False,
         "reason": _why_unchecked(result, group),
         "n_genes_passing_gate": None,
     }
+    if not record["reason"] and stage is not None:
+        record["reason"] = stage.unchecked(group)
     if record["reason"]:
-        return record, []
+        return record, _Found([], [])
     entry = next(e for e in result.provenance["groups"] if e["group_id"] == group)
     units = _units(rerun.design, rerun.axis, entry["fit"]["samples"])
     ours = result.table(group, GATE)
@@ -709,9 +964,10 @@ def _check_cell_type(
     record["n_genes_passing_gate"] = int(np.count_nonzero(ours["passes_gate"]))
     if record["n_assignments"] == 1:
         record["reason"] = _single_assignment(units)
-        return record, []
+        return record, _Found([], [])
     # The true doses through the same path as the runs.
-    again = rerun(group, list(units.rows), [units.doses[i] for i in record["labels"]])
+    rows, doses = list(units.rows), [units.doses[i] for i in record["labels"]]
+    again = rerun(group, rows, doses)
     true = again.tables.get((group, GATE))
     if true is None or not _same_gate(true, ours):
         raise ValueError(
@@ -720,6 +976,22 @@ def _check_cell_type(
             "the same calls: the cube's values, the options or CytePool changed since "
             "the analysis; analyse the cube again and check that result"
         )
+    if stage is not None:
+        expected = stage.true_values(group)
+        found = stage.values(rerun(group, rows, doses, stage.arguments), group)
+        if not found.same(expected):
+            raise ValueError(
+                f"{group!r} run again whole with its true doses does not give its "
+                "points of departure, the same genes, values equal up to a relative "
+                f"{_ROUNDING:g} and the same statuses: the cube's values, the options "
+                "or CytePool changed since the analysis; compute the points of "
+                "departure again and check them"
+            )
+        # JSON holds no NaN or infinity: a rule without a value is recorded as None.
+        record["points_of_departure"] = [
+            value if math.isfinite(value) else None
+            for value in expected.points.tolist()
+        ]
     exhaustive = record["n_assignments"] - 1 <= n_permutations
     if exhaustive:
         assignments = list(units.every_other())
@@ -728,14 +1000,14 @@ def _check_cell_type(
             [seed, zlib.crc32(group.encode("utf-8")), _STREAM]
         )
         assignments = [units.draw(generator) for _ in range(n_permutations)]
-    counts, tied = _runs(rerun, group, units, assignments, true)
+    found_runs, tied = _runs(rerun, group, units, assignments, true, stage)
     record |= {
         "checked": True,
         "exhaustive": exhaustive,
         "assignments": [units.by_sample(labels) for labels in assignments],
         "tied_runs": tied,
     }
-    return record, counts
+    return record, found_runs
 
 
 def _runs(
@@ -744,13 +1016,21 @@ def _runs(
     units: _Units,
     assignments: list[tuple[int, ...]],
     true: Table,
-) -> tuple[list[int], list[int]]:
-    """The genes that the gate passes in each run, and the runs, numbered from 1,
-    whose gate gives the true doses' p-values up to rounding."""
-    counts, tied = [], []
+    stage: _PointsStage | None,
+) -> tuple[_Found, list[int]]:
+    """The genes that the gate passes in each run, and with points of departure each
+    run's values; and the runs, numbered from 1, whose gate gives the true doses'
+    p-values up to rounding.
+
+    With points of departure and no rule set, a run whose gate passes fewer genes
+    than any rule needs stops at the gate: no rule can have a value, and the genes
+    that entered are 0 where the gate passes none and unknown (NaN) otherwise."""
+    counts, values, tied = [], [], []
+    rows = list(units.rows)
+    whole = stage.arguments if stage is not None and stage.rule_set else None
     for run, labels in enumerate(assignments, start=1):
         doses = [units.doses[label] for label in units.by_sample(labels)]
-        found = rerun(group, list(units.rows), doses)
+        found = rerun(group, rows, doses, whole)
         gate = found.tables.get((group, GATE))
         if gate is None:
             raise ValueError(
@@ -758,10 +1038,28 @@ def _runs(
                 f"{absence(found, group, GATE)}; a run keeps the samples of every dose "
                 "group, so the analysis failed on the permuted doses"
             )
-        counts.append(int(np.count_nonzero(gate["passes_gate"])))
+        count = int(np.count_nonzero(gate["passes_gate"]))
+        counts.append(count)
         if _same_gate(gate, true):
             tied.append(run)
-    return counts, tied
+        if stage is None:
+            continue
+        if whole is not None:
+            values.append(stage.values(found, group))
+        elif count >= stage.fewest_genes:
+            values.append(
+                stage.values(rerun(group, rows, doses, stage.arguments), group)
+            )
+        else:
+            n_rules = len(stage.rules)
+            values.append(
+                _Values(
+                    0.0 if count == 0 else math.nan,
+                    np.full(n_rules, np.nan),
+                    (NO_VALUE,) * n_rules,
+                )
+            )
+    return _Found(counts, values), tied
 
 
 def _statistics(observed: int, passing: Any, ties: int) -> dict[str, float]:

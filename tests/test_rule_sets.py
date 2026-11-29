@@ -1507,7 +1507,8 @@ def test_the_chapter_s_table_is_the_rule_sets_data() -> None:
     assert names == {
         "sample quality",
         "outlier samples",
-        "one gene per feature",
+        "conflicting probes",
+        "GO level of a tie",
         "models without a spare dose group",
         "calibration of the prefilter",
     }
@@ -1517,7 +1518,8 @@ def test_the_chapter_s_rule_set_examples_run() -> None:
     """The chapter's examples of ETAP's rule set and BMDS's recommended model, on the
     chapter's series, and the numbers its text states."""
     text = " ".join(CHAPTER.read_text().split())
-    # The series, the rule set and BMDS's model; the EC50 example follows them.
+    # The series, the rule set and BMDS's model; the EC50 example and the points of
+    # departure follow them.
     series, rules_block, bmds_block = re.findall(
         r"```python\n(.*?)```", CHAPTER.read_text(), re.S
     )[:3]

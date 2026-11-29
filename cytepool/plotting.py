@@ -36,7 +36,8 @@ The figures:
   p-values; :func:`plot_significant_genes`, the genes up and down in every group.
 - Dose response: :func:`plot_dose_response`, the estimates of each dose group, the
   fitted spline of :func:`~cytepool.dose_response` and its 95% band, for chosen
-  genes of a cell type.
+  genes of a cell type; :func:`plot_benchmark_doses`, how a cell type's genes
+  accumulate by their benchmark doses, with each rule's point of departure.
 - Gene sets: :func:`plot_barcode`, limma's ``barcodeplot``; :func:`plot_gene_sets`, the
   sets of a ``camera``, ``fry`` or ``mroast`` table; :func:`plot_over_representation`,
   the sets of an over-representation analysis, as clusterProfiler's dot plots show
@@ -233,6 +234,8 @@ from .pathway_scores import PathwayScores
 from .principal_component_analysis import PrincipalComponents, principal_components
 from .replication_across_studies import ReplicationResult
 from .stats.deseq2 import DESeq2Dispersions, DESeq2Fit, DESeq2Results
+from .stats._kernel_density import kernel_density, silverman_bandwidth
+from .stats._points_of_departure import CENSORED
 from .stats.distributions import f_cdf, f_sf, norm_isf
 from .stats.empirical_bayes import ModeratedFit, TreatFit
 from .stats.multiple_testing import adjust_p_values
@@ -242,6 +245,7 @@ from .stats.voom import VoomResult
 from .study_results import StudyResults
 from .sumrank_across_studies import SumRankResult
 from .table import Table
+from .transcriptomic_points_of_departure import PointsOfDeparture
 from .variance_components import VariancePartitioningResult
 
 if TYPE_CHECKING:
@@ -250,6 +254,7 @@ if TYPE_CHECKING:
 __all__ = [
     "plot_activities",
     "plot_barcode",
+    "plot_benchmark_doses",
     "plot_cell_numbers",
     "plot_composition",
     "plot_dispersions",
@@ -2473,6 +2478,126 @@ def plot_dose_response(
     return ax
 
 
+def plot_benchmark_doses(
+    points: PointsOfDeparture,
+    group: str | None = None,
+    *,
+    ax: "Axes | None" = None,
+) -> "Axes":
+    """Plot how a cell type's genes accumulate along dose by their benchmark doses,
+    with each rule's point of departure.
+
+    For a cell type of :func:`~cytepool.points_of_departure`, the number of its genes
+    whose BMD lies at or below each dose (gid ``"accumulation"``), a step at each BMD
+    on a log10 dose axis from 0 at the lowest BMD: the empirical distribution of the
+    BMDs times the number of genes, whose vertices after the first are the distinct
+    BMDs and the genes at or below each. Each rule's point of departure is a vertical
+    line in its own hue (gid ``"point_of_departure"``), dotted for NTP's report of a
+    limit, named with its value in the legend beside the plot, so that the lines stay
+    apart from their names; rules of equal value share a hue and an entry, and a rule
+    without a value has an entry that says so. The cell type's positive doses are
+    ticks along the bottom (gid ``"doses"``). Rules that read a quantile of the BMDs
+    fall where the step crosses their count; NTP's line lies at its set's median BMD,
+    and ETAP's at the set's median BMDL, which can lie left of every gene's BMD
+    (https://docs.nygen.io/CytePool/statistics/potency#points-of-departure).
+
+    Args:
+        points: The points of departure, from
+            :func:`~cytepool.points_of_departure`.
+        group: A cell type that was analysed; it may be left out when there is one.
+        ax: The Axes to draw into, or None for a new figure.
+
+    Returns:
+        The Axes.
+
+    Raises:
+        TypeError: If ``points`` is not a ``PointsOfDeparture``, or ``group`` or
+            ``ax`` has the wrong type.
+        ValueError: If ``group`` is left out and there are several cell types, or no
+            gene entered the cell type's rules.
+        KeyError: If the cell type is not in the points of departure or was not
+            analysed.
+    """
+    _check_axes(ax)
+    if not isinstance(points, PointsOfDeparture):
+        raise TypeError(
+            "points must be a PointsOfDeparture, from points_of_departure, got "
+            f"{type(points).__name__}"
+        )
+    summary = points.summary
+    groups = list(dict.fromkeys(summary["group_id"].tolist()))
+    genes = points.table(group, "genes")
+    name = groups[0] if group is None else group
+    bmds = np.sort(np.asarray(genes["bmd"], dtype=np.float64))
+    if bmds.size == 0:
+        raise ValueError(
+            f"no gene entered the rules of {name!r}; there is nothing to plot"
+        )
+    record = points.provenance
+    unit = record["result"]["unit"]
+    entry = next(e for e in record["groups"] if e["group_id"] == name)
+    levels, counts = np.unique(bmds, return_counts=True)
+    ax = _axes(ax, (7.5, 4.0))
+    ax.step(
+        np.r_[levels[0], levels],
+        np.r_[0, np.cumsum(counts)],
+        where="post",
+        color=_INK,
+        linewidth=1.4,
+        gid="accumulation",
+    )
+    handles = [_key(f"Genes ({bmds.size:,})", marker="", linestyle="-", color=_INK)]
+    # Rules of equal value, and equally a limit or not, share a line's hue and entry.
+    shared: dict[tuple[float, bool], list[str]] = {}
+    missing = []
+    for row in np.flatnonzero(summary["group_id"] == name).tolist():
+        value = float(summary["point_of_departure"][row])
+        rule = str(summary["rule"][row])
+        if math.isnan(value):
+            missing.append(rule)
+        else:
+            shared.setdefault((value, summary["status"][row] == CENSORED), []).append(
+                rule
+            )
+    for ((value, limit), rules), color in zip(
+        shared.items(), _CATEGORICAL, strict=False
+    ):
+        style = ":" if limit else "--"
+        for _ in rules:
+            ax.axvline(
+                value,
+                color=color,
+                linestyle=style,
+                linewidth=1.4,
+                gid="point_of_departure",
+            )
+        text = f"{listing(rules)}: {'< ' if limit else ''}{value:.3g} {unit}"
+        handles.append(_key(text, marker="", linestyle=style, color=color))
+    handles += [
+        _key(f"{rule}: no value", marker="", linestyle="-", color="none")
+        for rule in missing
+    ]
+    doses = [d for d in entry["doses"] or [] if d > 0.0]
+    ax.plot(
+        doses,
+        np.zeros(len(doses)),
+        linestyle="none",
+        marker="|",
+        markersize=12,
+        color=_GREY,
+        transform=ax.get_xaxis_transform(),
+        clip_on=False,
+        gid="doses",
+    )
+    ax.set_xscale("log")
+    ax.set_ylim(bottom=0.0)
+    ax.set_xlabel(f"Benchmark dose ({unit}, log10 axis); ticks: doses")
+    ax.set_ylabel("Genes with a BMD at or below")
+    ax.set_title(name)
+    _legend(ax, handles)
+    return ax
+
+
 def _space_tick_labels(ax: "Axes") -> None:
     """Leave out each x tick label that would overlap the label kept before it, as
     the doses crowded at the low end of a linear axis would; the ticks stay."""
@@ -4183,7 +4308,6 @@ _VIOLIN_WIDTH = 0.9
 _BOX_WIDTH = 0.07
 _WHISKER_REACH = 1.5
 _LABEL_ANGLE = 20.0
-_DENSITY_BLOCK = 64  # grid points of the density computed at a time
 _FRACTIONS = "a VarianceFractions, a VariancePartitioningResult or one of its tables"
 _FEATURE_COLUMNS = ("feature_id", "symbol")
 
@@ -4535,7 +4659,7 @@ def _draw_violin(
     if values.size < 2 or not high > low:
         return
     grid = np.linspace(low, high, _VIOLIN_POINTS)
-    density = _kernel_density(values, grid, _bandwidth(values))
+    density = kernel_density(values, grid, silverman_bandwidth(values))
     half = 0.5 * _VIOLIN_WIDTH * density / np.max(density)
     ax.fill_betweenx(
         grid,
@@ -4547,32 +4671,6 @@ def _draw_violin(
         label=label,
         gid="violins",
     )
-
-
-def _bandwidth(values: FloatArray) -> float:
-    """Silverman's rule of thumb, R's bw.nrd0, for values that span a range.
-
-    Where the quartiles coincide, bw.nrd0 takes the standard deviation alone (found
-    by probing R 4.4.3; its help page says only that the result stays positive).
-    """
-    spread = float(np.std(values, ddof=1))
-    first, third = np.percentile(values, [25.0, 75.0])
-    quartiles = float(third - first) / 1.34
-    if quartiles > 0.0:
-        spread = min(spread, quartiles)
-    return 0.9 * spread * math.pow(values.size, -0.2)
-
-
-def _kernel_density(
-    values: FloatArray, grid: FloatArray, bandwidth: float
-) -> FloatArray:
-    """The Gaussian kernel density estimate of the values at the grid points."""
-    density = np.empty(grid.size)
-    for start in range(0, grid.size, _DENSITY_BLOCK):
-        z = (grid[start : start + _DENSITY_BLOCK, np.newaxis] - values) / bandwidth
-        density[start : start + _DENSITY_BLOCK] = np.sum(np.exp(-0.5 * z * z), axis=1)
-    scaled: FloatArray = density / (values.size * bandwidth * math.sqrt(2.0 * math.pi))
-    return scaled
 
 
 def _draw_box(ax: "Axes", x: float, values: FloatArray) -> None:
