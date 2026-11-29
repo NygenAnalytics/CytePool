@@ -2073,18 +2073,24 @@ def test_the_rules_against_r() -> None:
 
 def test_the_first_mode_against_r() -> None:
     # R's bw.nrd0 of the log10 BMDs, the first local maximum of R's density on its
-    # grid, and uniroot on the slope of the exact density next to it.
+    # grid, uniroot on the slope of the exact density next to it, and the genes
+    # below the root of that slope at the next minimum.
     modes = fixture("rules")["modes"]
     assert len(modes) >= 10
+    peaks = set()
     for mode in modes:
         bmds = np.sort([r_number(v) for v in mode["bmd"]])
         x = np.log10(bmds)
-        found, _ = first_mode(bmds)
+        found, genes = first_mode(bmds)
         assert silverman_bandwidth(x) == pytest.approx(
             r_number(mode["bandwidth"]), rel=1e-12
         )
         assert abs(math.log10(found) - r_number(mode["peak"])) <= r_number(mode["step"])
         assert found == pytest.approx(r_number(mode["value"]), rel=1e-9)
+        assert genes == int(r_number(mode["peak_genes"]))
+        peaks.add(genes == bmds.size)
+    # Some vectors have a next minimum and some do not.
+    assert peaks == {True, False}
 
 
 @pytest.mark.parametrize("document", ["ntp_2018", "etap_2024"])

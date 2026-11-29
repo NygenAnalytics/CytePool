@@ -424,7 +424,7 @@ def permutation_check(
     the gate's path, a run whose gate passes fewer genes than the rules need, 3 for
     a gene-set rule and 25 for the others, stops at the gate, since no rule can have
     a value; a whole run takes the time of the cell type's curves and bounds, about
-    30 s per 10,000 genes on two threads, and under a rule set it stops early where
+    40 s per 10,000 genes on two threads, and under a rule set it stops early where
     the ANOVA pre-modelling test passes no gene.
 
     Args:
