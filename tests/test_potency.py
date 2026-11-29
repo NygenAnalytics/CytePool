@@ -1348,6 +1348,33 @@ def test_bounds_of_a_rising_dromics_exponential() -> None:
     )
 
 
+def test_bounds_of_a_dromics_exponential_of_negative_rate() -> None:
+    # A rise that levels off, d + b (exp(x / e) - 1) with e and b below 0: the
+    # profile's search keeps the rate below 0, the bounds hold the BMD and the fit is
+    # the profile's maximum.
+    x = replicated(HALF_LOG, 3)
+    rng = np.random.default_rng(32)
+    values = 5.0 - 1.2 * np.expm1(-x / 2.0) + rng.normal(0.0, 0.2, x.size)
+    fits = fit_dose_curves(x, values[:, None], models="dromics")
+    m = fits.models.index("exponential")
+    assert fits.parameters[0, m, fits.parameter_names.index("e")] < 0
+    found = benchmark_doses(fits, BenchmarkResponse.absolute(0.5), model="exponential")
+    low, bmd, high = (
+        float(found.bmdl[0, 0]),
+        float(found.bmd[0, 0]),
+        float(found.bmdu[0, 0]),
+    )
+    assert 0.0 < low < bmd < high < math.inf
+    assert (
+        np.abs(
+            profile_minus_fit_at_the_bmd(
+                fits, BenchmarkResponse.absolute(0.5), "exponential"
+            )
+        ).max()
+        <= 1e-9
+    )
+
+
 def test_a_crossing_beyond_a_turn_below_the_search_is_given_as_its_floor() -> None:
     # A Gauss-probit curve that rises a little, turns at once and falls by 2: beyond
     # the turn, the fall already exceeds the BMR at the search's lowest dose.

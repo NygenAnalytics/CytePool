@@ -92,17 +92,19 @@ def _suggestion(name: str) -> str:
 @dataclass(frozen=True)
 class FlagInputs:
     """What the checks read, one value per row: the BMD and its bounds (NaN where not
-    computed; a BMDL of 0 where the likelihood's region reaches the lowest dose
-    searched, a BMDU of infinity where it reaches the highest), whether bounds were
-    computed, the lowest positive and the highest dose, the fit p-value (BMDS's test
-    4), the scaled residuals of the dose group nearest the BMD and of the vehicle, the
-    curve's SD of a vehicle replicate over the vehicle's sample SD, and the p-value
-    of the test of constant variance across dose groups (NaN where not made)."""
+    computed; a BMDL of 0 where the likelihood's region or the resamples reach the
+    lowest dose searched, a BMDU of infinity where they reach the highest), whether
+    bounds were computed (one value for every row, or one per row, as bootstrap
+    bounds are computed for the genes that pass the gate), the lowest positive and
+    the highest dose, the fit p-value (BMDS's test 4), the scaled residuals of the
+    dose group nearest the BMD and of the vehicle, the curve's SD of a vehicle
+    replicate over the vehicle's sample SD, and the p-value of the test of constant
+    variance across dose groups (NaN where not made)."""
 
     bmd: FloatArray
     bmdl: FloatArray
     bmdu: FloatArray
-    bounds: bool
+    bounds: bool | BoolArray
     lowest_dose: float
     top_dose: float
     fit_p_value: FloatArray
@@ -363,11 +365,14 @@ def accepted_rows(flag_set: str, inputs: FlagInputs) -> BoolArray:
     """Whether each row passes a document's acceptance, ``"ntp_2018"`` or
     ``"etap_2024"``: a fit p-value that is a number and no failed check but those
     the document keeps aside. The checks skip what a row lacks; acceptance asks for
-    all that a criterion reads, so rows without bounds are refused."""
-    if not inputs.bounds:
+    all that a criterion reads, so a row without bounds is not accepted, and BMDs
+    without any are refused."""
+    bounded = np.broadcast_to(np.asarray(inputs.bounds, dtype=bool), inputs.bmd.shape)
+    if not bounded.any():
         raise ValueError(
             f"{flag_set!r} accepts a BMD by its bounds (NTP: BMDL and BMDU "
             "computed, BMDU / BMDL; ETAP: BMD / BMDL), and these BMDs have none, "
             "as for a cell type that supports only description"
         )
-    return np.asarray(kept_rows(flag_set, inputs) & np.isfinite(inputs.fit_p_value))
+    kept = kept_rows(flag_set, inputs) & np.isfinite(inputs.fit_p_value)
+    return np.asarray(kept & bounded)

@@ -1220,8 +1220,9 @@ def test_acceptance_at_each_threshold() -> None:
     assert flags[list(rows).index("no fit p-value")] == ""
     with pytest.raises(ValueError, match="BMDS's bins"):
         edges.accepted("bmds_2026")
+    unbounded = replace(edges, bounds=False, bounded=np.zeros_like(edges.bounded))
     with pytest.raises(ValueError, match="these BMDs have none"):
-        replace(edges, bounds=False).accepted("ntp_2018")
+        unbounded.accepted("ntp_2018")
 
 
 # Against BMDExpress 2.30.520, pybmds 25.2 and R, from validation/toxicology_rule_sets.py.

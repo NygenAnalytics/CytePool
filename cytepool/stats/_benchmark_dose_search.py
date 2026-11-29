@@ -632,9 +632,9 @@ def refine_profile(
     lower, upper = model[4].copy(), model[5].copy()
     if kind == DROMICS_EXPONENTIAL:
         if start[0] > 0.0:
-            lower[0] = sign_gap
+            lower[0] = max(lower[0], sign_gap)
         else:
-            upper[0] = -sign_gap
+            upper[0] = min(upper[0], -sign_gap)
     r = index.size
     k = x.size
     extra = np.zeros(3)
@@ -1054,6 +1054,217 @@ def first_crossings(
         bmd[g], direction[g], how[g] = first_crossing(
             kind, theta[g], sizes[g], turns[g], low, high
         )
+
+
+# ---------------------------------------------------------------------------------------
+# The first crossing of a weighted sum of curves: averaged curves and target doses
+# ---------------------------------------------------------------------------------------
+
+# The scan of a weighted sum of curves, which need not be monotone: this many doses per
+# decade over the search range, with the tested doses and each curve's location and
+# turn, where a curve changes fastest or turns.
+SUM_SCAN_PER_DECADE = 32
+
+
+def sum_scan_doses(lowest: float, top: float, doses: FloatArray) -> FloatArray:
+    """The doses at which the first crossing of a weighted sum of curves is scanned:
+    the search range at 32 doses per decade, both ends included, with the tested
+    doses within it, ascending."""
+    low, high = search_range(lowest, top)
+    n = int(math.ceil(math.log10(high / low) * SUM_SCAN_PER_DECADE)) + 1
+    scan = np.exp(np.linspace(math.log(low), math.log(high), n))
+    scan[0], scan[-1] = low, high
+    tested = doses[(doses > low) & (doses < high)]
+    return np.ascontiguousarray(np.unique(np.concatenate([scan, tested])))
+
+
+@jit_numpy_errors
+def sum_change(
+    kinds: IntArray,
+    theta: FloatArray,
+    weights: FloatArray,
+    levels: FloatArray,
+    x: float,
+) -> float:
+    """sum_m w_m (f_m(x) - f_m(0)) over the curves of weight above 0, each change
+    within -1e300 and 1e300, so that an overflow far beyond the doses still brackets
+    a root; NaN stays NaN."""
+    total = 0.0
+    for m in range(kinds.size):
+        if weights[m] > 0.0:
+            change = mean_value(kinds[m], theta[m], x) - levels[m]
+            change = min(max(change, -_LARGEST), _LARGEST)
+            total += weights[m] * change
+    return total
+
+
+@jit_numpy_errors
+def _reached(change: float, size: float, direction: float) -> bool:
+    """Whether a change reaches the size: either way for direction 0, or in the
+    stated direction."""
+    if direction == 0.0:
+        return abs(change) >= size
+    return direction * change >= size
+
+
+@jit_numpy_errors
+def sum_crossing(
+    kinds: IntArray,
+    theta: FloatArray,
+    weights: FloatArray,
+    size: float,
+    direction: float,
+    scan: FloatArray,
+    extras: FloatArray,
+) -> tuple[float, float, int]:
+    """The lowest dose of the scan's range, ``scan[0]`` to ``scan[-1]``, at which the
+    change of the weighted sum of curves sum_m w_m f_m(x) from dose 0 reaches
+    ``size``: either way when ``direction`` is 0, or in the direction +1 or -1. Returns
+    the dose, the direction of the change there and how it was found: ``CROSSED``,
+    ``CROSSED_BELOW_RANGE`` when the change exceeds the size at the range's lowest
+    dose (given as that dose), ``NEVER_CROSSED`` otherwise.
+
+    The change is evaluated at the doses of ``scan`` and of ``extras`` (each curve's
+    location and turn, NaN for none), merged in ascending order; the first interval
+    whose upper end reaches the size brackets the crossing, which Brent's method
+    finds on ln dose. ``size`` is finite and above 0."""
+    m = kinds.size
+    levels = np.zeros(m)
+    for c in range(m):
+        if weights[c] > 0.0:
+            levels[c] = mean_value(kinds[c], theta[c], 0.0)
+    low, high = scan[0], scan[scan.size - 1]
+    points = np.sort(extras)
+    at_low = sum_change(kinds, theta, weights, levels, low)
+    if _reached(at_low, size, direction):
+        s = direction if direction != 0.0 else (1.0 if at_low > 0.0 else -1.0)
+        if s * at_low > size:
+            return low, s, CROSSED_BELOW_RANGE
+        return low, s, CROSSED
+    previous = low
+    i, j = 1, 0
+    while i < scan.size:
+        # The next dose of the merged scan: the extras within the range, in order.
+        x = scan[i]
+        if j < points.size and points[j] < x:
+            x = points[j]
+            j += 1
+            if not (x > previous and x < high):
+                continue
+        else:
+            i += 1
+        change = sum_change(kinds, theta, weights, levels, x)
+        if _reached(change, size, direction):
+            s = direction if direction != 0.0 else (1.0 if change > 0.0 else -1.0)
+            if s * change == size:
+                return x, s, CROSSED
+            state = np.zeros(8)
+            fa = s * sum_change(kinds, theta, weights, levels, previous) - size
+            root_start(state, math.log(previous), fa, math.log(x), s * change - size)
+            for _ in range(200):  # pragma: no branch - Brent's method stops far sooner
+                u, done = root_point(state, 0.0)
+                if done:
+                    break
+                value = sum_change(kinds, theta, weights, levels, math.exp(u))
+                root_update(state, u, s * value - size)
+            return math.exp(state[1]), s, CROSSED
+        if not math.isnan(change):
+            previous = x
+    return math.nan, 0.0, NEVER_CROSSED
+
+
+@jit_numpy_errors
+def _sum_crossings_range(
+    kinds: IntArray,
+    theta: FloatArray,
+    weights: FloatArray,
+    sizes: FloatArray,
+    directions: FloatArray,
+    scan: FloatArray,
+    extras: FloatArray,
+    dose: FloatArray,
+    sign: FloatArray,
+    how: IntArray,
+    start: int,
+    stop: int,
+) -> None:
+    for r in range(start, stop):
+        total = 0.0
+        for c in range(kinds.size):
+            if weights[r, c] > 0.0:
+                total += weights[r, c]
+        if not (sizes[r] > 0.0 and math.isfinite(sizes[r]) and total > 0.0):
+            dose[r], sign[r], how[r] = math.nan, 0.0, -1
+            continue
+        dose[r], sign[r], how[r] = sum_crossing(
+            kinds, theta[r], weights[r], sizes[r], directions[r], scan, extras[r]
+        )
+
+
+@jit(parallel=True)
+def sum_crossings_parallel(
+    kinds: IntArray,
+    theta: FloatArray,
+    weights: FloatArray,
+    sizes: FloatArray,
+    directions: FloatArray,
+    scan: FloatArray,
+    extras: FloatArray,
+    dose: FloatArray,
+    sign: FloatArray,
+    how: IntArray,
+    n_runs: int,
+) -> None:
+    """:func:`sum_crossing` of every row, in ``n_runs`` runs of rows on numba's
+    threads: ``theta`` ``(n, n_curves, p)``, ``weights`` ``(n, n_curves)``,
+    ``extras`` ``(n, n_extras)``; a row whose size is not a number above 0, or whose
+    weights sum to 0, gets NaN, 0 and -1."""
+    n = theta.shape[0]
+    for run in prange(n_runs):
+        _sum_crossings_range(
+            kinds,
+            theta,
+            weights,
+            sizes,
+            directions,
+            scan,
+            extras,
+            dose,
+            sign,
+            how,
+            run * n // n_runs,
+            (run + 1) * n // n_runs,
+        )
+
+
+@jit
+def sum_crossings_serial(
+    kinds: IntArray,
+    theta: FloatArray,
+    weights: FloatArray,
+    sizes: FloatArray,
+    directions: FloatArray,
+    scan: FloatArray,
+    extras: FloatArray,
+    dose: FloatArray,
+    sign: FloatArray,
+    how: IntArray,
+) -> None:
+    """:func:`sum_crossing` of every row on the calling thread."""
+    _sum_crossings_range(
+        kinds,
+        theta,
+        weights,
+        sizes,
+        directions,
+        scan,
+        extras,
+        dose,
+        sign,
+        how,
+        0,
+        theta.shape[0],
+    )
 
 
 # ---------------------------------------------------------------------------------------

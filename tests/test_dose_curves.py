@@ -1528,3 +1528,189 @@ def plug_in_data(found: dict[str, Any], rows: list[int] | None = None) -> _Curve
         np.asarray(found["df"], dtype=float)[pick],
         None,
     )
+
+
+# ---------------------------------------------------------------------------------------
+# DoseFinding's models, the "dosefinding" set
+# ---------------------------------------------------------------------------------------
+
+
+def test_dosefinding_bounds_are_documented() -> None:
+    """ED50 from a hundredth of the lowest positive dose to 5 times the top dose, h
+    within DoseFinding's [0.5, 10] and delta within its [0.1, 2] times the top dose,
+    as the rate 1 / delta: on the 0.01 to 30 ladder, ED50 in [1e-4, 150], h in [0.5,
+    10], delta in [3, 60]."""
+    scale = models.DoseScale.of(HALF_LOG)
+    expected = {
+        "emax": [(-math.inf, math.inf)] * 2 + [(1e-4, 150.0)],
+        "sigmoid_emax": [(-math.inf, math.inf)] * 2 + [(1e-4, 150.0), (0.5, 10.0)],
+        "exponential": [(-math.inf, math.inf)] * 2 + [(1.0 / 60.0, 1.0 / 3.0)],
+        "quadratic": [(-math.inf, math.inf)] * 3,
+    }
+    for name, pairs in expected.items():
+        kind = models.model_of("dosefinding", name).kind
+        lower, upper = models.bounds(kind, scale, "dosefinding")
+        assert_allclose(lower, [p[0] for p in pairs], rtol=1e-12)
+        assert_allclose(upper, [p[1] for p in pairs], rtol=1e-12)
+
+
+def test_dosefinding_bounds_of_h_and_delta_are_defbnds() -> None:
+    """DoseFinding's own defaults at a top dose of 30: h in [0.5, 10] and delta in [3,
+    60], from DoseFinding 1.4-2's defBnds(30)."""
+    found = json.loads(
+        (
+            Path(__file__).parent / "data" / "model_averaging" / "dosefinding.json"
+        ).read_text()
+    )["defbnds"]
+    scale = models.DoseScale.of(HALF_LOG)
+    sigmoid = models.bounds(models.HILL, scale, "dosefinding")
+    assert [sigmoid[0][3], sigmoid[1][3]] == found["sigEmax"][1]
+    rate = models.bounds(models.DROMICS_EXPONENTIAL, scale, "dosefinding")
+    assert_allclose(
+        [1.0 / rate[1][2], 1.0 / rate[0][2]], found["exponential"], rtol=1e-12
+    )
+
+
+def test_emax_gradient_matches_central_differences() -> None:
+    theta = np.array([6.0, 1.5, 1.1])
+    for x in (0.0, 0.2, 1.1, 30.0):
+        out = np.zeros(3)
+        models.mean_gradient(models.EMAX, theta, x, out)
+        for j in range(3):
+            h = 1e-6 * max(abs(theta[j]), 1.0)
+            up, down = theta.copy(), theta.copy()
+            up[j] += h
+            down[j] -= h
+            numeric = (
+                models.mean_value(models.EMAX, up, x)
+                - models.mean_value(models.EMAX, down, x)
+            ) / (2 * h)
+            assert_allclose(out[j], numeric, rtol=1e-7, atol=1e-10)
+        assert_allclose(
+            models.mean_value(models.EMAX, theta, x),
+            6.0 + 1.5 * x / (1.1 + x),
+            rtol=1e-15,
+        )
+
+
+def test_dosefinding_at_four_and_three_dose_groups() -> None:
+    """At 4 dose groups the sigmoid Emax model, of 4 parameters, has no spare group;
+    at 3 the set's smallest models, of 3, have none."""
+    rng = np.random.default_rng(1)
+    x = np.repeat([0.0, 0.1, 1.0, 10.0], 3)
+    values = (6.0 + 1.0 * x / (0.5 + x) + rng.normal(0.0, 0.2, x.size))[:, None]
+    fits = fit_dose_curves(x, values, models="dosefinding")
+    assert fits.models == ("emax", "exponential", "quadratic")
+    assert "4 dose groups and 4 parameters" in fits.models_not_fitted["sigmoid_emax"]
+    with pytest.raises(
+        ValueError,
+        match="no model of the set 'dosefinding' has a spare dose group at 3 dose "
+        "groups: its smallest model has 3 parameters and needs 4 dose groups",
+    ):
+        fit_dose_curves(x[:9], values[:9], models="dosefinding")
+
+
+def test_the_dosefinding_exponential_keeps_delta_within_its_bounds() -> None:
+    """A gentle convex rise, of e1 (exp(x / delta) - 1) with delta near 125, beyond
+    DoseFinding's bound of 2 times the top dose: the fit stays at delta = 60, where
+    DRomics' exponential, the same curve with its rate bounded only away from 0, goes
+    on, and so does the profile of the fit's BMD, whose bounds hold the BMD; a profile
+    that let delta past 60 would find curves above the fit's likelihood."""
+    from cytepool import BenchmarkResponse
+    from cytepool.stats.potency import benchmark_doses
+
+    rng = np.random.default_rng(2)
+    x = np.repeat(HALF_LOG, 3)
+    values = (6.0 + 0.02 * x + 0.00008 * x * x + rng.normal(0.0, 0.03, x.size))[:, None]
+    dosefinding = fit_dose_curves(x, values, models="dosefinding")
+    dromics = fit_dose_curves(x, values, models="dromics")
+    m = dosefinding.models.index("exponential")
+    delta = dosefinding.parameters[0, m, dosefinding.parameter_names.index("delta")]
+    assert delta == pytest.approx(60.0, rel=1e-12)
+    assert dosefinding.parameters_at_bounds[0, m] == "delta"
+    e = dromics.parameters[0, dromics.models.index("exponential"), 3]
+    assert e > 80.0
+    found = benchmark_doses(
+        dosefinding, BenchmarkResponse.absolute(0.3), model="exponential"
+    )
+    assert found.bmdl[0, 0] < found.bmd[0, 0] < found.bmdu[0, 0]
+
+
+def test_dosefinding_fits_match_fitmod() -> None:
+    """R's objective at CytePool's parameters equals DoseFinding's minimum, or lies
+    below it, under constant variance and with weighted means; where both reach it,
+    their fitted means agree within 1e-4 residual SDs."""
+    found = json.loads(
+        (
+            Path(__file__).parent / "data" / "model_averaging" / "dosefinding.json"
+        ).read_text()
+    )
+    for record in found["cases"]:
+        if "plug_in" in record:
+            p = record["plug_in"]
+            data = _CurveData(
+                record["variance"],
+                np.array(p["doses"]),
+                np.array(p["n_samples"]),
+                np.array(p["means"]),
+                np.array(p["covariance"]),
+                np.array(p["covariance_scale"]),
+                np.array(p["df"]),
+                None,
+            )
+            fits = _fit_means(data, "dosefinding")
+        else:
+            doses = np.array(record["doses"])
+            fits = fit_dose_curves(
+                doses, np.array(record["values"]).T, models="dosefinding"
+            )
+        for item in record["fits"]:
+            g, m = item["gene"], fits.models.index(item["model"])
+            spec = models.model_of("dosefinding", item["model"])
+            columns = [fits.parameter_names.index(k) for k in spec.parameters]
+            fitted = models.curve_values(
+                spec, fits.parameters[g, m, columns][None], fits.doses
+            )[0]
+            residual = fits.means[g] - fitted
+            if "plug_in" in record:
+                variance = fits.covariance_scale[g] * fits.covariance[g]
+                ours = float(residual @ np.linalg.inv(variance) @ residual)
+                scale, sd = (
+                    float(fits.doses.size),
+                    math.sqrt(np.mean(np.diag(variance))),
+                )
+            else:
+                values = np.array(record["values"])[g]
+                ours = float(
+                    np.sum(
+                        (values - np.repeat(fitted, fits.n_samples.astype(int))) ** 2
+                    )
+                )
+                scale, sd = (
+                    item["objective"],
+                    math.sqrt(item["objective"] / values.size),
+                )
+            gap = (ours - item["objective"]) / scale
+            assert gap <= 1e-8, (record["name"], item["model"], gap)
+            if gap >= -1e-8:
+                theirs = _dosefinding_mean(
+                    item["model"], np.array(item["coefficients"]), fits.doses
+                )
+                assert np.max(np.abs(fitted - theirs)) / sd <= 1e-4, (
+                    record["name"],
+                    item,
+                )
+
+
+def _dosefinding_mean(model: str, p: np.ndarray, x: np.ndarray) -> np.ndarray:
+    """DoseFinding's documented means of (e0, eMax, ed50[, h]), (e0, e1, delta) and
+    (e0, b1, b2)."""
+    if model == "emax":
+        return p[0] + p[1] * x / (p[2] + x)
+    if model == "sigmoid_emax":
+        return p[0] + p[1] * np.where(
+            x > 0, x ** p[3] / (p[2] ** p[3] + x ** p[3]), 0.0
+        )
+    if model == "exponential":
+        return p[0] + p[1] * (np.exp(x / p[2]) - 1.0)
+    return p[0] + p[1] * x + p[2] * x * x

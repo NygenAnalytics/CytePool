@@ -1142,3 +1142,25 @@ def test_a_steep_precise_curve_whose_slope_grid_misses_the_profile() -> None:
         "ll4", HALF_LOG, fits.means[0], weights, found.ec50[0], objective, s2, threshold
     )
     assert_allclose([found.ec50_lower[0], found.ec50_upper[0]], expected, rtol=1e-6)
+
+
+def test_the_dosefinding_set_reads_its_sigmoid_emax_model() -> None:
+    """Noise-free sigmoid Emax values of known ED50, slope and plateaus, with
+    replicates that spread about them: the EC50 is the ED50 and the Hill slope h, with
+    the sign of the change."""
+    x = np.repeat(HALF_LOG, 3)
+    spread = np.tile([-0.05, 0.0, 0.05], 9)
+    rise = 6.0 + 1.6 * np.where(x > 0, x**2.0 / (0.5**2.0 + x**2.0), 0.0)
+    fall = 7.0 - 1.2 * np.where(x > 0, x**0.8 / (3.0**0.8 + x**0.8), 0.0)
+    fits = fit_dose_curves(
+        x, np.column_stack([rise, fall]) + spread[:, None], models="dosefinding"
+    )
+    found = ec50s(fits)
+    assert found.model == "sigmoid_emax"
+    assert_allclose(found.ec50, [0.5, 3.0], rtol=1e-6)
+    assert_allclose(found.hill_slope, [2.0, -0.8], rtol=1e-6)
+    assert_allclose(found.bottom_plateau, [6.0, 5.8], rtol=1e-6)
+    assert_allclose(found.top_plateau, [7.6, 7.0], rtol=1e-6)
+    assert np.all(found.ec50_lower < found.ec50) and np.all(
+        found.ec50 < found.ec50_upper
+    )

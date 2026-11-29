@@ -1,4 +1,5 @@
-"""Benchmark doses of fitted dose-response curves, with profile-likelihood bounds.
+"""Benchmark doses and target doses of fitted dose-response curves, with
+profile-likelihood or bootstrap bounds.
 
 A fitted curve says what shape a response takes, not at which dose the response
 reaches a given size. Regulators read that dose as a benchmark dose (BMD): the dose at
@@ -30,10 +31,31 @@ The bounds:
     straight line; an SD-based BMR's profile adds the likelihood of s^2 and reads
     chi-square(1).
 
+Averaged curves:
+    One model per gene understates the uncertainty of a BMD: the chosen model's
+    bounds do not carry the doubt about the choice (Buckland et al. 1997; Ringblom et
+    al. 2014). With ``model="average"`` each gene's curve is the sum of its models'
+    curves weighted by their Akaike weights, the AICc weights of the fits (Burnham and
+    Anderson 2002), the indirect averaging of EFSA 2022 (Aerts et al. 2020), and its
+    BMD is the first crossing of the BMR on that curve, not given above the top dose,
+    where the members that still change carry it. Its bounds are the 5th and 95th
+    percentiles of the BMDs of resamples of the dose-group means, drawn as
+    DoseFinding's ``bFitMod(type = "bootstrap")`` draws them (Bornkamp et al. 2026),
+    each refitted with every model and averaged again (Wheeler and Bailer 2007):
+    resamples that do not reach the BMR within the doses count as infinity, as
+    DRomics' ``bmdboot`` counts them. ``bounds="bootstrap"`` gives the same bounds for
+    one model per gene, the best chosen again in each resample.
+
+Target doses:
+    :func:`target_doses` reads the lowest dose at which each gene's curve reaches a
+    stated change from dose 0 in its direction, DoseFinding's TD, the target dose of
+    MCP-Mod's modelling step (Pinheiro et al. 2014), with the 2.5th and 97.5th
+    percentiles of the resamples' target doses as its two-sided 95% interval.
+
 EC50s, Hill slopes and plateaus:
     :func:`ec50s` reads each gene's Hill curve, the log-logistic curve of the sets
-    ``"ll4"`` and ``"dromics"`` or the Hill model of ``"epa"`` and ``"bmdexpress"``, as
-    pharmacologists read it (Neubig et al. 2003): the EC50, the dose of half the curve's
+    ``"ll4"`` and ``"dromics"``, the Hill model of ``"epa"`` and ``"bmdexpress"`` or the
+    sigmoid Emax model of ``"dosefinding"``, as pharmacologists read it (Neubig et al. 2003): the EC50, the dose of half the curve's
     change from its level at dose 0 to its plateau at high doses (Sebaugh 2011's
     relative EC50); the Hill slope, in GraphPad Prism's sign, positive for a rise; and
     the two plateaus. The EC50's two-sided 95% interval holds the EC50s whose profile,
@@ -75,10 +97,41 @@ References:
 
     Venzon DJ, Moolgavkar SH (1988). A method for computing profile-likelihood-based
     confidence intervals. Applied Statistics 37, 87-94. doi:10.2307/2347496
+
+    Buckland ST, Burnham KP, Augustin NH (1997). Model selection: an integral part of
+    inference. Biometrics 53, 603-618. doi:10.2307/2533961
+
+    Burnham KP, Anderson DR (2002). Model Selection and Multimodel Inference, 2nd
+    edition. Springer, New York. doi:10.1007/b97636
+
+    Wheeler MW, Bailer AJ (2007). Properties of model-averaged BMDLs: a study of model
+    averaging in dichotomous response risk estimation. Risk Analysis 27, 659-670.
+    doi:10.1111/j.1539-6924.2007.00920.x
+
+    Aerts M, Wheeler MW, Cortiñas Abrahantes J (2020). An extended and unified
+    modeling framework for benchmark dose estimation for both continuous and binary
+    data. Environmetrics 31, e2630. doi:10.1002/env.2630
+
+    Ringblom J, Johanson G, Öberg M (2014). Current modeling practice may lead to
+    falsely high benchmark dose estimates. Regulatory Toxicology and Pharmacology 69,
+    171-177. doi:10.1016/j.yrtph.2014.03.004
+
+    EFSA Scientific Committee (2022). Guidance on the use of the benchmark dose
+    approach in risk assessment. EFSA Journal 20, e07584. doi:10.2903/j.efsa.2022.7584
+
+    Pinheiro J, Bornkamp B, Glimm E, Bretz F (2014). Model-based dose finding under
+    model uncertainty using general parametric models. Statistics in Medicine 33,
+    1646-1661. doi:10.1002/sim.6052
+
+    Bornkamp B, Pinheiro J, Bretz F, Sandig L, Thomas M, Sabanes Bove D (2026).
+    DoseFinding: Planning and Analyzing Dose Finding Experiments. R package version
+    1.4-2. https://cran.r-project.org/package=DoseFinding
 """
 
+import math
 from collections.abc import Callable, Sequence
-from dataclasses import dataclass, fields
+from dataclasses import dataclass, fields, replace
+from numbers import Real
 from typing import Any
 
 import numpy as np
@@ -86,9 +139,14 @@ import numpy.typing as npt
 
 from cytepool._columns import text_column
 from cytepool._jit import by_chunks, thread_limit
-from cytepool._masked_arrays import read_only
+from cytepool._masked_arrays import read_only, reject_masked
 from cytepool._messages import close_matches, listing
-from cytepool._options import checked_flag
+from cytepool._options import (
+    checked_flag,
+    positive_integer,
+    real_number,
+    recorded_seed,
+)
 from cytepool._rule_sets import BY_NAME, ETAP_2024, MODELS, NTP_2018
 from cytepool.benchmark_responses import ABSOLUTE, BenchmarkResponse
 from cytepool.stats._benchmark_dose_flags import (
@@ -127,6 +185,9 @@ from cytepool.stats._benchmark_dose_search import (
     first_crossings,
     scan_doses,
     search_range,
+    sum_crossings_parallel,
+    sum_crossings_serial,
+    sum_scan_doses,
 )
 from cytepool.stats._dose_curve_models import (
     C_MAX,
@@ -142,6 +203,7 @@ from cytepool.stats._dose_curve_models import (
     grid,
     internal,
     is_linear,
+    location_doses,
     mean_values,
     model_of,
     n_linear,
@@ -150,16 +212,35 @@ from cytepool.stats._dose_curve_models import (
 from cytepool.stats._dose_curve_search import grid_bases, whitening_roots
 from cytepool.stats._result_tables import feature_id_column
 from cytepool.stats.distributions import chi2_ppf, chi2_sf, f_ppf
-from cytepool.stats.dose_curves import TIE, DoseCurveFits
+from cytepool.stats.dose_curves import (
+    TIE,
+    DoseCurveFits,
+    _GeneResamples,
+    _refit_resamples,
+)
 from cytepool.table import Table
 
-__all__ = ["BenchmarkDoses", "EC50s", "benchmark_doses", "ec50s"]
+__all__ = [
+    "BenchmarkDoses",
+    "EC50s",
+    "TargetDoses",
+    "benchmark_doses",
+    "ec50s",
+    "target_doses",
+]
 
 FloatArray = npt.NDArray[np.float64]
 
 LEVEL = 0.95
 BOUNDS = "one-sided 95% profile-likelihood bounds"
+BOOTSTRAP_BOUNDS = "one-sided 95% bootstrap bounds"
 BEST = "best"
+AVERAGE = "average"
+"""Each gene's curve averaged over its models by their Akaike weights."""
+PROFILE, BOOTSTRAP = "profile", "bootstrap"
+N_RESAMPLES = 1000
+"""The resamples of the bootstrap by default: DRomics' least number for ``bmdboot``
+and DoseFinding's default ``nSim``."""
 
 WITHIN = "within the doses"
 BELOW = "below the lowest dose"
@@ -191,33 +272,48 @@ class BenchmarkDoses:
     Attributes:
         benchmark_responses: The BMRs, as given, then the 1 SD comparison that US EPA
             2012 asks to present beside any other BMR, unless given.
-        model_set: The set of the curves: ``"epa"``, ``"bmdexpress"``, ``"ll4"`` or
-            ``"dromics"``.
-        model: ``"best"``, each gene's model of lowest AICc; a document's choice,
-            ``"ntp_2018"``, ``"etap_2024"`` or ``"bmds_2026"``; or the name of the
-            model every gene's BMD was computed from.
-        gene_models: ``(n_genes,)`` the model of each gene's BMD, empty where none;
-            the ``models`` of :class:`~cytepool.stats.dose_curves.DoseCurveFits`
-            name the models fitted.
+        model_set: The set of the curves: ``"epa"``, ``"bmdexpress"``, ``"ll4"``,
+            ``"dromics"`` or ``"dosefinding"``.
+        model: ``"best"``, each gene's model of lowest AICc; ``"average"``, each
+            gene's curve averaged over its models by their Akaike weights; a
+            document's choice, ``"ntp_2018"``, ``"etap_2024"`` or ``"bmds_2026"``; or
+            the name of the model every gene's BMD was computed from.
+        gene_models: ``(n_genes,)`` the model of each gene's BMD, ``"average"`` for
+            an averaged curve, empty where none; the ``models`` of
+            :class:`~cytepool.stats.dose_curves.DoseCurveFits` name the models
+            fitted.
         variance: How the curves weighed the dose-group means: ``"constant"``,
             ``"weighted"`` or ``"moderated"``.
         bounds: Whether bounds were computed; a cell type that supports only
             description gets none.
+        bounded: ``(n_genes,)`` the genes whose bounds were computed: every gene
+            with ``bounds``, or under ``dose_response(averaging="akaike")`` the genes
+            that pass the gate.
+        n_resamples: The resamples of bootstrap bounds; 0 for profile-likelihood
+            bounds or none.
+        seed: The seed of bootstrap bounds, which
+            ``benchmark_doses(fits, bmr, ..., rng=seed)`` takes back to draw the same
+            resamples; None without them.
         lowest_dose: The lowest positive dose of the fits.
         top_dose: The highest dose of the fits.
         bmr_change: The BMR's size R in the values' units, such as log2 units for an
             SD-based BMR.
         bmd: The BMD; NaN where not reached, without a curve or with the BMR
-            undefined (``status``).
+            undefined (``status``), and for an averaged curve whose BMD lies above
+            the top dose, where the members that still change there carry it.
         bmdl: The lower bound, the lowest dose of the likelihood's region, or under
             NTP's and ETAP's choices of the piece of it that holds the BMD, as BMDS 2
-            bounds a BMD; 0 where that reaches the search's lowest dose; NaN without
+            bounds a BMD; or the 5th percentile of the resamples' BMDs for bootstrap
+            bounds; 0 where that reaches the search's lowest dose; NaN without
             bounds, without a BMD, where the values have no spread about the curve,
             or, for every BMR of the gene, where the profile found a likelihood above
             the fit's, at a BMD or at a dose of the search, so that the fit was not
-            its maximum.
-        bmdu: The upper bound, the highest dose of the same region or piece;
-            infinity where that reaches the search's highest dose; NaN as for
+            its maximum, or more than half the resamples had no curve. Bootstrap
+            bounds need not hold the BMD: a BMDL can lie above it.
+        bmdu: The upper bound, the highest dose of the same region or piece, or the
+            95th percentile of the resamples' BMDs, those beyond the top dose or not
+            reached counting as infinity; infinity where that reaches the search's
+            highest dose or beyond the top dose for bootstrap bounds; NaN as for
             ``bmdl``.
         direction: ``"up"`` or ``"down"``, the direction of the change at the BMD;
             empty without a BMD.
@@ -230,11 +326,13 @@ class BenchmarkDoses:
             values without spread about the curve, or no vehicle to scale the SD to).
         threshold: The deviance the bounds read: chi-square(1) at 0.90, or F(1, df)
             at 0.90 for an absolute BMR whose curves weigh a first stage's variance;
-            NaN without bounds.
+            NaN without bounds and for bootstrap bounds.
         fit_p_value: ``(n_genes,)`` the p-value of BMDS's test 4, the likelihood ratio
             test of each gene's model against a mean per dose group, (df + K) log(1 +
             (K - p) F / df) on a chi-square of K - p degrees of freedom, F the curves'
-            F-test of lack of fit. Outside a document's choice every parameter counts
+            F-test of lack of fit; for an averaged curve, its best model's, which says
+            whether one of the models it averages fits. Outside a document's choice
+            every parameter counts
             in p, as in the curves' AIC, so that where a parameter is at a bound the
             p-value differs from the fit p-value of BMDS 2 and pybmds, which leave
             such parameters out; under a document's choice, p counts the mean
@@ -243,7 +341,8 @@ class BenchmarkDoses:
             BMDS. NaN without replicates.
         scaled_residual_near_bmd: The scaled residual of the dose group nearest the
             BMD on the dose scale, the lower dose on a tie (BMDS's residual of
-            interest).
+            interest); an averaged curve's residuals are those of its means about the
+            averaged curve, scaled by its SD as a single curve's are.
         scaled_residual_at_vehicle: ``(n_genes,)`` the scaled residual of the vehicle
             group.
         vehicle_sd_ratio: ``(n_genes,)`` under constant variance, the curve's SD over
@@ -282,6 +381,9 @@ class BenchmarkDoses:
     vehicle_sd_ratio: FloatArray
     constant_variance_p_value: FloatArray
     model_choice: np.ndarray
+    bounded: np.ndarray
+    n_resamples: int
+    seed: int | None
     feature_ids: np.ndarray | None = None
 
     def accepted(self, flag_set: str) -> npt.NDArray[np.bool_]:
@@ -289,7 +391,8 @@ class BenchmarkDoses:
         is a number and that fails none of the document's checks but those it keeps
         aside, such as NTP's flag of a BMD more than 10-fold below the lowest dose
         (https://docs.nygen.io/CytePool/statistics/potency#rule-sets). The checks
-        skip what a row lacks, and acceptance asks for all a criterion reads.
+        skip what a row lacks, and acceptance asks for all a criterion reads, so a
+        gene without bounds is not accepted.
 
         Args:
             flag_set: ``"ntp_2018"`` or ``"etap_2024"``; BMDS's bins and EFSA's
@@ -380,7 +483,7 @@ class BenchmarkDoses:
             bmd=self.bmd.ravel(),
             bmdl=self.bmdl.ravel(),
             bmdu=self.bmdu.ravel(),
-            bounds=self.bounds,
+            bounds=np.tile(self.bounded, n_bmrs),
             lowest_dose=self.lowest_dose,
             top_dose=self.top_dose,
             fit_p_value=rows(self.fit_p_value),
@@ -392,26 +495,49 @@ class BenchmarkDoses:
 
     def __repr__(self) -> str:
         n_genes = self.bmd.shape[1]
-        bounds = BOUNDS if self.bounds else "no bounds"
+        model = (
+            "curves averaged by Akaike weights"
+            if self.model == AVERAGE
+            else f"{self.model} model"
+        )
         lines = [
-            f"BenchmarkDoses ({self.model_set}, {self.model} model, {self.variance} "
-            "variance): "
-            f"{n_genes:,} gene{'' if n_genes == 1 else 's'}; {bounds}"
+            f"BenchmarkDoses ({self.model_set}, {model}, {self.variance} variance): "
+            f"{n_genes:,} gene{'' if n_genes == 1 else 's'}; {self._bounds_text()}"
         ]
         for i, bmr in enumerate(self.benchmark_responses):
             lines.append(f"  {bmr.label}: {_status_counts(self.status[i])}")
         missing = int(np.count_nonzero(self._bounds_missing()))
         if missing:
+            why = (
+                "the profile found a likelihood above the fit's, or the values have "
+                "no spread about the curve"
+                if self.n_resamples == 0
+                else "more than half the resamples had no curve, or the values have "
+                "no spread"
+            )
             lines.append(
                 f"  bounds not computed for {missing:,} BMD"
-                f"{'' if missing == 1 else 's'}: the profile found a likelihood above "
-                "the fit's, or the values have no spread about the curve"
+                f"{'' if missing == 1 else 's'}: {why}"
             )
         return "\n".join(lines)
 
+    def _bounds_text(self) -> str:
+        """How the bounds were computed, for printouts and records."""
+        if not self.bounds:
+            return "no bounds"
+        if self.n_resamples == 0:
+            return BOUNDS
+        text = f"{BOOTSTRAP_BOUNDS} from {self.n_resamples:,} resamples"
+        bounded = int(np.count_nonzero(self.bounded))
+        if bounded < self.bounded.size:
+            text += f", for {bounded:,} gene{'' if bounded == 1 else 's'}"
+        return text
+
     def _bounds_missing(self) -> np.ndarray:
         """Rows with a BMD whose bounds were asked for and could not be computed."""
-        return np.asarray(self.bounds & np.isfinite(self.bmd) & np.isnan(self.bmdl))
+        return np.asarray(
+            self.bounded[None, :] & np.isfinite(self.bmd) & np.isnan(self.bmdl)
+        )
 
 
 def _frozen_benchmark_doses(values: dict[str, Any]) -> BenchmarkDoses:
@@ -441,15 +567,26 @@ def _benchmark_record(found: BenchmarkDoses | None) -> dict[str, Any] | None:
     if found is None:
         return None
     low, high = search_range(found.lowest_dose, found.top_dose)
+    bootstrap = found.n_resamples > 0
     return {
         "bmrs": [bmr.to_dict() for bmr in found.benchmark_responses],
+        "model": found.model,
         "bounds": (
-            BOUNDS if found.bounds else "none: the cell type supports only description"
+            found._bounds_text()
+            if found.bounds
+            else "none: the cell type supports only description"
         ),
         "thresholds": {
-            bmr.label: _threshold_name(found.variance, bmr)
+            bmr.label: (
+                "5th and 95th percentiles of the resamples' BMDs"
+                if bootstrap
+                else _threshold_name(found.variance, bmr)
+            )
             for bmr in found.benchmark_responses
         },
+        "n_resamples": found.n_resamples,
+        "seed": found.seed,
+        "n_genes_bounded": int(np.count_nonzero(found.bounded)),
         "doses_searched": [low, high],
         "n_bounds_not_computed": int(np.count_nonzero(found._bounds_missing())),
     }
@@ -467,7 +604,9 @@ def benchmark_doses(
     bmr: BenchmarkResponse | Sequence[BenchmarkResponse],
     *,
     model: str = BEST,
-    bounds: bool = True,
+    bounds: bool | str = True,
+    n_resamples: int | None = None,
+    rng: Any = None,
     n_threads: int | None = None,
 ) -> BenchmarkDoses:
     """Compute the benchmark dose of every gene's curve, with its bounds.
@@ -477,11 +616,20 @@ def benchmark_doses(
     likelihood, given each gene's chosen model, so that BMDL to BMDU is a two-sided
     90% interval (Crump 1984; US EPA 2012); the bounds do not carry the uncertainty
     of the model's choice
-    (https://docs.nygen.io/CytePool/statistics/potency#potency-limits). The 1 SD BMD,
+    (https://docs.nygen.io/CytePool/statistics/potency#potency-limits). Averaged
+    curves, ``model="average"``, carry it: each gene's curve is the sum of its models'
+    curves weighted by their Akaike weights (Buckland et al. 1997; Wheeler and Bailer
+    2007), and its bounds are the 5th and 95th percentiles of the BMDs of resamples of
+    the dose-group means, each refitted with every model and averaged again
+    (https://docs.nygen.io/CytePool/statistics/potency#averaged-curves). The 1 SD BMD,
     which US EPA 2012 asks to present beside any other BMR, is added unless given.
     Results do not depend on the number of threads.
     https://docs.nygen.io/CytePool/statistics/potency#benchmark-doses defines the
     BMD, its bounds and where each lies.
+
+    Bootstrap bounds cost one fit of the set per resample: 1,000 resamples of a gene
+    take about as long as fitting its curves to 1,000 genes, about 4 s with ``"epa"``
+    on 2 threads.
 
     Args:
         fits: Curves of named models, from
@@ -489,22 +637,33 @@ def benchmark_doses(
             :meth:`DoseResponseResult.curve_fits <cytepool.DoseResponseResult.curve_fits>`.
         bmr: A :class:`~cytepool.BenchmarkResponse`, or a list of them with distinct
             labels.
-        model: ``"best"`` (default), each gene's model of lowest AICc; the name of
-            a model of the fits' set, for every gene it was fitted to; or a
-            document's choice: ``"ntp_2018"`` or ``"etap_2024"`` on the set
-            ``"bmdexpress"``, the lowest AIC as BMDS 2 counts it among the models
-            whose BMD has both bounds, ETAP's leaving out a Hill fit whose k is below
-            a third of the lowest dose; ``"bmds_2026"`` on the set ``"epa"``, BMDS's
-            recommended model as pybmds 25.2 chooses it among linear, polynomial 2,
-            power, Hill, exponential 3 and 5, which ``dose_response`` makes with
+        model: ``"best"`` (default), each gene's model of lowest AICc; ``"average"``,
+            each gene's curve averaged over the models fitted to it by their Akaike
+            weights, whose BMD above the top dose is not given; the name of a model
+            of the fits' set, for every gene it was fitted to; or a document's
+            choice: ``"ntp_2018"`` or ``"etap_2024"`` on the set ``"bmdexpress"``,
+            the lowest AIC as BMDS 2 counts it among the models whose BMD has both
+            bounds, ETAP's leaving out a Hill fit whose k is below a third of the
+            lowest dose; ``"bmds_2026"`` on the set ``"epa"``, BMDS's recommended
+            model as pybmds 25.2 chooses it among linear, polynomial 2, power, Hill,
+            exponential 3 and 5, which ``dose_response`` makes with
             ``selection="bmds_2026"``, and with ``rules`` the documents' choices.
             Under NTP's and ETAP's choices the bounds end at the piece of the
             likelihood's region that holds the BMD, as BMDS 2's do. A document's
             choice reads the first BMR, keeps that model for the other BMRs, needs
             constant variance and bounds, and computes the bounds of the models it
             passes over, so it costs more.
-        bounds: False gives BMDs without bounds, as for curves of dose groups
-            without replicates.
+        bounds: True (default) for each choice's own bounds: profile likelihood for
+            one model per gene, the bootstrap for averaged curves; ``"bootstrap"``
+            for bootstrap bounds of one model per gene, the best model chosen again
+            in each resample, or a named model refitted alone; False for BMDs
+            without bounds, as for curves of dose groups without replicates.
+        n_resamples: The resamples of bootstrap bounds, a positive integer; None
+            gives 1,000, DRomics' least number for ``bmdboot`` and DoseFinding's
+            default.
+        rng: A numpy random generator, an integer seed or None, for the resamples;
+            the result records the seed (``seed``). Gene g draws from
+            ``numpy.random.default_rng([seed, g])``, g its row in ``fits``.
         n_threads: The most threads to use; None keeps numba's setting.
 
     Returns:
@@ -514,26 +673,61 @@ def benchmark_doses(
 
     Raises:
         TypeError: If ``fits`` is not a ``DoseCurveFits``, ``bmr`` not a
-            ``BenchmarkResponse`` or a list of them, ``model`` not a str or ``bounds``
-            not True or False.
+            ``BenchmarkResponse`` or a list of them, ``model`` not a str, ``bounds``
+            not True, False or ``"bootstrap"``, ``n_resamples`` not an integer, or
+            ``rng`` not a generator, an integer or None.
         ValueError: If ``bmr`` is empty or repeats a label, ``model`` names no model
-            of the set or one not fitted, or a document's choice for fits of another
-            set, of variance other than constant or without bounds, or bounds are
-            asked for curves without replicates.
+            of the set or one not fitted, ``"average"`` for a set of one model, or a
+            document's choice for fits of another set, of variance other than
+            constant, without bounds or with bootstrap bounds; bounds are asked for
+            curves without replicates; ``n_resamples`` is below 1, or it or ``rng``
+            is given without bootstrap bounds; or the seed is negative.
     """
+    return _benchmark_doses(fits, bmr, model, bounds, n_resamples, rng, None, n_threads)
+
+
+def _benchmark_doses(
+    fits: DoseCurveFits,
+    bmr: Any,
+    model: Any,
+    bounds: Any,
+    n_resamples: Any,
+    rng: Any,
+    bounded_rows: np.ndarray | None,
+    n_threads: int | None,
+) -> BenchmarkDoses:
+    """:func:`benchmark_doses`, with bootstrap bounds for the genes at
+    ``bounded_rows`` alone, every gene for None, as ``dose_response`` bounds the genes
+    that pass the gate: a gene's resamples depend on its row in ``fits``, not on the
+    rows bounded."""
     if not isinstance(fits, DoseCurveFits):
         raise TypeError(f"fits must be a DoseCurveFits, got {type(fits).__name__}")
     responses = _with_comparison(_checked_responses(bmr))
-    with_bounds = checked_flag(bounds, "bounds")
+    method = _bounds_method(fits, model, bounds)
+    count, seed = _bootstrap_settings(method == BOOTSTRAP, n_resamples, rng, "bounds")
+    with thread_limit(n_threads):
+        if model == AVERAGE:
+            found = _averaged_doses(fits, responses)
+        else:
+            found = _one_model_doses(fits, responses, model, method == PROFILE)
+        if method != BOOTSTRAP:
+            return found
+        assert seed is not None  # the bootstrap's settings give one
+        rows = np.arange(fits.means.shape[0]) if bounded_rows is None else bounded_rows
+        return _with_bootstrap_bounds(found, fits, model, count, seed, rows)
+
+
+def _one_model_doses(
+    fits: DoseCurveFits,
+    responses: list[BenchmarkResponse],
+    model: str,
+    with_bounds: bool,
+) -> BenchmarkDoses:
+    """The BMDs of one model per gene, best, named or a document's choice, with
+    profile-likelihood bounds when asked."""
     document = _checked_document(fits, model, with_bounds)
     if document is None:
         chosen = _chosen_models(fits, model)
-    if with_bounds and not np.all(fits.df > 0):
-        raise ValueError(
-            "bounds need replicates within dose groups: these fits have no degrees "
-            "of freedom for the variance (df 0), as for a cell type that supports "
-            "only description; pass bounds=False for BMDs without bounds"
-        )
     why = np.full(fits.means.shape[0], "", dtype=object)
     if document is not None:
         # The AIC and test 4 count the mean parameters as the document's program
@@ -543,19 +737,15 @@ def benchmark_doses(
         )
         aic = -2.0 * fits.log_likelihood + 2.0 * (counted + 1.0)
         test_4 = _test_4_p_values(fits, counted)
-        with thread_limit(n_threads):
-            if document == BMDS_2026:
-                chosen, why = _bmds_choice(fits, responses[0], aic, test_4)
-            else:
-                chosen, why = _bmdexpress_choice(fits, responses[0], document, aic)
+        if document == BMDS_2026:
+            chosen, why = _bmds_choice(fits, responses[0], aic, test_4)
+        else:
+            chosen, why = _bmdexpress_choice(fits, responses[0], document, aic)
     genes = _GeneFits.of(fits, chosen)
-    with thread_limit(n_threads):
-        # BMDS 2, which NTP and ETAP run, bounds a BMD by the piece of the region
-        # that holds it.
-        piece = document in (NTP_2018, ETAP_2024)
-        rows = [
-            _for_response(fits, genes, bmr_, with_bounds, piece) for bmr_ in responses
-        ]
+    # BMDS 2, which NTP and ETAP run, bounds a BMD by the piece of the region that
+    # holds it.
+    piece = document in (NTP_2018, ETAP_2024)
+    rows = [_for_response(fits, genes, bmr_, with_bounds, piece) for bmr_ in responses]
     stacked = {key: np.stack([row[key] for row in rows]) for key in rows[0]}
     # A fit that is not the profile's maximum at one BMR is not the maximum of the
     # likelihood: no bounds are measured from it at any BMR.
@@ -563,7 +753,6 @@ def benchmark_doses(
     unbounded = np.any(missing, axis=0)
     stacked["bmdl"][:, unbounded] = np.nan
     stacked["bmdu"][:, unbounded] = np.nan
-    near = np.stack([_residuals_near(fits, genes, row["bmd"]) for row in rows])
     names = np.array([fits.models[m] if m >= 0 else "" for m in chosen], dtype=object)
     fit_p = genes.fit_p_value
     if document is not None:
@@ -572,6 +761,27 @@ def benchmark_doses(
         fit_p[picked] = test_4[np.flatnonzero(picked), chosen[picked]]
         fitted = (fits.not_fitted_reason != "").sum(axis=1) < len(fits.models)
         stacked["status"][:, ~picked & fitted] = NO_MODEL
+    return _benchmark_result(
+        fits, responses, model, genes, names, stacked, fit_p, why, with_bounds
+    )
+
+
+def _benchmark_result(
+    fits: DoseCurveFits,
+    responses: list[BenchmarkResponse],
+    model: str,
+    genes: "_GeneFits",
+    names: np.ndarray,
+    stacked: dict[str, np.ndarray],
+    fit_p: FloatArray,
+    why: np.ndarray,
+    with_bounds: bool,
+) -> BenchmarkDoses:
+    """The BenchmarkDoses of each BMR's results, ``stacked`` one row per BMR, with
+    the statistics the checks read from ``genes``; profile bounds when
+    ``with_bounds``."""
+    n_genes = fits.means.shape[0]
+    near = np.stack([_residuals_near(fits, genes, bmd) for bmd in stacked["bmd"]])
     return BenchmarkDoses(
         benchmark_responses=tuple(responses),
         model_set=fits.model_set,
@@ -593,17 +803,81 @@ def benchmark_doses(
         scaled_residual_at_vehicle=read_only(
             genes.scaled_residuals[:, 0]
             if fits.doses[0] == 0.0
-            else np.full(fits.means.shape[0], np.nan)
+            else np.full(n_genes, np.nan)
         ),
         vehicle_sd_ratio=read_only(_vehicle_sd_ratio(fits, genes)),
         constant_variance_p_value=read_only(_constant_variance_test(fits)),
         model_choice=read_only(why),
+        bounded=read_only(np.full(n_genes, with_bounds)),
+        n_resamples=0,
+        seed=None,
     )
 
 
 # ---------------------------------------------------------------------------------------
 # Arguments
 # ---------------------------------------------------------------------------------------
+
+
+def _bounds_method(fits: DoseCurveFits, model: Any, bounds: Any) -> str | None:
+    """The bounds of a choice of model: ``"profile"``, ``"bootstrap"`` or None,
+    refused where they do not suit it or the fits."""
+    if isinstance(bounds, str):
+        if bounds != BOOTSTRAP:
+            raise ValueError(
+                f"bounds must be True, False or 'bootstrap', got {bounds!r}"
+                f"{close_matches(bounds, (BOOTSTRAP,))}"
+            )
+        method: str | None = BOOTSTRAP
+    else:
+        method = PROFILE if checked_flag(bounds, "bounds") else None
+    if not isinstance(model, str):
+        raise TypeError(f"model must be a str, got {type(model).__name__}")
+    if model == AVERAGE:
+        _check_averaged(fits)
+        # The bootstrap bounds an averaged curve, which has no profile.
+        method = BOOTSTRAP if method is not None else None
+    elif model in DOCUMENTS and method == BOOTSTRAP:
+        raise ValueError(
+            f"model={model!r} chooses each gene's model by the profile-likelihood "
+            "bounds of every model it passes over, as its program does; leave bounds "
+            "at True"
+        )
+    if method is not None and not np.all(fits.df > 0):
+        raise ValueError(
+            "bounds need replicates within dose groups: these fits have no degrees "
+            "of freedom for the variance (df 0), as for a cell type that supports "
+            "only description; pass bounds=False for BMDs without bounds"
+        )
+    return method
+
+
+def _check_averaged(fits: DoseCurveFits) -> None:
+    """Refuse an average of a set of one model, whose average is that model."""
+    if len(SETS[fits.model_set]) == 1:
+        raise ValueError(
+            f"model='average' averages a set's models, and {fits.model_set!r} holds "
+            "one; for bootstrap bounds of its curve, pass bounds='bootstrap'"
+        )
+
+
+def _bootstrap_settings(
+    bootstrap: bool, n_resamples: Any, rng: Any, what: str
+) -> tuple[int, int | None]:
+    """The resamples and the seed of a bootstrap, (0, None) without one, where
+    ``n_resamples`` and ``rng`` are refused."""
+    if not bootstrap:
+        for name, value in (("n_resamples", n_resamples), ("rng", rng)):
+            if value is not None:
+                raise ValueError(
+                    f"{name} sets the resamples of bootstrap {what}, and none are "
+                    f"computed here; leave {name} out"
+                )
+        return 0, None
+    count = (
+        N_RESAMPLES if n_resamples is None else positive_integer(n_resamples, "n_resamples")
+    )
+    return count, recorded_seed(rng)
 
 
 def _checked_responses(bmr: Any) -> list[BenchmarkResponse]:
@@ -714,26 +988,7 @@ class _GeneFits:
         tested = (chosen >= 0) & np.isfinite(
             fits.lack_of_fit_p_value[rows, np.maximum(chosen, 0)]
         )
-        residuals = fits.means - fitted
-        root_for = (
-            roots
-            if roots.shape[0] == n_genes
-            else np.broadcast_to(roots, (n_genes, n_groups, n_groups))
-        )
-        whitened = np.einsum("gij,gj->gi", root_for, residuals)
-        q_min = np.sum(whitened * whitened, axis=1)
-        # Scaled residuals as the fits define them: sigma / sqrt(n_k) under constant
-        # variance, sigma the curve's maximum-likelihood SD; s sqrt(C_kk) otherwise.
-        if fits.variance == "constant":
-            n = float(fits.n_samples.sum())
-            variance = (_within_sum(fits) + q_min) / n
-            errors = np.sqrt(variance)[:, None] / np.sqrt(fits.n_samples)[None, :]
-        else:
-            variance = np.full(n_genes, np.nan)
-            diagonal = np.diagonal(fits.covariance, axis1=1, axis2=2)
-            errors = np.sqrt(fits.covariance_scale[:, None] * diagonal)
-        with np.errstate(divide="ignore", invalid="ignore"):
-            scaled = residuals / errors
+        q_min, variance, scaled = _about_curves(fits, roots, fitted)
         return cls(
             chosen,
             kinds,
@@ -745,6 +1000,90 @@ class _GeneFits:
             scaled,
             np.max(np.abs(fits.means), axis=1),
         )
+
+    @classmethod
+    def averaged(cls, fits: DoseCurveFits) -> "_GeneFits":
+        """Each gene's averaged curve, the sum of its models' curves weighted by
+        their Akaike weights, read at the doses: its weighted sum of squares, SD and
+        scaled residuals, with its best model's test 4. Its curve is read as a sum by
+        :func:`_mixture`, so ``kinds`` holds -1 and ``theta`` nothing."""
+        n_genes = fits.means.shape[0]
+        kinds, theta, weights = _mixture(fits)
+        fitted = np.zeros(fits.means.shape)
+        for m, kind in enumerate(kinds):
+            rows = np.flatnonzero(weights[:, m] > 0.0)
+            values = mean_values(
+                int(kind), np.ascontiguousarray(theta[rows, m]), fits.doses
+            )
+            fitted[rows] += weights[rows, m, None] * values
+        curve = weights.sum(axis=1) > 0.0
+        chosen = np.where(curve, fits.best, -1).astype(np.int64)
+        roots = whitening_roots(
+            fits.covariance, fits.n_samples, fits.variance == "constant"
+        )
+        q_min, variance, scaled = _about_curves(fits, roots, fitted)
+        best = cls.of(fits, np.asarray(fits.best, dtype=np.int64))
+        return cls(
+            chosen,
+            np.full(n_genes, -1, dtype=np.int64),
+            [np.zeros(0)] * n_genes,
+            roots,
+            q_min,
+            variance,
+            np.where(curve, best.fit_p_value, np.nan),
+            scaled,
+            np.max(np.abs(fits.means), axis=1),
+        )
+
+
+def _about_curves(
+    fits: DoseCurveFits, roots: FloatArray, fitted: FloatArray
+) -> tuple[FloatArray, FloatArray, FloatArray]:
+    """The weighted sum of squares Q of each gene's means about its curve, read at
+    the doses as ``fitted``, the curve's maximum-likelihood variance under constant
+    variance (NaN otherwise) and its scaled residuals: sigma / sqrt(n_k) under
+    constant variance, s sqrt(C_kk) otherwise, as the fits define them."""
+    n_genes, n_groups = fits.means.shape
+    residuals = fits.means - fitted
+    root_for = (
+        roots
+        if roots.shape[0] == n_genes
+        else np.broadcast_to(roots, (n_genes, n_groups, n_groups))
+    )
+    whitened = np.einsum("gij,gj->gi", root_for, residuals)
+    q_min = np.sum(whitened * whitened, axis=1)
+    if fits.variance == "constant":
+        n = float(fits.n_samples.sum())
+        variance = _curve_variance(
+            fits.variance, _within_sum(fits), fits.covariance_scale, fits.df, q_min, n, n_groups
+        )
+        errors = np.sqrt(variance)[:, None] / np.sqrt(fits.n_samples)[None, :]
+    else:
+        variance = np.full(n_genes, np.nan)
+        diagonal = np.diagonal(fits.covariance, axis1=1, axis2=2)
+        errors = np.sqrt(fits.covariance_scale[:, None] * diagonal)
+    with np.errstate(divide="ignore", invalid="ignore"):
+        scaled = residuals / errors
+    return q_min, variance, scaled
+
+
+def _mixture(fits: DoseCurveFits) -> tuple[np.ndarray, FloatArray, FloatArray]:
+    """Each gene's averaged curve as a weighted sum: the kind of each model fitted,
+    each gene's internal parameters ``(n_genes, n_models, p)``, NaN past a model's
+    own, and the Akaike weights, 0 where a model was not fitted."""
+    n_genes = fits.means.shape[0]
+    names = SET_PARAMETERS[fits.model_set]
+    models = [model_of(fits.model_set, name) for name in fits.models]
+    width = max(model.n_parameters for model in models)
+    theta = np.full((n_genes, len(models), width), np.nan)
+    for m, model in enumerate(models):
+        columns = [names.index(p) for p in model.parameters]
+        theta[:, m, : model.n_parameters] = internal(
+            model.kind, fits.parameters[:, m, columns]
+        )
+    kinds = np.array([model.kind for model in models], dtype=np.int64)
+    weights = np.where(np.isfinite(fits.akaike_weight), fits.akaike_weight, 0.0)
+    return kinds, theta, np.ascontiguousarray(weights)
 
 
 def _test_4(fits: DoseCurveFits, q_min: FloatArray, spare: FloatArray) -> FloatArray:
@@ -849,15 +1188,13 @@ def _likelihood(
             )
         # The SD of a vehicle replicate: sigma sqrt(n_0 C_00), C_00 the vehicle
         # mean's unscaled variance; no vehicle, no SD to scale to.
-        if fits.doses[0] == 0.0:
-            vehicle = np.sqrt(fits.n_samples[0] * fits.covariance[:, 0, 0])
-        else:
-            vehicle = np.full(n_genes, np.nan)
-        multiple = bmr.value * vehicle
+        multiple = bmr.value * _vehicle_scale(fits)
         finite = np.isfinite(df)
         a0 = np.where(finite, df * s2, 0.0)
         n_eff = np.where(finite, df + n_groups, 0.0)
-        sigma2 = np.where(finite, (a0 + q_min) / n_eff, s2)
+        sigma2 = _curve_variance(
+            fits.variance, np.zeros(n_genes), s2, df, q_min, 0.0, n_groups
+        )
         spread = _spread(sigma2, genes)
         sizes = np.where(spread, multiple * np.sqrt(sigma2), 0.0)
         return _Likelihood(
@@ -1130,6 +1467,326 @@ def _statuses(
         status[found & (bmd >= scale.lowest) & (bmd <= scale.top)] = WITHIN
         status[found & (bmd > scale.top)] = ABOVE
     return status
+
+
+# ---------------------------------------------------------------------------------------
+# Averaged curves and bootstrap bounds
+# ---------------------------------------------------------------------------------------
+
+
+def _averaged_doses(
+    fits: DoseCurveFits, responses: list[BenchmarkResponse]
+) -> BenchmarkDoses:
+    """The BMDs of each gene's averaged curve, without bounds: the first crossing of
+    the BMR either way, not given above the top dose."""
+    genes = _GeneFits.averaged(fits)
+    kinds, theta, weights = _mixture(fits)
+    scale = DoseScale.of(fits.doses)
+    scan = sum_scan_doses(scale.lowest, scale.top, fits.doses)
+    extras = _landmarks(kinds, theta, weights, scale.top)
+    n_genes = fits.means.shape[0]
+    rows = []
+    for bmr in responses:
+        sizes = _likelihood(fits, genes, bmr).sizes
+        defined = np.isfinite(sizes) & (sizes > 0.0)
+        dose, sign, how = _sum_crossings(
+            kinds, theta, weights, sizes, np.zeros(n_genes), scan, extras
+        )
+        status = _statuses(genes.chosen, defined, how, dose, scale)
+        given = status != ABOVE
+        rows.append(
+            {
+                "size": np.where(defined, sizes, np.nan),
+                "bmd": np.where(given, dose, np.nan),
+                "bmdl": np.full(n_genes, np.nan),
+                "bmdu": np.full(n_genes, np.nan),
+                "direction": _direction_text(np.where(given, sign, 0.0)),
+                "status": status,
+                "threshold": np.full(n_genes, np.nan),
+            }
+        )
+    stacked = {key: np.stack([row[key] for row in rows]) for key in rows[0]}
+    names = np.where(genes.chosen >= 0, AVERAGE, "").astype(object)
+    why = np.full(n_genes, "", dtype=object)
+    return _benchmark_result(
+        fits, responses, AVERAGE, genes, names, stacked, genes.fit_p_value, why, False
+    )
+
+
+def _direction_text(signs: FloatArray) -> np.ndarray:
+    """"up", "down" or empty, for the signs of changes."""
+    return np.array(
+        ["up" if d > 0 else "down" if d < 0 else "" for d in signs], dtype=object
+    )
+
+
+def _landmarks(
+    kinds: np.ndarray, theta: FloatArray, weights: FloatArray, top: float
+) -> FloatArray:
+    """The doses a weighted sum's scan adds, ``(n, 2 n_curves)``: each curve's
+    location and turn, NaN for none and for curves of weight 0."""
+    n, n_curves = weights.shape
+    out = np.full((n, 2 * n_curves), np.nan)
+    for c, kind in enumerate(kinds):
+        used = weights[:, c] > 0.0
+        out[used, 2 * c] = location_doses(int(kind), theta[used, c])
+        out[used, 2 * c + 1] = turn_doses(int(kind), theta[used, c], top)
+    return np.ascontiguousarray(out)
+
+
+def _sum_crossings(
+    kinds: np.ndarray,
+    theta: FloatArray,
+    weights: FloatArray,
+    sizes: FloatArray,
+    directions: FloatArray,
+    scan: FloatArray,
+    extras: FloatArray,
+) -> tuple[FloatArray, FloatArray, np.ndarray]:
+    """The first crossing of each row's weighted sum of curves, its direction and how
+    it was found; NaN, 0 and -1 for a row of no curve or a size that is not a number
+    above 0."""
+    n = theta.shape[0]
+    dose = np.full(n, np.nan)
+    sign = np.zeros(n)
+    how = np.full(n, -1, dtype=np.int64)
+    by_chunks(
+        sum_crossings_parallel,
+        sum_crossings_serial,
+        (
+            np.ascontiguousarray(kinds, dtype=np.int64),
+            np.ascontiguousarray(theta),
+            np.ascontiguousarray(weights),
+            np.ascontiguousarray(sizes, dtype=np.float64),
+            np.ascontiguousarray(directions, dtype=np.float64),
+            scan,
+            extras,
+            dose,
+            sign,
+            how,
+        ),
+        n,
+    )
+    return dose, sign, how
+
+
+def _with_bootstrap_bounds(
+    found: BenchmarkDoses,
+    fits: DoseCurveFits,
+    model: str,
+    n_resamples: int,
+    seed: int,
+    rows: np.ndarray,
+) -> BenchmarkDoses:
+    """BMDs with bootstrap bounds for the genes at ``rows``: the 5th and 95th
+    percentiles of their resamples' BMDs, each read on the resample's own curve in the
+    direction of the gene's BMD."""
+    n_bmrs, n_genes = found.bmd.shape
+    bmdl = np.full((n_bmrs, n_genes), np.nan)
+    bmdu = np.full((n_bmrs, n_genes), np.nan)
+    bounded = np.zeros(n_genes, dtype=bool)
+    bounded[rows] = True
+    for g in _with_spread(fits, rows):
+        needed = np.flatnonzero(np.isfinite(found.bmd[:, g]))
+        if needed.size == 0:
+            continue
+        resamples = _GeneResampleCurves.of(fits, g, model, n_resamples, seed)
+        for i in needed:
+            sizes = resamples.sizes(found.benchmark_responses[i])
+            s = 1.0 if found.direction[i, g] == "up" else -1.0
+            draws = resamples.doses(sizes, s)
+            bmdl[i, g], bmdu[i, g] = _percentiles(draws, (0.05, 0.95))
+    return replace(
+        found,
+        bounds=True,
+        bmdl=read_only(bmdl),
+        bmdu=read_only(bmdu),
+        threshold=read_only(np.full((n_bmrs, n_genes), np.nan)),
+        bounded=read_only(bounded),
+        n_resamples=n_resamples,
+        seed=seed,
+    )
+
+
+def _with_spread(fits: DoseCurveFits, rows: np.ndarray) -> np.ndarray:
+    """The genes at ``rows`` whose means have a variance to resample them with."""
+    s2 = fits.covariance_scale[rows]
+    with np.errstate(invalid="ignore"):
+        return np.asarray(rows[np.isfinite(s2) & (s2 > 0.0)], dtype=np.int64)
+
+
+@dataclass(frozen=True)
+class _GeneResampleCurves:
+    """One gene's resamples, each read as one curve: its averaged curve, its best
+    model or a named model, as weighted sums of the models refitted to it, with what
+    an SD-based BMR and the first crossings read."""
+
+    fits: DoseCurveFits
+    gene: int
+    resamples: _GeneResamples
+    kinds: np.ndarray
+    theta: FloatArray  # (n_resamples, n_models, p)
+    weights: FloatArray  # (n_resamples, n_models), 0 for none
+    extras: FloatArray
+    scan: FloatArray
+    limit: float  # the highest dose read: the top dose for averaged curves
+
+    @classmethod
+    def of(
+        cls, fits: DoseCurveFits, gene: int, model: str, n_resamples: int, seed: int
+    ) -> "_GeneResampleCurves":
+        only = None if model in (BEST, AVERAGE) else model
+        found = _refit_resamples(fits, gene, n_resamples, seed, only)
+        n_models = len(found.models)
+        width = max(m.n_parameters for m in found.models)
+        theta = np.full((n_resamples, n_models, width), np.nan)
+        for m, spec in enumerate(found.models):
+            theta[:, m, : spec.n_parameters] = found.theta[m]
+        if model == AVERAGE:
+            weights = np.where(np.isfinite(found.weights), found.weights, 0.0)
+        elif model == BEST:
+            weights = np.zeros((n_resamples, n_models))
+            chosen = found.best >= 0
+            weights[np.flatnonzero(chosen), found.best[chosen]] = 1.0
+        else:
+            weights = np.isfinite(found.theta[0]).all(axis=1)[:, None].astype(float)
+        kinds = np.array([spec.kind for spec in found.models], dtype=np.int64)
+        scale = DoseScale.of(fits.doses)
+        return cls(
+            fits,
+            gene,
+            found,
+            kinds,
+            theta,
+            np.ascontiguousarray(weights),
+            _landmarks(kinds, theta, weights, scale.top),
+            sum_scan_doses(scale.lowest, scale.top, fits.doses),
+            _read_up_to(model, scale),
+        )
+
+    def sizes(self, bmr: BenchmarkResponse) -> FloatArray:
+        """The BMR's size R in each resample: its value for an absolute BMR, or v
+        times the resample curve's SD, as :func:`_likelihood` defines a curve's."""
+        n = self.weights.shape[0]
+        if bmr.kind == ABSOLUTE:
+            return np.full(n, bmr.value)
+        fits, g = self.fits, self.gene
+        with np.errstate(invalid="ignore"):
+            fitted = np.einsum(
+                "rm,rmk->rk", self.weights, np.nan_to_num(self.resamples.fitted)
+            )
+        residuals = self.resamples.means - fitted
+        root = whitening_roots(
+            fits.covariance[g][None], fits.n_samples, fits.variance == "constant"
+        )[0]
+        whitened = residuals @ root.T
+        q = np.sum(whitened * whitened, axis=1)
+        variance = _curve_variance(
+            fits.variance,
+            self.resamples.within,
+            self.resamples.covariance_scale,
+            np.full(n, float(fits.df[g])),
+            q,
+            float(fits.n_samples.sum()),
+            fits.doses.size,
+        )
+        vehicle = (
+            1.0
+            if fits.variance == "constant"
+            else _vehicle_scale(fits)[g] * np.ones(n)
+        )
+        with np.errstate(invalid="ignore"):
+            sizes = bmr.value * vehicle * np.sqrt(variance)
+        curve = self.weights.sum(axis=1) > 0.0
+        return np.where(curve & (variance > 0.0), sizes, np.nan)
+
+    def doses(self, sizes: FloatArray, direction: float) -> FloatArray:
+        """Each resample's first crossing of its size in the stated direction: below
+        the search's lowest dose as 0; not reached, or for averaged curves beyond
+        the top dose, as infinity; NaN without a curve or a size."""
+        n = sizes.size
+        dose, _, how = _sum_crossings(
+            self.kinds,
+            self.theta,
+            self.weights,
+            sizes,
+            np.full(n, direction),
+            self.scan,
+            self.extras,
+        )
+        draws = np.where(how == CROSSED_BELOW_RANGE, 0.0, dose)
+        beyond = (how == NEVER_CROSSED) | ((how == CROSSED) & (dose > self.limit))
+        draws = np.where(beyond, np.inf, draws)
+        return np.where(how < 0, np.nan, draws)
+
+
+def _read_up_to(model: str, scale: DoseScale) -> float:
+    """The highest dose at which a curve's crossing is given: the top dose for
+    averaged curves, whose members extrapolate beyond it, and the search's highest
+    dose, 50 times the top dose, for one model per gene, as BMDS gives BMDs above the
+    top dose."""
+    return scale.top if model == AVERAGE else search_range(scale.lowest, scale.top)[1]
+
+
+def _vehicle_scale(fits: DoseCurveFits) -> FloatArray:
+    """The SD of a vehicle replicate over sigma, sqrt(n_0 C_00), in the modes whose
+    means come from a fit; NaN without a vehicle."""
+    if fits.doses[0] != 0.0:
+        return np.full(fits.means.shape[0], np.nan)
+    return np.asarray(
+        np.sqrt(fits.n_samples[0] * fits.covariance[:, 0, 0]), dtype=np.float64
+    )
+
+
+def _curve_variance(
+    variance: str,
+    within: FloatArray,
+    s2: FloatArray,
+    df: FloatArray,
+    q: FloatArray,
+    n: float,
+    n_groups: int,
+) -> FloatArray:
+    """The variance of the likelihood of curves whose weighted sum of squares of the
+    means is q: (S_w + q) / n under constant variance, S_w the within-group sum of
+    squares; (df s^2 + q) / (df + K) with a first stage's s^2 on df degrees of
+    freedom, or s^2 at infinite df."""
+    with np.errstate(invalid="ignore", divide="ignore"):
+        if variance == "constant":
+            return np.asarray((within + q) / n, dtype=np.float64)
+        finite = np.isfinite(df)
+        a0 = np.where(finite, df * s2, 0.0)
+        n_eff = np.where(finite, df + n_groups, 0.0)
+        return np.asarray(np.where(finite, (a0 + q) / n_eff, s2), dtype=np.float64)
+
+
+def _percentiles(draws: FloatArray, levels: tuple[float, ...]) -> tuple[float, ...]:
+    """Percentiles of resampled doses by R's default rule, type 7, which DoseFinding
+    reads: with the n draws that have a curve sorted, x_(j) + g (x_(j+1) - x_(j)),
+    j + g = (n - 1) p. A draw beyond the top dose or not reached is infinity, and a
+    percentile is infinity where its upper order statistic is, with a weight above 0;
+    a draw below the search's lowest dose is 0, as is a percentile whose lower order
+    statistic is 0, at levels below one half; NaN where more than half the draws have
+    no curve (DRomics' ``bmdboot``)."""
+    kept = np.sort(draws[~np.isnan(draws)])
+    n = kept.size
+    if n == 0 or 2 * n < draws.size:
+        return tuple(np.nan for _ in levels)
+    out = []
+    for p in levels:
+        h = (n - 1) * p
+        j = int(np.floor(h))
+        g = h - j
+        lower, upper = float(kept[j]), float(kept[min(j + 1, n - 1)])
+        if g == 0.0 or lower == upper:
+            out.append(lower)
+        elif math.isinf(upper):
+            out.append(0.0 if (p < 0.5 and lower == 0.0) else math.inf)
+        elif lower == 0.0:
+            out.append(0.0)
+        else:
+            out.append(lower + g * (upper - lower))
+    return tuple(out)
 
 
 # ---------------------------------------------------------------------------------------
@@ -1505,12 +2162,401 @@ def _first_with_bounds(
 
 
 # ---------------------------------------------------------------------------------------
+# Target doses
+# ---------------------------------------------------------------------------------------
+
+INTERVAL_LEVELS = (0.025, 0.975)
+TARGET_INTERVALS = "two-sided 95% bootstrap intervals"
+TARGET_STATUSES = (WITHIN, BELOW, FLOORED, ABOVE, NOT_REACHED, NO_CURVE)
+"""The statuses of a target dose, in the order the repr counts them."""
+
+
+@dataclass(frozen=True, eq=False, repr=False)
+class TargetDoses:
+    """The target dose of every gene's curve, the lowest dose whose change from dose
+    0 reaches a stated change, with its two-sided 95% bootstrap interval.
+
+    Rows of the arrays of shape ``(n_changes, n_genes)`` are the changes, in the
+    order of ``changes``; columns are genes, in the fits' order. The arrays are
+    read-only. https://docs.nygen.io/CytePool/statistics/potency#target-doses defines
+    each quantity and how to read it.
+
+    Attributes:
+        changes: The target changes from dose 0, in the values' units, such as log2
+            units for expression; a change below 0 is a fall.
+        model_set: The set of the curves, such as ``"dosefinding"``.
+        model: ``"best"``, each gene's model of lowest AICc; ``"average"``, each
+            gene's curve averaged over its models by their Akaike weights; or the
+            name of the model every gene's target dose was read from.
+        gene_models: ``(n_genes,)`` the model of each gene's target dose,
+            ``"average"`` for an averaged curve, empty where none.
+        variance: How the curves weighed the dose-group means: ``"constant"``,
+            ``"weighted"`` or ``"moderated"``.
+        intervals: Whether intervals were computed; a cell type that supports only
+            description gets none.
+        n_resamples: The resamples of the intervals; 0 without them.
+        seed: The seed of the intervals, which ``target_doses(fits, changes, ...,
+            rng=seed)`` takes back to draw the same resamples; None without them.
+        lowest_dose: The lowest positive dose of the fits.
+        top_dose: The highest dose of the fits.
+        target_dose: The lowest dose at which the curve's change from dose 0 reaches
+            the change in its direction (DoseFinding's TD), in the doses' unit; NaN
+            above the top dose, where the curve extrapolates, where not reached and
+            without a curve (``status``).
+        target_dose_lower: The interval's lower end, the 2.5th percentile of the
+            resamples' target doses; 0 where it lies below the search's lowest dose;
+            infinity where it lies beyond the top dose; NaN without intervals or
+            where more than half the resamples had no curve.
+        target_dose_upper: The upper end, the 97.5th percentile, resamples that do
+            not reach the change within the doses counting as infinity; NaN as for
+            ``target_dose_lower``. A target dose not reached can have an interval
+            whose lower end is a dose, from which some resamples reach the change.
+        status: Where the target dose lies: ``"within the doses"``, ``"below the
+            lowest dose"``, ``"below a hundredth of the lowest dose"`` (given as
+            that dose), ``"above the top dose"`` (not given), ``"not reached"``
+            (no crossing up to 50 times the top dose) or ``"no curve"``.
+        feature_ids: ``(n_genes,)`` the genes' ids that :meth:`table` writes, from
+            :meth:`DoseResponseResult.target_doses
+            <cytepool.DoseResponseResult.target_doses>`; None from
+            :func:`target_doses`, whose table numbers the genes.
+    """
+
+    changes: tuple[float, ...]
+    model_set: str
+    model: str
+    gene_models: np.ndarray
+    variance: str
+    intervals: bool
+    n_resamples: int
+    seed: int | None
+    lowest_dose: float
+    top_dose: float
+    target_dose: FloatArray
+    target_dose_lower: FloatArray
+    target_dose_upper: FloatArray
+    status: np.ndarray
+    feature_ids: np.ndarray | None = None
+
+    def table(self, *, feature_ids: Any = None) -> Table:
+        """Return the target doses as a table, one row per change and gene.
+
+        The changes in order, each with every gene in order: ``feature_id``,
+        ``change``, ``model``, ``target_dose``, ``target_dose_lower``,
+        ``target_dose_upper`` and ``target_dose_status``.
+
+        Args:
+            feature_ids: One id per gene, as text; by default the result's
+                ``feature_ids``, or ``feature_0``, ``feature_1``, ... without them.
+
+        Raises:
+            ValueError: If ``feature_ids`` does not give one id per gene.
+            TypeError: If an id is not text, or ``feature_ids`` is a numpy masked
+                array.
+        """
+        n_changes, n_genes = self.target_dose.shape
+        given = self.feature_ids if feature_ids is None else feature_ids
+        ids = feature_id_column(given, n_genes)
+        genes = np.tile(np.arange(n_genes), n_changes)
+        return Table(
+            {
+                "feature_id": ids[genes],
+                "change": np.repeat(np.array(self.changes, dtype=np.float64), n_genes),
+                "model": text_column(self.gene_models[genes].tolist()),
+                "target_dose": self.target_dose.ravel(),
+                "target_dose_lower": self.target_dose_lower.ravel(),
+                "target_dose_upper": self.target_dose_upper.ravel(),
+                "target_dose_status": text_column(self.status.ravel().tolist()),
+            }
+        )
+
+    def __reduce__(self) -> tuple[Any, tuple[Any, ...]]:
+        values = {item.name: getattr(self, item.name) for item in fields(self)}
+        return (_frozen_target_doses, (values,))
+
+    def __repr__(self) -> str:
+        n_genes = self.target_dose.shape[1]
+        model = (
+            "curves averaged by Akaike weights"
+            if self.model == AVERAGE
+            else f"{self.model} model"
+        )
+        intervals = (
+            f"{TARGET_INTERVALS} from {self.n_resamples:,} resamples"
+            if self.intervals
+            else "no intervals"
+        )
+        lines = [
+            f"TargetDoses ({self.model_set}, {model}, {self.variance} variance): "
+            f"{n_genes:,} gene{'' if n_genes == 1 else 's'}; {intervals}"
+        ]
+        for i, change in enumerate(self.changes):
+            counts = [
+                f"{int(np.count_nonzero(self.status[i] == name)):,} {name}"
+                for name in TARGET_STATUSES
+                if np.any(self.status[i] == name)
+            ]
+            lines.append(f"  change {change:g}: {', '.join(counts) or 'none'}")
+        return "\n".join(lines)
+
+
+def _frozen_target_doses(values: dict[str, Any]) -> TargetDoses:
+    """TargetDoses of read-only arrays, as target_doses builds them; pickled results
+    are rebuilt by it."""
+    frozen: dict[str, Any] = {
+        name: read_only(value) if isinstance(value, np.ndarray) else value
+        for name, value in values.items()
+    }
+    return TargetDoses(**frozen)
+
+
+def target_doses(
+    fits: DoseCurveFits,
+    change: float | Sequence[float],
+    *,
+    model: str = BEST,
+    intervals: bool = True,
+    n_resamples: int | None = None,
+    rng: Any = None,
+    n_threads: int | None = None,
+) -> TargetDoses:
+    """Find the dose at which each gene's curve reaches a target change, with a
+    two-sided 95% bootstrap interval.
+
+    The target dose is the lowest dose whose change from dose 0 reaches the change in
+    its direction, DoseFinding's TD (Pinheiro et al. 2014; Bornkamp et al. 2026): a
+    rise for a change above 0, a fall below. It is read within the doses; above the
+    top dose, where a curve extrapolates, it is not given. The interval holds the
+    2.5th to 97.5th percentiles of the target doses of resamples of the gene's
+    dose-group means, as DoseFinding's ``bFitMod(type = "bootstrap")`` draws them,
+    each refitted and read on its own curve: the best model chosen again, the curve
+    averaged again or the named model refitted, so that the interval carries the
+    uncertainty of the model's choice. A resample that does not reach the change
+    within the doses counts as infinity, and one below the search's lowest dose as 0.
+    https://docs.nygen.io/CytePool/statistics/potency#target-doses defines them and
+    how to read them.
+
+    The intervals cost one fit of the set per resample and gene: 1,000 resamples of a
+    gene take about as long as fitting its curves to 1,000 genes, about 1 s with
+    ``"dosefinding"`` and 4 s with ``"epa"`` on 2 threads. Several changes in one call
+    share the resamples' fits; pass fits of the genes you need.
+
+    Args:
+        fits: Curves of named models, from
+            :func:`~cytepool.stats.dose_curves.fit_dose_curves` or
+            :meth:`DoseResponseResult.curve_fits <cytepool.DoseResponseResult.curve_fits>`.
+        change: The target change from dose 0, in the values' units, such as -1.0 for
+            a halving of expression on log2 scale; finite and not 0. A list gives
+            several, each once.
+        model: ``"best"`` (default), each gene's model of lowest AICc; ``"average"``,
+            each gene's curve averaged over its models by their Akaike weights; or
+            the name of a model of the fits' set, for every gene it was fitted to.
+        intervals: False gives target doses without intervals, as for curves of
+            dose groups without replicates.
+        n_resamples: The resamples of the intervals, a positive integer; None gives
+            1,000, DoseFinding's default.
+        rng: A numpy random generator, an integer seed or None, for the resamples;
+            the result records the seed (``seed``). Gene g draws from
+            ``numpy.random.default_rng([seed, g])``, g its row in ``fits``, as
+            :func:`benchmark_doses` draws its bootstrap bounds.
+        n_threads: The most threads to use; None keeps numba's setting.
+
+    Returns:
+        The target doses, with their intervals and where each lies.
+
+    Raises:
+        TypeError: If ``fits`` is not a ``DoseCurveFits``, ``change`` not a number or
+            a list of them, ``model`` not a str, ``intervals`` not True or False,
+            ``n_resamples`` not an integer, or ``rng`` not a generator, an integer
+            or None.
+        ValueError: If a change is 0 or not finite, or repeated; ``model`` names no
+            model of the set or one not fitted, or is a document's choice, or
+            ``"average"`` for a set of one model; intervals are asked for curves
+            without replicates; ``n_resamples`` is below 1, or it or ``rng`` is
+            given without intervals.
+
+    Example:
+        >>> import numpy as np
+        >>> from cytepool.stats.dose_curves import fit_dose_curves
+        >>> doses = np.repeat([0.0, 0.1, 0.3, 1.0, 3.0, 10.0], 3)
+        >>> mean = 6.0 - 2.0 * doses / (1.0 + doses)
+        >>> noise = np.tile([-0.1, 0.0, 0.1], 6)
+        >>> fits = fit_dose_curves(doses, (mean + noise)[:, None], models="dosefinding")
+        >>> found = target_doses(fits, -1.0, intervals=False)
+        >>> round(float(found.target_dose[0, 0]), 2)
+        1.0
+    """
+    return _target_doses(fits, change, model, intervals, n_resamples, rng, None, n_threads)
+
+
+def _checked_changes(change: Any) -> tuple[float, ...]:
+    """The target changes: one number or a list of numbers, finite, not 0 and
+    distinct."""
+    reject_masked(change, "change")
+    values = [change] if isinstance(change, Real) else change
+    if isinstance(values, str | bytes) or not isinstance(values, Sequence | np.ndarray):
+        raise TypeError(
+            "change must be a number or a list of numbers, such as -1.0 for a fall of "
+            f"1 log2 unit, got {type(change).__name__}"
+        )
+    out = []
+    for value in values:
+        number = real_number(value, "change")
+        if not math.isfinite(number) or number == 0.0:
+            raise ValueError(
+                "change must be finite and not 0: the change from dose 0 that the "
+                f"target dose reaches, above 0 for a rise and below for a fall; got "
+                f"{number!r}"
+            )
+        out.append(number)
+    if not out:
+        raise ValueError("change must hold at least one number")
+    if len(set(out)) != len(out):
+        raise ValueError(f"change repeats a value: {out}; give each change once")
+    return tuple(out)
+
+
+def _check_target_model(fits: DoseCurveFits, model: Any) -> None:
+    """Refuse a choice of model that target doses do not read."""
+    if not isinstance(model, str):
+        raise TypeError(f"model must be a str, got {type(model).__name__}")
+    if model in DOCUMENTS:
+        raise ValueError(
+            f"model={model!r} is a document's choice of model for benchmark doses; "
+            "target doses read 'best', 'average' or a model's name"
+        )
+    if model == AVERAGE:
+        _check_averaged(fits)
+    elif model != BEST:
+        _chosen_models(fits, model)
+
+
+def _target_doses(
+    fits: DoseCurveFits,
+    change: Any,
+    model: Any,
+    intervals: Any,
+    n_resamples: Any,
+    rng: Any,
+    rows: np.ndarray | None,
+    n_threads: int | None,
+) -> TargetDoses:
+    """:func:`target_doses` of the genes at ``rows`` alone, every gene for None, as
+    ``DoseResponseResult.target_doses`` reads the genes that pass the gate: a gene's
+    resamples depend on its row in ``fits``, not on the rows read."""
+    if not isinstance(fits, DoseCurveFits):
+        raise TypeError(f"fits must be a DoseCurveFits, got {type(fits).__name__}")
+    changes = _checked_changes(change)
+    _check_target_model(fits, model)
+    with_intervals = checked_flag(intervals, "intervals")
+    if with_intervals and not np.all(fits.df > 0):
+        raise ValueError(
+            "intervals need replicates within dose groups: these fits have no degrees "
+            "of freedom for the variance (df 0), as for a cell type that supports "
+            "only description; pass intervals=False for target doses without "
+            "intervals"
+        )
+    count, seed = _bootstrap_settings(with_intervals, n_resamples, rng, "intervals")
+    genes = np.arange(fits.means.shape[0]) if rows is None else np.asarray(rows)
+    with thread_limit(n_threads):
+        return _read_target_doses(fits, changes, model, count, seed, genes)
+
+
+def _read_target_doses(
+    fits: DoseCurveFits,
+    changes: tuple[float, ...],
+    model: str,
+    n_resamples: int,
+    seed: int | None,
+    genes: np.ndarray,
+) -> TargetDoses:
+    """The target doses of the genes at rows ``genes``, with bootstrap intervals when
+    ``n_resamples`` is above 0."""
+    kinds, theta, weights = _target_curves(fits, model)
+    kinds, theta, weights = kinds, theta[genes], weights[genes]
+    scale = DoseScale.of(fits.doses)
+    scan = sum_scan_doses(scale.lowest, scale.top, fits.doses)
+    extras = _landmarks(kinds, theta, weights, scale.top)
+    n = genes.size
+    curve = weights.sum(axis=1) > 0.0
+    dose = np.full((len(changes), n), np.nan)
+    status = np.full((len(changes), n), NO_CURVE, dtype=object)
+    for i, change in enumerate(changes):
+        found, _, how = _sum_crossings(
+            kinds,
+            theta,
+            weights,
+            np.full(n, abs(change)),
+            np.full(n, math.copysign(1.0, change)),
+            scan,
+            extras,
+        )
+        status[i] = _statuses(np.where(curve, 0, -1), curve, how, found, scale)
+        dose[i] = np.where(found > _read_up_to(model, scale), np.nan, found)
+    lower = np.full(dose.shape, np.nan)
+    upper = np.full(dose.shape, np.nan)
+    if n_resamples > 0:
+        assert seed is not None  # the bootstrap's settings give one
+        for r in np.flatnonzero(curve):
+            g = int(genes[r])
+            if _with_spread(fits, np.array([g])).size == 0:
+                continue
+            resamples = _GeneResampleCurves.of(fits, g, model, n_resamples, seed)
+            for i, change in enumerate(changes):
+                sizes = np.full(n_resamples, abs(change))
+                draws = resamples.doses(sizes, math.copysign(1.0, change))
+                lower[i, r], upper[i, r] = _percentiles(draws, INTERVAL_LEVELS)
+    if model == AVERAGE:
+        names = np.where(curve, AVERAGE, "").astype(object)
+    else:
+        picked = np.argmax(weights > 0.0, axis=1)
+        named = np.array(fits.models, dtype=object)[picked]
+        names = np.where(curve, named, "").astype(object)
+    return TargetDoses(
+        changes=changes,
+        model_set=fits.model_set,
+        model=model,
+        gene_models=read_only(names),
+        variance=fits.variance,
+        intervals=n_resamples > 0,
+        n_resamples=n_resamples,
+        seed=seed,
+        lowest_dose=scale.lowest,
+        top_dose=scale.top,
+        target_dose=read_only(dose),
+        target_dose_lower=read_only(lower),
+        target_dose_upper=read_only(upper),
+        status=read_only(status),
+    )
+
+
+def _target_curves(
+    fits: DoseCurveFits, model: str
+) -> tuple[np.ndarray, FloatArray, FloatArray]:
+    """Each gene's curve as a weighted sum of the models fitted: weights of 1 on its
+    best or named model, or its Akaike weights for averaged curves."""
+    kinds, theta, weights = _mixture(fits)
+    if model == AVERAGE:
+        return kinds, theta, weights
+    chosen = _chosen_models(fits, model)
+    one = np.zeros(weights.shape)
+    picked = chosen >= 0
+    one[np.flatnonzero(picked), chosen[picked]] = 1.0
+    return kinds, theta, one
+
+
+# ---------------------------------------------------------------------------------------
 # EC50s, Hill slopes and plateaus
 # ---------------------------------------------------------------------------------------
 
 EC50_LEVEL = 0.95
 INTERVAL = "two-sided 95% profile-likelihood interval"
-HILL_CURVES = {"ll4": "ll4", "dromics": "ll4", "epa": "hill", "bmdexpress": "hill"}
+HILL_CURVES = {
+    "ll4": "ll4",
+    "dromics": "ll4",
+    "epa": "hill",
+    "bmdexpress": "hill",
+    "dosefinding": "sigmoid_emax",
+}
 """The Hill curve of each set, whose EC50s are read."""
 BEND = 4.6805
 """Sebaugh and McCray's (2003) constant: a Hill curve's bends lie at EC50 / BEND^(1/|h|)
