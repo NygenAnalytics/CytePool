@@ -910,6 +910,11 @@ class DoseResponseResult:
         if found is not None:
             return found
         if name == RULE_SET:
+            if self.settings.get("rules") is None:
+                raise KeyError(
+                    "dose_response ran without a rule set, so no cell type has the "
+                    "table 'rule_set'; pass rules='ntp_2018' or 'etap_2024'"
+                )
             record = next(
                 e for e in self.provenance["groups"] if e["group_id"] == group
             )["rule_set"]

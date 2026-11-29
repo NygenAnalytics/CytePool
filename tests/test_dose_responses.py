@@ -1324,6 +1324,11 @@ def test_the_result_reads_back(tmp_path: Path) -> None:
         result.table("liver", "spline")
     with pytest.raises(KeyError, match="no table 'splines'.*did you mean 'spline'"):
         result.table("full", "splines")
+    # A table of a step the run did not take is a KeyError, as for the curves.
+    with pytest.raises(KeyError, match="ran without a rule set.*rules='ntp_2018'"):
+        result.table("full", "rule_set")
+    with pytest.raises(KeyError, match="dose_response ran without models"):
+        result.table("full", "benchmark_doses")
     with pytest.raises(TypeError, match=r"group must be a cell type \(str\)"):
         result.table(3, "spline")  # type: ignore[arg-type]
     with pytest.raises(KeyError, match="no cell type 'liver' was checked"):
