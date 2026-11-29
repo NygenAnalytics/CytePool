@@ -83,6 +83,11 @@ SHARED_FROM_THEIR_MODULE = {
     ("cytepool.design.model_matrix", "_describe_rows"): _VARIABLES,
     ("cytepool.design.model_matrix", "_normalize_levels"): _VARIABLES,
     ("cytepool.design.model_matrix", "_read_samples"): _VARIABLES,
+    ("cytepool.normalization", "_row_quantiles"): (
+        "R's type 7 quantile with R's floating-point operations, written for TMM's "
+        "reference sample and upper-quartile factors, which the check of R-ODAF's "
+        "quartile rule reads to decide ties as R does"
+    ),
     ("cytepool.stats.distributions", "_f_log_x_density"): _F_DISTRIBUTION,
     ("cytepool.stats.distributions", "_f_tail_quantile"): _F_DISTRIBUTION,
     ("cytepool.stats.distributions", "_f_tails"): _F_DISTRIBUTION,

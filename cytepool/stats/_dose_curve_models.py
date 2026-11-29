@@ -331,6 +331,58 @@ def bounds(
     return lower, upper
 
 
+def bound_texts(model_set: str, name: str) -> list[str]:
+    """The restrictions that ``bounds`` and the linear constraints put on a model's
+    parameters, in words relative to the doses, one per restricted parameter; the
+    records of dose-response runs report them (OECD 2023, item 4.3.5.9)."""
+    kind = next(model.kind for model in SETS[model_set] if model.name == name)
+    wide = model_set == "bmdexpress"
+    exponent = f"from {EXPONENT_MIN:g} to {EXPONENT_MAX:g}"
+    rate = f"from -{RATE_MAX:g} to {RATE_MAX:g} divided by the top dose"
+    if kind == POWER:
+        return [f"n {exponent}"]
+    if kind == POLYNOMIAL:
+        return ["b1 and b2 of one sign"]
+    if kind == HILL:
+        k_max = BMDS2_LOCATION_MAX if wide else LOCATION_MAX
+        return [f"k from 0 to {k_max:g} times the top dose", f"n {exponent}"]
+    if kind in (EXP2, EXP3):
+        texts = ["a at least 0", f"b {rate}"]
+        return texts + ([f"d {exponent}"] if kind == EXP3 else [])
+    if kind in (EXP4, EXP5):
+        b_max = (
+            f"{BMDS2_RATE_MAX:g} divided by the lowest positive dose"
+            if wide
+            else f"{RATE_MAX:g} divided by the top dose"
+        )
+        texts = ["a at least 0", f"b from 0 to {b_max}", f"c from 0 to {C_MAX:g}"]
+        return texts + ([f"d {exponent}"] if kind == EXP5 else [])
+    if kind == LOG_LOGISTIC:
+        return [
+            f"b from {LOG_LOGISTIC_SLOPE_MIN:g} to {EXPONENT_MAX:g}",
+            f"e from {LOCATION_GRID_MIN:g} times the lowest positive dose to "
+            f"{LOCATION_MAX:g} times the top dose",
+        ]
+    if kind == DROMICS_EXPONENTIAL:
+        return [f"1/e {rate}, and at least {RATE_MIN:g} divided by the top dose from 0"]
+    if kind in (LINE, QUADRATIC):
+        return []
+    log = kind in _LOG_GAUSS
+    width = (
+        f"b from {WIDTH_MIN:.3g} of the largest gap between log doses to "
+        f"{WIDTH_MAX:g} times the span of the log doses"
+        if log
+        else f"b from {WIDTH_MIN:.3g} of the largest gap between doses to "
+        f"{WIDTH_MAX:g} times the top dose"
+    )
+    peak = (
+        "e from the lowest positive dose to the top dose"
+        if log
+        else "e from 0 to the top dose"
+    )
+    return [width, peak]
+
+
 def exponential_sign_gap(scale: DoseScale) -> float:
     """The smallest |s| of DRomics' exponential: below it the curve is a straight
     line to within 5e-5 of its change over the doses."""

@@ -50,6 +50,27 @@ def recorded_options(
     return options
 
 
+def recorded_arguments(result: DoseResponseResult) -> dict[str, Any]:
+    """Every keyword argument that runs :func:`~cytepool.dose_response` again as the
+    result ran it, as JSON values, the same cube and design given: the dose axis, the
+    candidate shapes and the BMRs as their ``to_dict()`` give them, the analysis by
+    name, the recorded seed as ``rng`` and the analysis's options as it recorded them.
+    The candidate shapes are those the MCP step used, given or spread, and the gate is
+    the one chosen, so that both come back the same.
+    """
+    settings = result.settings
+    arguments = {name: settings[name] for name in _SETTINGS}
+    arguments["rng"] = settings["seed"]
+    analysis = ANALYSES.get(result.method)
+    if analysis is not None:
+        arguments |= recorded_options(
+            analysis,
+            result.provenance["analysis_settings"] or {},
+            set_by_caller=SET_BY_DOSE_RESPONSE,
+        )
+    return arguments
+
+
 def dose_response_arguments(
     result: DoseResponseResult, *, potency: bool
 ) -> dict[str, Any]:
@@ -61,35 +82,55 @@ def dose_response_arguments(
     A fold change reads each dose's fit, which the dose-group test holds, so a gate of
     each dose runs that test.
     """
-    settings, gate = result.settings, result.gate
-    analysis = ANALYSES[result.method]
-    test = gate["test"]
+    recorded = recorded_arguments(result)
+    test = recorded["gate"]["test"]
+    shared = ("direction", "spline_df", "gate", "min_cells", "min_counts")
+    options = {
+        name: value
+        for name, value in recorded.items()
+        if name not in (*_SETTINGS, "rng")
+    }
     arguments: dict[str, Any] = {
         "tests": [DOSE_GROUPS if test == EACH_DOSE else test],
-        "direction": settings["direction"],
-        "spline_df": settings["spline_df"],
         "candidates": result.candidates if test == MCP else None,
-        "gate": gate,
-        "analysis": analysis,
-        "min_cells": settings["min_cells"],
-        "min_counts": settings["min_counts"],
-        **recorded_options(
-            analysis,
-            result.provenance["analysis_settings"] or {},
-            set_by_caller=SET_BY_DOSE_RESPONSE,
-        ),
+        "analysis": ANALYSES[result.method],
+        **{name: recorded[name] for name in shared},
+        **options,
     }
-    if potency and settings["rules"] is not None:
-        arguments["rules"] = settings["rules"]
+    if potency and recorded["rules"] is not None:
+        arguments["rules"] = recorded["rules"]
     elif potency:
         arguments |= {
-            "models": settings["models"],
-            "variance": settings["variance"],
-            "bmr": [BenchmarkResponse(**bmr) for bmr in settings["bmr"]],
-            "flags": settings["flags"],
-            "selection": settings["selection"],
+            "models": recorded["models"],
+            "variance": recorded["variance"],
+            "bmr": [BenchmarkResponse(**bmr) for bmr in recorded["bmr"]],
+            "flags": recorded["flags"],
+            "selection": recorded["selection"],
         }
     return arguments
+
+
+# The arguments of dose_response that its settings record, apart from the options of
+# the analysis.
+_SETTINGS = (
+    "dose",
+    "tests",
+    "direction",
+    "spline_df",
+    "candidates",
+    "gate",
+    "models",
+    "variance",
+    "bmr",
+    "flags",
+    "selection",
+    "rules",
+    "analysis",
+    "batch",
+    "groups",
+    "min_cells",
+    "min_counts",
+)
 
 
 def design_of(design: Design, samples: Table) -> Design:
