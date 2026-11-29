@@ -7,7 +7,7 @@ what a benchmark-dose analysis of omics data reports in the 31 items of its modu
 4.3, from the input data and the software to the models, the benchmark responses and
 a manifest of the files handed over, with the meaning of each table's rows and
 columns (OECD 2023); US EPA's ETAP reports carry it as an appendix (US EPA 2024, Sec.
-3.7). :func:`write_dose_response_records` writes a record of each cell type in the
+3.7). :func:`~cytepool.write_dose_response_records` writes a record of each cell type in the
 shape of module 4.3, keyed by the items' numbers, with what the module has no field
 for: the cells pooled per profile, voom's weights, the moderation's prior, random
 effects, the run time of each stage, the arguments that run the analysis again, and
@@ -218,9 +218,9 @@ def write_dose_response_records(
             takes it.
 
     Returns:
-        The manifest: one row per file other than ``manifest.json``, with ``file``,
-        ``description``, ``group_id`` (empty for a file of every cell type),
-        ``n_rows`` (NaN for a file that is not a table) and ``sha256``.
+        A table of the files other than ``manifest.json``, as the manifest lists
+        them: ``file``, ``description``, ``group_id`` (empty for a file of every
+        cell type), ``n_rows`` (NaN for a file that is not a table) and ``sha256``.
 
     Raises:
         TypeError: If ``result`` is not a ``DoseResponseResult``, or an argument has
@@ -469,7 +469,7 @@ def _table_entry(
     table: Table | dict[str, tuple[str, list[str]]],
 ) -> dict[str, Any]:
     columns = _columns(table) if isinstance(table, Table) else table
-    entry = _entry(file, description, None, tsv_bytes(columns))
+    entry = _entry(file, description, None, _tsv_bytes(columns))
     entry["rows"] = rows
     entry["n_rows"] = len(next(iter(columns.values()))[1])
     entry["columns"] = [
@@ -505,7 +505,7 @@ def _json_bytes(value: Any) -> bytes:
     ).encode("utf-8")
 
 
-def tsv_bytes(columns: dict[str, tuple[str, list[str]]]) -> bytes:
+def _tsv_bytes(columns: dict[str, tuple[str, list[str]]]) -> bytes:
     """Columns, as their types and fields, as tab-separated UTF-8 text, as R's
     ``write.table`` writes it and R and pandas read it: a header row, ``\\n`` line
     ends; floats as the shortest text

@@ -698,6 +698,14 @@ def test_run_time_and_environment(runs: dict) -> None:
             assert all(value >= 0 for value in entry["run_time"].values())
             spent += sum(entry["run_time"].values())
         assert spent <= whole["total"]
+        # Seconds are kept unrounded, so that the stages never sum above the total
+        # by rounding: a measured time is a multiple of a millisecond by chance only.
+        times = [
+            value
+            for entry in provenance["groups"]
+            for value in entry["run_time"].values()
+        ]
+        assert times and any(value != round(value, 3) for value in times)
         environment = provenance["environment"]
         assert set(environment) == {
             "operating_system",

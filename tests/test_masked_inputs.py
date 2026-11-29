@@ -3571,6 +3571,26 @@ NO_ARRAY_INPUT = {
         ("group",),
         "a cell type, looked up",
     ),
+    "cytepool.dose_responses.DoseResponseResult.record": (
+        ("group", "points_of_departure", "permutation_check", "study_conditions"),
+        "a cell type, looked up, results that were checked when they were built, "
+        "and text that the analyst states",
+    ),
+    "cytepool.dose_responses.DoseResponseResult.methods_text": (
+        ("points_of_departure", "permutation_check"),
+        "results that were checked when they were built",
+    ),
+    "cytepool.io.dose_response_record_files.write_dose_response_records": (
+        (
+            "result",
+            "directory",
+            "points_of_departure",
+            "permutation_check",
+            "study_conditions",
+        ),
+        "results that were checked when they were built, a path and text that the "
+        "analyst states",
+    ),
     "cytepool.dose_responses.DoseResponseResult.fit": (
         ("group",),
         "a cell type, looked up",
@@ -3706,6 +3726,10 @@ NOT_EXPORTED = {
     "cytepool.dose_responses.gate_text": (
         "words a recorded gate for the printouts of DoseResponseResult and "
         "PermutationCheck"
+    ),
+    "cytepool.dose_responses.axis_text": (
+        "words a recorded dose axis and its knots for the printout of "
+        "DoseResponseResult and the dose-response records"
     ),
 }
 COMPILED_SCALAR = "_scalar"  # the compiled routine behind each distribution function
