@@ -14,7 +14,8 @@ SHA-256, and read as data without extracting the archives:
   carries (liver L32's names end in "_4", its title is "Sample 5_L32"), so each
   nucleus is joined to its liver's barcode, never by position. The script stops if a
   fact it relies on fails (FILES, LIVERS, CELL_TYPES, N_GENES, EXTRA_COUNTS,
-  EXTRA_GENES, the join).
+  EXTRA_GENES, the join), or if the pooled cube's fingerprint is not CUBE_FINGERPRINT,
+  that of the cube nault2022_liver which docs/datasets.py prepares for the guide.
 - GEO series GSE203302: bulk RNA-seq of the livers of 40 male mice of the same
   regimen, the vehicle and 7 doses from 0.03 to 30 ug/kg x 5, STAR's counts per gene
   (Orlowska K et al. 2022, Journal of Biological Chemistry 298, 102301). 19 of its
@@ -66,7 +67,8 @@ Checks, with the reference each runs as a separate program on the same inputs:
   rule set: the shared livers and their doses (identical); the points of departure of
   both series on the vehicle and the 7 doses both hold, and on the 19 shared livers;
   and the Pearson correlation of each gene's log2 fold change at 30 ug/kg on the
-  shared livers, as Nault et al. 2023 compared the series (information).
+  shared livers, from dose_response's table of each dose, as Nault et al. 2023
+  compared the series (information).
 - GSE335985, the organoids' nuclei pooled per library, ~ line, the default gate,
   weighted "epa" curves and BMDs at 1.349 SD, with the human sets: no gene-set point
   of departure under NTP's or ETAP's gene-set rule (pass); and rules="ntp_2018" on
@@ -124,7 +126,6 @@ from cytepool.benchmark_responses import BenchmarkResponse
 from cytepool.composition import propeller
 from cytepool.cube import Cube, from_bulk, from_cells
 from cytepool.design import Design
-from cytepool.differential_expression import limma_voom
 from cytepool.dose_axes import DoseAxis
 from cytepool.dose_designs import check_dose_design
 from cytepool.dose_responses import DoseResponseResult, dose_response
@@ -235,6 +236,12 @@ LESION_DOSES = {"lipid accumulation": 0.3, "inflammation": 3.0, "fibrosis": 30.0
 OFFSET, OFFSETS = 0.003, (0.001, 0.01)
 FDR, EXACT, CLOSE, LIKELIHOOD = 0.05, 1e-10, 1e-6, 1e-8
 MIN_CELLS = 10
+SEED = 20261130  # the genes drawn for pybmds and the fixture, and the permutations
+# The fingerprint of the cube that docs/datasets.py registers as nault2022_liver, which
+# the guide reads: the cube behind these rows must be the same.
+CUBE_FINGERPRINT = (
+    "sha256:06656af2703a554a433910957deec67c1bc930c85d7a51d0a416c30b7fd42167"
+)
 TESTS = ("spline", "nonlinearity", "linear_trend", "dose_groups")
 CURVE_GENES = 30  # central hepatocyte genes compared with pybmds
 FIXTURE_GENES = 300
@@ -290,13 +297,26 @@ def member_text(archive: tarfile.TarFile, name: str) -> str:
         return gzip.decompress(member.read()).decode()
 
 
-def member_matrix(archive: tarfile.TarFile, name: str) -> scipy.sparse.csr_array:
-    """A gzipped Matrix Market file of a tar, genes x cells, as cells x genes."""
-    member = archive.extractfile(name)
+def read_tenx(
+    archive: tarfile.TarFile, prefix: str, n_genes: int
+) -> tuple[list[list[str]], list[str], scipy.sparse.csr_array]:
+    """The features, barcodes and counts (barcodes x genes) of a 10x Genomics matrix
+    in a tar, whose three gzipped files' names start with prefix, holding n_genes
+    genes."""
+    features = [
+        line.split("\t")
+        for line in member_text(archive, prefix + "features.tsv.gz").splitlines()
+    ]
+    barcodes = member_text(archive, prefix + "barcodes.tsv.gz").split()
+    member = archive.extractfile(prefix + "matrix.mtx.gz")
     assert member is not None
     with member, gzip.open(member) as stream:
-        matrix = scipy.io.mmread(stream, spmatrix=False)
-    return scipy.sparse.csr_array(matrix.T)
+        counts = scipy.sparse.csr_array(scipy.io.mmread(stream, spmatrix=False).T)
+    require(
+        len(features) == n_genes and counts.shape == (len(barcodes), n_genes),
+        f"{prefix}'s matrix holds its barcodes x {n_genes:,} genes",
+    )
+    return features, barcodes, counts
 
 
 # ---- GSE184506 ---------------------------------------------------------------------
@@ -357,17 +377,13 @@ def read_nuclei(directory: Path) -> Nuclei:
             set(archive.getnames()) == expected, "the tar holds each liver's 3 files"
         )
         for liver, (accession, dose) in LIVERS.items():
-            prefix = f"{accession}_{liver}_"
-            features = [
-                line.split("\t")
-                for line in member_text(
-                    archive, prefix + "features.tsv.gz"
-                ).splitlines()
-            ]
+            features, barcodes, counts = read_tenx(
+                archive, f"{accession}_{liver}_", N_GENES
+            )
             if genes is None:
                 genes = [(f[0], f[1]) for f in features]
                 require(
-                    len(genes) == N_GENES == len({g for g, _ in genes})
+                    len({g for g, _ in genes}) == N_GENES
                     and {len(f) for f in features} == {3},
                     f"the features are {N_GENES:,} distinct Ensembl ids with symbols",
                 )
@@ -375,27 +391,8 @@ def read_nuclei(directory: Path) -> Nuclei:
                 [(f[0], f[1]) for f in features] == genes,
                 f"{liver} lists the same features",
             )
-            barcodes = member_text(archive, prefix + "barcodes.tsv.gz").split()
-            require(
-                len(set(barcodes)) == len(barcodes), f"{liver}'s barcodes are distinct"
-            )
-            index = next(iter(index_of[liver]))
-            found = [row_of.get(f"{b.removesuffix('-1')}_{index}") for b in barcodes]
-            kept = [p for p, row in enumerate(found) if row is not None]
-            rows = [found[p] for p in kept]
-            for column in ("Dose", "Library_batch", "Sequencing_batch", "sex"):
-                require(
-                    len({table[column][r] for r in rows}) == 1,
-                    f"{liver}'s nuclei share one {column}",
-                )
-            require(
-                float(table["Dose"][rows[0]]) == dose,
-                f"{liver} has GEO's dose, {dose:g}",
-            )
-            counts = member_matrix(archive, prefix + "matrix.mtx.gz")
-            require(
-                counts.shape == (len(barcodes), N_GENES),
-                f"{liver}'s matrix is barcodes x genes",
+            kept, rows = join_liver(
+                table, row_of, liver, next(iter(index_of[liver])), barcodes, dose
             )
             counts = counts[kept]
             totals, detected = counts.sum(axis=1), np.diff(counts.indptr)
@@ -440,6 +437,31 @@ def read_nuclei(directory: Path) -> Nuclei:
         {label: next(iter(terms)) for label, terms in ontology.items()},
         equal,
     )
+
+
+def join_liver(
+    table: dict[str, list[str]],
+    row_of: dict[str, int],
+    liver: str,
+    index: str,
+    barcodes: list[str],
+    dose: float,
+) -> tuple[list[int], list[int]]:
+    """The positions of a liver's barcodes that the metadata names, by the barcode
+    without "-1" and the liver's index, and the metadata row of each; the liver's
+    nuclei must share one dose, GEO's, and one batch of each kind and one sex."""
+    require(len(set(barcodes)) == len(barcodes), f"{liver}'s barcodes are distinct")
+    found = [row_of.get(f"{b.removesuffix('-1')}_{index}") for b in barcodes]
+    kept = [p for p, row in enumerate(found) if row is not None]
+    rows = [row for row in found if row is not None]
+    require(bool(rows), f"some nuclei of {liver} are in the metadata")
+    for column in ("Dose", "Library_batch", "Sequencing_batch", "sex"):
+        require(
+            len({table[column][r] for r in rows}) == 1,
+            f"{liver}'s nuclei share one {column}",
+        )
+    require(float(table["Dose"][rows[0]]) == dose, f"{liver} has GEO's dose, {dose:g}")
+    return kept, rows
 
 
 def make_cube(nuclei: Nuclei) -> Cube:
@@ -505,7 +527,7 @@ suppressPackageStartupMessages({
 })
 args <- commandArgs(trailingOnly = TRUE)
 input <- read_json(args[[1]], simplifyVector = TRUE)
-position_of <- function(axis) function(d) {
+position <- function(d) {
   out <- rep(NA_real_, length(d)); t <- d > 0
   out[t] <- log10(d[t])
   out
@@ -534,7 +556,7 @@ out <- list(versions = as.list(c(R = as.character(getRversion()), sapply(
   c("limma", "edgeR", "Hmisc"), function(p) as.character(packageVersion(p))))))
 for (case in names(input$cases)) {
   job <- input$cases[[case]]
-  dose <- job$doses; position <- position_of(NULL)
+  dose <- job$doses
   x <- position(dose); xs <- x[!is.na(x)]
   knots <- c(min(xs), attr(ns(unique(xs), df = job$df), "knots"), max(xs))
   ns_at <- columns_of(position, knots, "ns"); rcs_at <- columns_of(position, knots, "rcs")
@@ -790,17 +812,12 @@ def knots(result: DoseResponseResult) -> list[float]:
     return [basis["boundary_knots"][0], *basis["knots"], basis["boundary_knots"][1]]
 
 
-def spline_df(result: DoseResponseResult) -> int:
-    """The number of columns of the result's spline."""
-    return len(knots(result)) - 1
-
-
 def limma_tests(cases: dict[str, tuple[Cube, DoseResponseResult]]) -> dict[str, Any]:
     """R's tests of each case, {label: (cube, result)}, with the result's spline df."""
     payload = {
         "min_cells": MIN_CELLS,
         "cases": {
-            label: r_profiles(cube) | {"df": spline_df(result)}
+            label: r_profiles(cube) | {"df": len(knots(result)) - 1}
             for label, (cube, result) in cases.items()
         },
     }
@@ -991,6 +1008,16 @@ def feature_of(cube: Cube) -> dict[str, str]:
     return found
 
 
+def top_dose_changes(result: DoseResponseResult, group: str) -> dict[str, float]:
+    """Each gene's log2 fold change at 30 ug/kg against the vehicle, from the cell
+    type's table of each dose."""
+    each = result.table(group, "each_dose")
+    top = each.filter(np.asarray(each["dose"]) == 30.0)
+    return dict(
+        zip(top["feature_id"].tolist(), np.asarray(top["log2_fold_change"]).tolist())
+    )
+
+
 def ahr_calls(
     result: DoseResponseResult, group: str, features: dict[str, str]
 ) -> dict[str, tuple[bool, float]]:
@@ -1000,11 +1027,7 @@ def ahr_calls(
     passing = dict(
         zip(gate["feature_id"].tolist(), np.asarray(gate["passes_gate"]).tolist())
     )
-    each = result.table(group, "each_dose")
-    top = each.filter(np.asarray(each["dose"]) == 30.0)
-    change = dict(
-        zip(top["feature_id"].tolist(), np.asarray(top["log2_fold_change"]).tolist())
-    )
+    change = top_dose_changes(result, group)
     return {
         symbol: (bool(passing.get(feature, False)), change.get(feature, math.nan))
         for symbol, feature in features.items()
@@ -1276,7 +1299,7 @@ def curve_genes(cube: Cube, result: DoseResponseResult) -> list[str]:
     passing = [
         f for f, p in zip(tested, np.asarray(gate["passes_gate"])) if p and f not in ahr
     ]
-    rng = np.random.default_rng(20261130)
+    rng = np.random.default_rng(SEED)
     drawn = rng.choice(passing, CURVE_GENES - len(ahr), replace=False).tolist()
     return ahr + sorted(drawn)
 
@@ -1430,9 +1453,6 @@ def read_processes(path: Path, name: str) -> GeneSets:
     )
 
 
-SEED = 20261130
-
-
 def rule_set_points(cube: Cube, design: Design, sets: GeneSets) -> dict[str, Any]:
     """Each rule set's run and its points of departure under the six rules."""
     found = {}
@@ -1543,10 +1563,11 @@ STAR_SUMMARY = ("N_unmapped", "N_multimapping", "N_noFeature", "N_ambiguous")
 BULK_GENES = 55_359
 
 
-def read_bulk(directory: Path, cube: Cube) -> Cube:
+def read_bulk(directory: Path, symbols: dict[str, str]) -> Cube:
     """The bulk livers of GSE203302: STAR's unstranded counts per gene (the column
     whose N_noFeature is smallest, as for an unstranded library), with the symbols that
-    GSE184506's features give the same Ensembl ids; an id they lack keeps itself."""
+    GSE184506's features give the same Ensembl ids (symbols); an id they lack keeps
+    itself."""
     columns, ids = [], None
     with tarfile.open(directory / "GSE203302_RAW.tar") as archive:
         expected = {
@@ -1579,9 +1600,6 @@ def read_bulk(directory: Path, cube: Cube) -> Cube:
             )
             columns.append([int(f[1]) for f in fields[4:]])
     assert ids is not None
-    symbol = dict(
-        zip(cube.features["feature_id"].tolist(), cube.features["symbol"].tolist())
-    )
     return from_bulk(
         np.array(columns, dtype=np.int64),
         samples={
@@ -1589,27 +1607,7 @@ def read_bulk(directory: Path, cube: Cube) -> Cube:
             "dose": [d for _, d in BULK_LIVERS.values()],
             "geo_accession": [a for a, _ in BULK_LIVERS.values()],
         },
-        features={"feature_id": ids, "symbol": [symbol.get(i, i) for i in ids]},
-    )
-
-
-def fold_changes(cube: Cube, group: str) -> dict[str, float]:
-    """Each gene's log2 fold change at 30 ug/kg against the vehicle, by limma_voom on
-    the dose groups."""
-    labels = [f"dose_{d:g}" for d in np.asarray(cube.samples["dose"], dtype=float)]
-    samples = cube.samples.with_columns(dose_group=labels)
-    levels = sorted(set(labels), key=lambda x: float(x.split("_")[1]))
-    design = Design(
-        samples,
-        "~ dose_group",
-        levels={"dose_group": levels},
-        contrasts={"top": "dose_groupdose_30"},
-    )
-    table = limma_voom(cube, design, groups=group).table(group, "top")
-    return dict(
-        zip(
-            table["feature_id"].tolist(), np.asarray(table["log2_fold_change"]).tolist()
-        )
+        features={"feature_id": ids, "symbol": [symbols.get(i, i) for i in ids]},
     )
 
 
@@ -1623,7 +1621,6 @@ def compare_bulk(cube: Cube, bulk: Cube, sets: GeneSets, rows: Rows) -> None:
         len(shared),
     )
     pooled = cube.regroup({"Liver": list(CELL_TYPES)})
-    bulk_group = bulk.groups["group_id"][0]
     both_doses = sorted(set(dose for _, dose in BULK_LIVERS.values()))
     nuclei_ids = [
         s
@@ -1671,10 +1668,12 @@ def compare_bulk(cube: Cube, bulk: Cube, sets: GeneSets, rows: Rows) -> None:
             "GSE203302 (Orlowska et al. 2022)",
             "; ".join(values),
         )
-    nuclei_change = fold_changes(pooled.select(samples=shared), "Liver")
-    bulk_change = fold_changes(bulk.select(samples=shared), bulk_group)
-    genes = sorted(set(nuclei_change) & set(bulk_change))
-    r = np.corrcoef([nuclei_change[g] for g in genes], [bulk_change[g] for g in genes])[
+    changes = []
+    for part in (pooled.select(samples=shared), bulk.select(samples=shared)):
+        tests = dose_response(part, design_of(part), dose=AXIS)
+        changes.append(top_dose_changes(tests, part.groups["group_id"][0]))
+    genes = sorted(set(changes[0]) & set(changes[1]))
+    r = np.corrcoef([changes[0][g] for g in genes], [changes[1][g] for g in genes])[
         0, 1
     ]
     rows.information(
@@ -1717,25 +1716,12 @@ def read_organoids(directory: Path) -> Cube:
             "the organoid tar holds 3 files per library",
         )
         for library in ORGANOIDS:
-            prefix = f"{library}.scRNA.filtered."
-            features = [
-                line.split("\t")
-                for line in member_text(
-                    archive, prefix + "features.tsv.gz"
-                ).splitlines()
-            ]
+            features, barcodes, counts = read_tenx(
+                archive, f"{library}.scRNA.filtered.", ORGANOID_GENES
+            )
             if genes is None:
                 genes = features
-            require(
-                features == genes and len(genes) == ORGANOID_GENES,
-                f"{library} lists the {ORGANOID_GENES:,} genes",
-            )
-            barcodes = member_text(archive, prefix + "barcodes.tsv.gz").split()
-            counts = member_matrix(archive, prefix + "matrix.mtx.gz")
-            require(
-                counts.shape == (len(barcodes), ORGANOID_GENES),
-                f"{library}'s matrix is barcodes x genes",
-            )
+            require(features == genes, f"{library} lists the other libraries' genes")
             blocks.append(counts)
             labels += [library] * len(barcodes)
     assert genes is not None
@@ -1827,7 +1813,7 @@ def fixture_cube(cube: Cube, result: DoseResponseResult) -> Cube:
     central hepatocytes test, in every cell type and mouse."""
     tested = result.table("Central Hepatocytes", "spline")["feature_id"].tolist()
     ahr = set(feature_of(cube).values())
-    rng = np.random.default_rng(20261130)
+    rng = np.random.default_rng(SEED)
     drawn = rng.choice(sorted(set(tested) - ahr), FIXTURE_GENES, replace=False)
     chosen = set(drawn.tolist()) | ahr
     ids = cube.features["feature_id"].tolist()
@@ -1915,6 +1901,10 @@ def main() -> int:
         "reading the nuclei and joining them to their livers", read_nuclei, directory
     )
     cube = timed("from_cells, pooling the nuclei", make_cube, nuclei)
+    require(
+        cube.fingerprint() == CUBE_FINGERPRINT,
+        f"the cube is nault2022_liver of docs/datasets.py, {CUBE_FINGERPRINT}",
+    )
     rows = Rows()
     counts, detected = pooling_differences(cube, nuclei)
     print(
@@ -1924,7 +1914,7 @@ def main() -> int:
     rows.identical(
         f"from_cells: counts and detecting nuclei of {cube.n_samples} mice x "
         f"{cube.n_groups} cell types x {cube.n_features:,} genes, as sums of nuclei",
-        "scipy 1.18.1",
+        f"scipy {scipy.__version__}",
         counts + detected,
         2 * cube.n_samples * cube.n_groups * cube.n_features,
     )
@@ -1962,7 +1952,10 @@ def main() -> int:
     timed("curves against pybmds", compare_pybmds, cube, result, rows)
     timed("DRomics", compare_dromics, cube, result, rows)
     compare_points(found, rows)
-    bulk = timed("reading GSE203302", read_bulk, directory, cube)
+    symbols = dict(
+        zip(cube.features["feature_id"].tolist(), cube.features["symbol"].tolist())
+    )
+    bulk = timed("reading GSE203302", read_bulk, directory, symbols)
     timed("pooled nuclei against bulk RNA", compare_bulk, cube, bulk, mouse, rows)
     organoids = timed("reading GSE335985", read_organoids, directory)
     human = read_processes(

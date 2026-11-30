@@ -9,7 +9,9 @@ of the package's module docstrings, from the source files.
 
 import ast
 import copy
+import dataclasses
 import gzip
+import hashlib
 import importlib
 import importlib.util
 import inspect
@@ -18,6 +20,7 @@ import json
 import pkgutil
 import re
 import sys
+import tarfile
 import textwrap
 import tokenize
 import urllib.parse
@@ -1806,26 +1809,30 @@ def _datasets() -> ModuleType:
     return page_index.docs_module("datasets")
 
 
-def _validation_constants() -> dict[str, Any]:
-    """The constants of the validation script of GSE96583, read without running it."""
-    tree = ast.parse(
-        (ROOT / "validation" / "interferon_stimulated_pbmcs.py").read_text()
-    )
-    found = {}
+def _script_constants(script: str) -> dict[str, Any]:
+    """The constants of a validation script, assigned at its top level from literals,
+    earlier constants, sums of strings and methods of strings such as ``split``, read
+    without running the script. A value built from a name of the script's imports,
+    such as a path or a class of the package, is left out."""
+    tree = ast.parse((ROOT / "validation" / script).read_text())
+    found: dict[str, Any] = {}
     for node in tree.body:
-        if isinstance(node, ast.Assign) and isinstance(node.targets[0], ast.Name):
-            try:
-                found[node.targets[0].id] = ast.literal_eval(node.value)
-            except ValueError:
-                if isinstance(node.value, ast.Call):  # "... ".split()
-                    call = node.value
-                    if (
-                        isinstance(call.func, ast.Attribute)
-                        and call.func.attr == "split"
-                    ):
-                        found[node.targets[0].id] = ast.literal_eval(
-                            call.func.value
-                        ).split()
+        if not isinstance(node, ast.Assign) or len(node.targets) != 1:
+            continue
+        target = node.targets[0]
+        names = target.elts if isinstance(target, ast.Tuple) else [target]
+        if not all(isinstance(name, ast.Name) for name in names):
+            continue
+        try:
+            value = eval(  # noqa: S307 - constants of the repository's own script
+                compile(ast.Expression(node.value), script, "eval"),
+                {"__builtins__": {}},
+                dict(found),
+            )
+        except NameError:
+            continue
+        values = value if isinstance(target, ast.Tuple) else [value]
+        found |= {name.id: v for name, v in zip(names, values, strict=True)}  # type: ignore[union-attr]
     return found
 
 
@@ -1862,7 +1869,7 @@ def test_every_dataset_records_its_source_licence_citation_and_contents() -> Non
 
 def test_the_downloads_of_kang2018_are_those_of_the_validation_script() -> None:
     datasets = _datasets()
-    validation = _validation_constants()
+    validation = _script_constants("interferon_stimulated_pbmcs.py")
 
     kang = datasets.DATASETS["kang2018"]
     assert {
@@ -1878,31 +1885,6 @@ def test_the_downloads_of_kang2018_are_those_of_the_validation_script() -> None:
     assert datasets.INTERFERON_ALPHA_RESPONSE == validation["INTERFERON_ALPHA_RESPONSE"]
     assert datasets.EARLIER_SYMBOLS == validation["EARLIER_SYMBOLS"]
     assert len(set(datasets.INTERFERON_ALPHA_RESPONSE)) == 97
-
-
-def _script_constants(script: str) -> dict[str, Any]:
-    """The constants of a validation script, assigned at its top level from literals,
-    earlier constants and sums of strings, read without running the script."""
-    tree = ast.parse((ROOT / "validation" / script).read_text())
-    found: dict[str, Any] = {}
-    for node in tree.body:
-        if not isinstance(node, ast.Assign) or len(node.targets) != 1:
-            continue
-        target = node.targets[0]
-        names = target.elts if isinstance(target, ast.Tuple) else [target]
-        if not all(isinstance(name, ast.Name) for name in names):
-            continue
-        try:
-            value = eval(  # noqa: S307 - constants of the repository's own script
-                compile(ast.Expression(node.value), script, "eval"),
-                {"__builtins__": {}},
-                dict(found),
-            )
-        except Exception:  # noqa: BLE001 - a value built by a call of the package
-            continue
-        values = value if isinstance(target, ast.Tuple) else [value]
-        found |= {name.id: v for name, v in zip(names, values, strict=True)}  # type: ignore[union-attr]
-    return found
 
 
 def test_the_downloads_of_nault2022_liver_are_those_of_the_validation_script(
@@ -1929,6 +1911,8 @@ def test_the_downloads_of_nault2022_liver_are_those_of_the_validation_script(
     gaf = datasets.DATASETS["go_biological_process_mouse"].downloads["MOUSE-mod.gaf.gz"]
     assert (gaf.size, gaf.sha256) == files["MOUSE-mod.gaf.gz"]
     assert gaf.url in validation["FILES"]
+    # The script's cube, behind the Validation page's rows, is the guide's.
+    assert validation["CUBE_FINGERPRINT"] == nault.files["nault2022_liver.cube.zarr"]
     # Both read the downloads from one directory.
     monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path))
     monkeypatch.delenv("GSE184506_DATA", raising=False)
@@ -2109,10 +2093,12 @@ _LIVERS = {"L1": ("GSM01", 0.0), "L3": ("GSM02", 1.0)}
 _GENES = ["ENSMUSG01\tCyp1a1\tGene Expression", "ENSMUSG02\tAhrr\tGene Expression"]
 _GENES += ["ENSMUSG03\tTiparp\tGene Expression", "ENSMUSG04\tGk\tGene Expression"]
 # Each liver's barcodes and counts (cells x genes); GGG-1 of L1 failed quality control
-# and is not in the metadata, and AAA-1 is a barcode of both livers.
-_BARCODES = {"L1": ["AAA-1", "CCC-1", "GGG-1"], "L3": ["TTT-1", "AAA-1"]}
+# and is not in the metadata, and AAA-1 is a barcode of both livers. L1 lists its
+# barcodes in another order than the metadata lists its nuclei, so that a join by
+# position within the liver gives other sums.
+_BARCODES = {"L1": ["GGG-1", "CCC-1", "AAA-1"], "L3": ["TTT-1", "AAA-1"]}
 _COUNTS = {
-    "L1": [[5, 0, 1, 0], [0, 2, 0, 3], [9, 9, 9, 9]],
+    "L1": [[9, 9, 9, 9], [0, 2, 0, 3], [5, 0, 1, 0]],
     "L3": [[1, 1, 0, 0], [0, 0, 4, 2]],
 }
 # NAME, orig.ident, nCount_RNA, nFeature_RNA, Dose, Library_batch, Sequencing_batch,
@@ -2132,8 +2118,6 @@ def _gzipped(text: str) -> bytes:
 def _liver_tar(
     path: Path, features: dict[str, list[str]] | None = None, extra: str | None = None
 ) -> None:
-    import tarfile
-
     with tarfile.open(path, "w") as archive:
         for liver, (accession, _) in _LIVERS.items():
             counts = _COUNTS[liver]
@@ -2208,6 +2192,43 @@ def test_nuclei_are_matched_to_their_sample_by_barcode(tmp_path: Path) -> None:
     np.testing.assert_array_equal(cube.n_cells, [[1, 1], [1, 1]])
 
 
+def _validation_script(name: str) -> ModuleType:
+    """A validation script as a module, without running it."""
+    spec = importlib.util.spec_from_file_location(
+        name.removesuffix(".py"), ROOT / "validation" / name
+    )
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def test_the_validation_script_pools_the_nuclei_as_the_guide_s_cube_does(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # The Validation page's rows on GSE184506 come from the validation script's own
+    # join of the nuclei, the guide from docs/datasets.py's: both must give one cube.
+    datasets = _datasets()
+    _liver_tar(tmp_path / "GSE184506_RAW.tar")
+    _liver_metadata(tmp_path / "GSE184506_metadata.txt.gz", _NUCLEI)
+    cell_types = {"Hepatocyte": 2, "Macrophage": 2}
+    built = datasets._nault_cube(
+        tmp_path / "GSE184506_RAW.tar",
+        tmp_path / "GSE184506_metadata.txt.gz",
+        _LIVERS,
+        cell_types,
+    )
+    script = _validation_script("tcdd_liver_dose_response.py")
+    monkeypatch.setattr(script, "LIVERS", _LIVERS)
+    monkeypatch.setattr(script, "CELL_TYPES", cell_types)
+    monkeypatch.setattr(script, "N_GENES", len(_GENES))
+
+    pooled = script.make_cube(script.read_nuclei(tmp_path))
+
+    assert pooled.fingerprint() == built.fingerprint()
+    np.testing.assert_array_equal(pooled.layer("counts"), built.layer("counts"))
+
+
 def test_the_cube_of_nault2022_liver_is_written_from_the_downloads(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -2239,7 +2260,7 @@ def test_downloads_name_their_client_and_keep_a_file_of_the_right_digest(
     # The Gene Ontology's server refuses urllib's own client name.
     datasets = _datasets()
     content = b"GO annotations"
-    digest = __import__("hashlib").sha256(content).hexdigest()
+    digest = hashlib.sha256(content).hexdigest()
     asked = []
 
     def urlopen(request: Any, timeout: float) -> io.BytesIO:
@@ -2266,14 +2287,8 @@ def test_downloads_name_their_client_and_keep_a_file_of_the_right_digest(
     assert asked == ["cytepool-docs"]
     bad = datasets.Download("https://example.org/b.gaf", 14, "0" * 64)
     with pytest.raises(SystemExit, match="the download of b.gaf has SHA-256"):
-        datasets.fetch(dataclasses_replace(dataset, downloads={"b.gaf": bad}))
+        datasets.fetch(dataclasses.replace(dataset, downloads={"b.gaf": bad}))
     assert not (directory / "b.gaf.part").exists()
-
-
-def dataclasses_replace(dataset: Any, **changes: Any) -> Any:
-    import dataclasses
-
-    return dataclasses.replace(dataset, **changes)
 
 
 @pytest.mark.parametrize(
@@ -2296,11 +2311,26 @@ def dataclasses_replace(dataset: Any, **changes: Any) -> Any:
             lambda n: [[n[0][0], n[0][1], "7", *n[0][3:]], *n[1:]],
             "at least the counts and genes",
         ),
-        # A liver's nuclei in two library batches.
+        # More genes detected than the nucleus has in the matrix.
+        (
+            lambda n: [[*n[0][:3], "3", *n[0][4:]], *n[1:]],
+            "at least the counts and genes",
+        ),
+        # A liver's nuclei in two library or sequencing batches, at two doses or of
+        # two sexes: the sample table reads each from the liver's first nucleus.
         (
             lambda n: [n[0], [*n[1][:5], "9", *n[1][6:]], *n[2:]],
             "share one Library_batch",
         ),
+        (
+            lambda n: [n[0], [*n[1][:6], "9", *n[1][7:]], *n[2:]],
+            "share one Sequencing_batch",
+        ),
+        (
+            lambda n: [n[0], [*n[1][:4], "0.5", *n[1][5:]], *n[2:]],
+            "share one Dose",
+        ),
+        (lambda n: [n[0], [*n[1][:9], "Female"], *n[2:]], "share one sex"),
         # A liver of the metadata that the tar does not hold.
         (
             lambda n: n + [["AAA_3", "5", *n[0][2:]]],
@@ -2329,9 +2359,10 @@ def test_a_nucleus_may_exceed_its_recorded_totals_by_a_few_counts_only(
 ) -> None:
     datasets = _datasets()
     _liver_tar(tmp_path / "raw.tar")
-    # AAA_1 holds 6 counts of 2 genes in the matrix; the metadata records 5 of 2.
+    # AAA_1 holds 6 counts of 2 genes in the matrix; the metadata records 5 of 1.
     nuclei = [list(r) for r in _NUCLEI]
     nuclei[0][2] = "5"
+    nuclei[0][3] = "1"
     _liver_metadata(tmp_path / "metadata.txt.gz", nuclei)
     arguments = (
         tmp_path / "raw.tar",
@@ -2382,11 +2413,6 @@ id: GO:0000002
 name: xenobiotic metabolic process
 
 [Term]
-id: GO:0000003
-name: an obsolete process
-is_obsolete: true
-
-[Term]
 id: GO:0000004
 name: lipid storage
 namespace: biological_process
@@ -2421,8 +2447,7 @@ def test_go_sets_keep_direct_biological_process_annotations(tmp_path: Path) -> N
         # A complex is not a gene.
         _gaf_line("Ahr-Arnt", "involved_in", "GO:0000004", "P", "protein_complex"),
         _gaf_line("Tiparp", "involved_in", "GO:0000001", "P", "protein"),
-        # An annotation to an alternative id counts for its term.
-        _gaf_line("Cyp1a2", "involved_in", "GO:0000009", "P", "protein"),
+        _gaf_line("Cyp1a2", "involved_in", "GO:0000001", "P", "protein"),
         _gaf_line("Gk", "involved_in", "GO:0000004", "P", "protein"),
     ]
     downloads, output = tmp_path / "downloads", tmp_path / "output"
@@ -2440,11 +2465,13 @@ def test_go_sets_keep_direct_biological_process_annotations(tmp_path: Path) -> N
     )
     sets = cytepool.read_gmt(output / "go_biological_process_mouse.gmt")
     assert list(sets) == ["GO:0000001", "GO:0000002", "GO:0000004"]
-    for term, problem in (("GO:0000005", "GO:0000005"), ("GO:0000003", "GO:0000003")):
+    # An id the ontology does not list as a term, an unknown one or an alternative id
+    # of a term, stops the build.
+    for term in ("GO:0000005", "GO:0000009"):
         (downloads / "MOUSE-mod.gaf.gz").write_bytes(
             _gzipped(_gaf_line("Gk", "involved_in", term, "P", "protein") + "\n")
         )
-        with pytest.raises(SystemExit, match=f"{problem}, which the ontology"):
+        with pytest.raises(SystemExit, match=f"{term}, which the ontology"):
             datasets.go_biological_process_mouse(downloads, output)
     (downloads / "MOUSE-mod.gaf.gz").write_bytes(_gzipped("Mgp\tGO:0000004\n"))
     with pytest.raises(SystemExit, match="has 15 columns or more"):

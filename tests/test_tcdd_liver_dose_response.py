@@ -85,6 +85,9 @@ def test_dose_tests_match_limma_on_tcdd_livers(cube: Cube, result) -> None:
     theirs = reference("limma.json")
     basis = result.settings["spline_basis"]
     knots = [basis["boundary_knots"][0], *basis["knots"], basis["boundary_knots"][1]]
+    # R places the knots of the number of columns the script gives it; the default is
+    # 2 columns, so 3 knots, on an axis of 4 doses or more (this one holds 8).
+    assert len(theirs["knots"]) == 3
     assert scaled(knots, theirs["knots"]) <= EXACT
     sample_ids = cube.samples["sample_id"].tolist()
     features = cube.features["feature_id"]
@@ -117,10 +120,11 @@ def test_dose_tests_match_limma_on_tcdd_livers(cube: Cube, result) -> None:
             assert p_scaled(across, values["p_across"]) <= EXACT
 
 
-def test_the_fixture_holds_the_known_ahr_targets_with_their_response(result) -> None:
+def test_the_fixture_holds_the_known_ahr_targets_with_their_response(
+    cube: Cube, result
+) -> None:
     # Cyp1a1, Cyp1a2 and Tiparp changed in every cell type (Nault et al. 2023); in the
     # hepatocytes of both zones they pass the gate and rise at the top dose.
-    cube = fixture_cube()
     symbol_of = dict(zip(cube.features["feature_id"], cube.features["symbol"]))
     for group in HEPATOCYTES:
         gate = result.table(group, "gate")
@@ -168,6 +172,18 @@ def test_composition_trends_match_speckle_on_tcdd_livers(cube: Cube) -> None:
             assert found["Hepatocytes"][0] < 0 and found["Hepatocytes"][1] < 0.05
 
 
+def shortfalls(observed: str) -> dict[float, int]:
+    """The doses a minimum's observed text lists as short, "1 at 0.01 ug/kg, ...", with
+    their counts; none when it reads "at least 2 at each dose"."""
+    if observed.startswith("at least"):
+        return {}
+    found = {}
+    for item in observed.split(", "):
+        count, rest = item.split(" at ")
+        found[float(rest.split()[0])] = int(count)
+    return found
+
+
 def passing_mice(cube: Cube) -> dict[str, dict[float, int]]:
     """The mice of 10 nuclei or more at each dose, per cell type, counted here."""
     doses = np.asarray(cube.samples["dose"], dtype=float)
@@ -204,8 +220,8 @@ def test_etap_minimums_of_the_tcdd_design(cube: Cube) -> None:
         found = {m: (met, observed) for g, m, met, observed in rows if g == group}
         met, observed = found["passing_samples_per_dose"]
         assert met == (not short)
-        for dose, n in short.items():
-            assert f"{n} at {dose:g} ug/kg" in observed
+        # Every short dose, and no other, with its count.
+        assert shortfalls(observed) == short
         assert found["passing_vehicle_samples"][0] == (counts[0.0] >= 3)
     # Neutrophils keep one mouse at 0.01 ug/kg and portal fibroblasts one at 1 ug/kg.
     assert mice["Neutrophils"][0.01] == 1 and mice["Portal Fibroblasts"][1.0] == 1

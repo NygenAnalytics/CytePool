@@ -1008,32 +1008,21 @@ def go_biological_process_mouse(downloads: Path, output: Path) -> None:
     One set per term, named by its GO id with the term's name as its description,
     of the mouse symbols that MGI annotates to it directly: annotations of aspect P,
     without a NOT qualifier, of gene products other than protein complexes, as
-    ``validation/points_of_departure.py`` reads rat genes. Annotations to a term's
-    alternative id count for the term.
+    ``validation/points_of_departure.py`` reads rat genes. An annotation to an id that
+    the ontology does not list as a term stops the build.
     """
-    terms = _go_terms(downloads / "go-basic.obo")
-    sets = _go_biological_processes(downloads / "MOUSE-mod.gaf.gz", terms)
+    names = _go_term_names(downloads / "go-basic.obo")
+    sets = _go_biological_processes(downloads / "MOUSE-mod.gaf.gz", names)
     lines = [
-        "\t".join([term, terms.names[term], *sorted(genes)])
+        "\t".join([term, names[term], *sorted(genes)])
         for term, genes in sorted(sets.items())
     ]
     (output / "go_biological_process_mouse.gmt").write_text("\n".join(lines) + "\n")
 
 
-@dataclass(frozen=True)
-class GoTerms:
-    """The terms of an OBO file: each term's name, the term of each alternative id,
-    and the obsolete terms."""
-
-    names: dict[str, str]
-    alternatives: dict[str, str]
-    obsolete: set[str]
-
-
-def _go_terms(path: Path) -> GoTerms:
+def _go_term_names(path: Path) -> dict[str, str]:
+    """The name of each term of an OBO file, by its GO id."""
     names: dict[str, str] = {}
-    alternatives: dict[str, str] = {}
-    obsolete: set[str] = set()
     term: str | None = None
     in_term = False
     for line in path.read_text().splitlines():
@@ -1047,19 +1036,14 @@ def _go_terms(path: Path) -> GoTerms:
             term = value
         elif key == "name" and term is not None:
             names[term] = value
-        elif key == "alt_id" and term is not None:
-            alternatives[value] = term
-        elif key == "is_obsolete" and value == "true" and term is not None:
-            obsolete.add(term)
     _require(bool(names), f"{path.name} lists terms with names")
-    return GoTerms(names, alternatives, obsolete)
+    return names
 
 
-def _go_biological_processes(path: Path, terms: GoTerms) -> dict[str, set[str]]:
+def _go_biological_processes(path: Path, names: dict[str, str]) -> dict[str, set[str]]:
     """Each biological process's genes in a GAF file: rows of aspect P whose
-    qualifier holds no NOT and whose gene product is not a protein complex, the term
-    of an alternative id taken for it; a term the OBO file does not list, or lists
-    as obsolete, stops the build."""
+    qualifier holds no NOT and whose gene product is not a protein complex; an id
+    that ``names`` does not list as a term stops the build."""
     sets: dict[str, set[str]] = {}
     with gzip.open(path, "rt") as text:
         for line in text:
@@ -1075,13 +1059,12 @@ def _go_biological_processes(path: Path, terms: GoTerms) -> dict[str, set[str]]:
                 or fields[11] == "protein_complex"
             ):
                 continue
-            term = terms.alternatives.get(fields[4], fields[4])
             _require(
-                term in terms.names and term not in terms.obsolete,
+                fields[4] in names,
                 f"{path.name} annotates genes to {fields[4]}, which the ontology does "
-                "not list as a current term",
+                "not list as a term",
             )
-            sets.setdefault(term, set()).add(fields[2])
+            sets.setdefault(fields[4], set()).add(fields[2])
     _require(bool(sets), f"{path.name} annotates genes to biological processes")
     return sets
 
