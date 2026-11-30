@@ -99,7 +99,7 @@ from .stats._benchmark_dose_flags import check_texts
 from .stats._dose_curve_models import SETS, bound_texts
 from .stats._points_of_departure import MIN_GENES
 from .stats.dose_curves import CONSTANT
-from .stats.potency import BOUNDS, STATUSES
+from .stats.potency import BOOTSTRAP_BOUNDS, BOUNDS, STATUSES
 from .table import Table
 from .transcriptomic_points_of_departure import PointsOfDeparture
 
@@ -258,6 +258,7 @@ _MODEL_SETS = {
     "programs, as BMDExpress fits them",
     "ll4": "the four-parameter log-logistic model (drc's LL.4)",
     "dromics": "DRomics' models",
+    "dosefinding": "DoseFinding's Emax, sigmoid Emax, exponential and quadratic models",
 }
 _POINT_RULES = {
     "ntp_2018": "NTP's gene-set rule",
@@ -539,6 +540,10 @@ def _model_choice(selection: str | None) -> str:
     if selection is None:
         return "the model of lowest AICc"
     return "BMDS's recommended model, as pybmds 25.2 chooses it"
+
+
+# A curve under averaging="akaike", in words.
+_AVERAGED = "averaged over the set's models by their Akaike weights, from AICc"
 
 
 def _variance_text(variance: str, row: str) -> str:
@@ -945,14 +950,23 @@ def _curve_items(run: _Run) -> dict[str, dict[str, Any]]:
         choice = _model_choice(run.settings["selection"])
         given = [BenchmarkResponse(**bmr) for bmr in run.settings["bmr"] or []]
     one_model = len(SETS[model_set]) == 1
+    averaged = run.settings["averaging"] is not None
     fit = _variance_text(variance, run.row)
+    if one_model:
+        selection = _na(f"the set {model_set!r} has one model, so none is chosen")
+    elif averaged:
+        selection = _na(f"each {run.row}'s curve is {_AVERAGED}, so none is chosen")
+    else:
+        selection = _item(choice)
     items = {
         "4.3.5.1": _item(
             f"parametric: {_MODEL_SETS[model_set]}, the set {model_set!r}, fitted to "
             f"{fit}"
         ),
         "4.3.5.2": _item(
-            f"one model per {run.row}: "
+            f"each {run.row}'s curve {_AVERAGED}"
+            if averaged
+            else f"one model per {run.row}: "
             + ("the set's only model" if one_model else choice)
         ),
         "4.3.5.3": _item(
@@ -961,7 +975,13 @@ def _curve_items(run: _Run) -> dict[str, dict[str, Any]]:
                 "not_fitted": not_fitted,
             }
         ),
-        "4.3.5.4": _na("no model averaging: each gene's BMD comes from one model"),
+        "4.3.5.4": _item(
+            f"the curves of the set's models fitted to each {run.row}, weighted by "
+            "their Akaike weights from AICc and summed into one curve, whose BMDs are "
+            "read within the doses (indirect averaging); its bounds as 4.3.5.8 says"
+        )
+        if averaged
+        else _na("no model averaging: each gene's BMD comes from one model"),
         "4.3.5.7": _item(
             {
                 "fits": {name: fitter[name] for name in _FIT_SETTINGS},
@@ -970,9 +990,7 @@ def _curve_items(run: _Run) -> dict[str, dict[str, Any]]:
         ),
         "4.3.5.9": _item({name: bound_texts(model_set, name) for name in fitted}),
         "4.3.5.10": _item(f"{variance}: {fit}"),
-        "4.3.5.11": _na(f"the set {model_set!r} has one model, so none is chosen")
-        if one_model
-        else _item(choice),
+        "4.3.5.11": selection,
     }
     benchmark = run.entry["benchmark_doses"]
     if benchmark is None:
@@ -998,11 +1016,19 @@ def _curve_items(run: _Run) -> dict[str, dict[str, Any]]:
     if run.rules is not None:
         bmrs["rule_set"] = run.rule_texts()["benchmark response"]
     items["4.3.5.6"] = _item(bmrs)
-    items["4.3.5.8"] = _item(
-        f"{BOUNDS}, BMDL and BMDU, together a 90% interval"
-        if run.entry["status"] == INFERENTIAL
-        else "none: the cell type supports only description"
-    )
+    if run.entry["status"] != INFERENTIAL:
+        bounds = "none: the cell type supports only description"
+    elif benchmark["n_resamples"]:
+        bounds = (
+            f"{BOOTSTRAP_BOUNDS}, BMDL and BMDU, together a 90% interval: the 5th and "
+            f"95th percentiles of the BMDs of {benchmark['n_resamples']:,} resamples of "
+            f"each {run.row}'s dose-group means, each refitted with every model and "
+            f"averaged again, for the {benchmark['n_genes_bounded']:,} {run.row}s that "
+            f"pass the gate, drawn from the cell type's seed {benchmark['seed']}"
+        )
+    else:
+        bounds = f"{BOUNDS}, BMDL and BMDU, together a 90% interval"
+    items["4.3.5.8"] = _item(bounds)
     items["4.3.5.12"] = _item(_extrapolation(run, benchmark))
     return {n: items[n] for n in numbers}
 
@@ -1560,6 +1586,14 @@ _WORKS = {
         "Pinheiro et al. 2014",
         "Pinheiro J, Bornkamp B, Glimm E, Bretz F (2014). Model-based dose finding under model uncertainty using general parametric models. Statistics in Medicine 33, 1646-1661. doi:10.1002/sim.6052",
     ),
+    "burnham2002": (
+        "Burnham and Anderson 2002",
+        "Burnham KP, Anderson DR (2002). Model Selection and Multimodel Inference: A Practical Information-Theoretic Approach, 2nd edition. Springer, New York. doi:10.1007/b97636",
+    ),
+    "bornkamp2026": (
+        "Bornkamp et al. 2026",
+        "Bornkamp B, Pinheiro J, Bretz F, Sandig L, Thomas M, Sabanés Bové D (2026). DoseFinding: Planning and Analyzing Dose Finding Experiments. R package version 1.4-2. https://cran.r-project.org/package=DoseFinding",
+    ),
     "hurvich1989": (
         "Hurvich and Tsai 1989",
         "Hurvich CM, Tsai CL (1989). Regression and time series model selection in small samples. Biometrika 76, 297-307. doi:10.1093/biomet/76.2.297",
@@ -1866,6 +1900,11 @@ def _curves_sentence(
     fitted = _variance_text(settings["variance"], row)
     if len(SETS[model_set]) == 1:
         sentence = f"{_sentence_case(_MODEL_SETS[model_set])} was fitted to {fitted}."
+    elif settings["averaging"] is not None:
+        sentence = (
+            f"Curves of {_MODEL_SETS[model_set]} were fitted to {fitted}; each {row}'s "
+            f"curve was {_AVERAGED} ({paragraph.cite('burnham2002', 'hurvich1989')})."
+        )
     else:
         choice = _model_choice(settings["selection"])
         if settings["selection"] is None:
@@ -1899,6 +1938,16 @@ def _benchmark_sentence(
         f"{_all([_bmr_words(bmr) for bmr in given])}"
     )
     if INFERENTIAL in result.summary["status"].tolist():
+        if result.settings["averaging"] is not None:
+            row = _row_word(result.provenance)
+            return (
+                f"{text} were read on the averaged curves within the doses and came "
+                f"with {BOOTSTRAP_BOUNDS}, BMDL and BMDU, from "
+                f"{result.settings['n_resamples']:,} resamples of the dose-group means, "
+                "each refitted with every model and averaged again "
+                f"({paragraph.cite('bornkamp2026')}), for the {row}s that pass the "
+                f"gate in the {noun}s that support tests{beside}."
+            )
         return (
             f"{text} came with {BOUNDS}, BMDL and BMDU, in the {noun}s that support "
             f"tests{beside}."

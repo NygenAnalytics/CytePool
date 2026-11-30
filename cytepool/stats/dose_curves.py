@@ -19,8 +19,16 @@ The sets:
     et al. 2015); ``"dromics"``: DRomics' families (Larras et al. 2018;
     Delignette-Muller et al. 2023), linear, exponential, the log-logistic curve and
     the Gauss-probit and log-Gauss-probit curves, which can rise and then fall, each
-    of their four- and five-parameter forms a model of its own. Hill, sigmoid Emax
-    and four-parameter log-logistic curves are one family (Kappenberg et al. 2023):
+    of their four- and five-parameter forms a model of its own; ``"dosefinding"``:
+    the models of MCP-Mod's modelling step in DoseFinding's forms and names (Pinheiro
+    et al. 2014; Bornkamp et al. 2026), Emax, sigmoid Emax, exponential and
+    quadratic, with DoseFinding's bounds of the sigmoid Emax model's slope h, 0.5 to
+    10, and of the exponential's delta, 0.1 to 2 times the top dose, and the ED50s
+    bounded as the other sets' locations are, from a hundredth of the lowest positive
+    dose to 5 times the top dose. On log-spaced doses its quadratic, a curve on the
+    dose scale, follows trends at the top doses: a response that rises and falls
+    within a log ladder is a curve of ``"dromics"``. Hill, sigmoid Emax and
+    four-parameter log-logistic curves are one family (Kappenberg et al. 2023):
     ``"ll4"``'s curve is the Hill curve with a slope from 0.1.
 
 The fits:
@@ -84,6 +92,10 @@ References:
     model uncertainty using general parametric models. Statistics in Medicine 33,
     1646-1661. doi:10.1002/sim.6052
 
+    Bornkamp B, Pinheiro J, Bretz F, Sandig L, Thomas M, Sabanes Bove D (2026).
+    DoseFinding: Planning and Analyzing Dose Finding Experiments. R package version
+    1.4-2. https://cran.r-project.org/package=DoseFinding
+
     US EPA (2012). Benchmark Dose Technical Guidance. EPA/100/R-12/001, Risk
     Assessment Forum, US Environmental Protection Agency, Washington, DC.
 
@@ -146,7 +158,8 @@ __all__ = ["DoseCurveFits", "fit_dose_curves"]
 FloatArray = npt.NDArray[np.float64]
 
 MODEL_SETS = tuple(SETS)
-"""The model sets, ``"epa"``, ``"bmdexpress"``, ``"ll4"`` and ``"dromics"``."""
+"""The model sets, ``"epa"``, ``"bmdexpress"``, ``"ll4"``, ``"dromics"`` and
+``"dosefinding"``."""
 VARIANCES = ("constant", "weighted", "moderated")
 """How the curves weigh the dose-group means: as samples of constant variance, or
 by the covariance of the means of a moderated fit with its residual or moderated
@@ -171,7 +184,8 @@ class DoseCurveFits:
     gives each model's mean and bounds and explains how to read the fits.
 
     Attributes:
-        model_set: ``"epa"``, ``"bmdexpress"``, ``"ll4"`` or ``"dromics"``.
+        model_set: ``"epa"``, ``"bmdexpress"``, ``"ll4"``, ``"dromics"`` or
+            ``"dosefinding"``.
         models: The set's models fitted, in set order.
         models_not_fitted: The set's other models, each with the reason: a model of
             p parameters needs a spare dose group, K - p of at least 1.
@@ -180,7 +194,10 @@ class DoseCurveFits:
             dose of half the change v; DRomics' for the others, where the log-logistic
             curve ``ll4`` has b > 0 its slope, d its level at dose 0, c its level at
             high doses and e its EC50, the dose of half the change. drc's ``LL.4``
-            estimates (b, c, d, e) with b < 0 are (-b, d, c, e).
+            estimates (b, c, d, e) with b < 0 are (-b, d, c, e). DoseFinding's for
+            ``"dosefinding"``: e0 the level at dose 0, emax the change at high doses,
+            ed50 the dose of half that change and h the sigmoid Emax model's slope;
+            e1 and delta the exponential's; b1 and b2 the quadratic's.
         variance: How the means were weighed: ``"constant"``, ``"weighted"`` or
             ``"moderated"``.
         doses: ``(K,)`` the dose of each dose group, ascending.
@@ -436,8 +453,9 @@ def _checked_model_set(models: Any) -> str:
         "models names a set of models, 'epa' (linear, polynomial_2, power, hill and "
         "exponential_2 to exponential_5), 'll4' (the log-logistic curve), "
         "'bmdexpress' (the models of 'epa' with the bounds of BMDS 2's programs, as "
-        "BMDExpress fits them) or 'dromics' (linear, exponential, ll4 and the "
-        f"Gauss-probit curves), got {models!r}"
+        "BMDExpress fits them), 'dromics' (linear, exponential, ll4 and the "
+        "Gauss-probit curves) or 'dosefinding' (emax, sigmoid_emax, exponential and "
+        f"quadratic, as DoseFinding fits them), got {models!r}"
     )
     if homes:
         message += "; " + ", ".join(homes) + ": pass the set"
@@ -482,9 +500,11 @@ def fit_dose_curves(
             change; drc's ``LL.4`` estimates (b, c, d, e) with b < 0 are (-b, d, c,
             e)), ``"bmdexpress"`` (the models of ``"epa"`` with the bounds of BMDS
             2's programs, as BMDExpress fits them: an unrestricted quadratic, and
-            Hill's k and exponential 4 and 5's rate bounded only from below) or
+            Hill's k and exponential 4 and 5's rate bounded only from below),
             ``"dromics"`` (DRomics' linear, exponential and log-logistic curves and
-            its Gauss-probit forms).
+            its Gauss-probit forms) or ``"dosefinding"`` (DoseFinding's emax,
+            sigmoid_emax, exponential and quadratic, the models of MCP-Mod's
+            modelling step, which need 4 dose groups).
         n_threads: The most threads to use; None keeps numba's setting.
 
     Returns:
@@ -668,6 +688,20 @@ def _fit_means(
         best = _best(statistics["aicc"], raw.not_fitted_reason)
         turn = _turn_doses(raw, data.doses)
         driven = _turn_drivers(data, model_set, best, turn)
+    return _fits_of(data, model_set, raw, statistics, best, turn, driven)
+
+
+def _fits_of(
+    data: _CurveData,
+    model_set: str,
+    raw: _SetFits,
+    statistics: dict[str, FloatArray],
+    best: np.ndarray,
+    turn: FloatArray,
+    driven: FloatArray,
+) -> DoseCurveFits:
+    """The DoseCurveFits of a set's fits to the data, with their statistics, best
+    models, turns and the dose groups that drive them."""
     parameters = _reported(raw, model_set)
     return DoseCurveFits(
         model_set=model_set,
@@ -761,14 +795,30 @@ def _objective_scales(data: _CurveData) -> FloatArray:
     return np.ascontiguousarray(scale * data.doses.size)
 
 
-def _fit_set(data: _CurveData, model_set: str) -> _SetFits:
-    """Fit each model of a set that has a spare dose group to every gene."""
+def _fit_set(
+    data: _CurveData,
+    model_set: str,
+    *,
+    only: str | None = None,
+    root: FloatArray | None = None,
+) -> _SetFits:
+    """Fit each model of a set that has a spare dose group to every gene, or the
+    model named ``only``. ``root``, when given, is the whitening factor of every
+    gene's covariance, as the resamples of one gene share it, so that the grid's
+    columns are whitened once."""
     n_groups = data.doses.size
     not_fitted = _models_not_fitted(model_set, n_groups)
-    fitted_models = tuple(m for m in SETS[model_set] if m.name not in not_fitted)
+    fitted_models = tuple(
+        m
+        for m in SETS[model_set]
+        if m.name not in not_fitted and (only is None or m.name == only)
+    )
     scale = DoseScale.of(data.doses)
     gap = exponential_sign_gap(scale)
-    root = whitening_roots(data.covariance, data.n_samples, data.within is not None)
+    if root is None:
+        root = whitening_roots(data.covariance, data.n_samples, data.within is not None)
+    else:
+        root = np.ascontiguousarray(root[None])
     shared = root.shape[0] == 1
     scales = _objective_scales(data)
     n_genes = data.means.shape[0]
@@ -1004,3 +1054,73 @@ def _turn_drivers(
         out[pending[~still]] = data.doses[k]
         pending = pending[still]
     return out
+
+
+# ---------------------------------------------------------------------------------------
+# Resamples of a gene's means, for bootstrap bounds and intervals
+# ---------------------------------------------------------------------------------------
+
+
+def _resampled_means(
+    fits: DoseCurveFits, gene: int, n_resamples: int, seed: int
+) -> tuple[FloatArray, FloatArray | None, FloatArray]:
+    """Resamples of one gene's first-stage estimates, as DoseFinding's
+    ``bFitMod(type = "bootstrap")`` draws the dose-group estimates from a normal
+    distribution with their mean and covariance: the means ybar + L z, L L' = s^2 C
+    and z standard normal, ``(n_resamples, K)``; under constant variance each group's
+    within-group sum of squares, s^2 chi-square(n_k - 1) and 0 for a group of one
+    sample, ``(n_resamples, K)``, so that with the means they are a parametric
+    bootstrap of the samples about their dose-group means (None in the other modes);
+    and the variance that scales the means' covariance, the pooled within-group
+    variance of the sums, or s^2 chi-square(df) / df, s^2 at infinite df. Gene g
+    draws from ``numpy.random.default_rng([seed, g])``, the normals first."""
+    rng = np.random.default_rng([seed, gene])
+    n_groups = fits.doses.size
+    s2 = float(fits.covariance_scale[gene])
+    df = float(fits.df[gene])
+    factor = np.linalg.cholesky(s2 * fits.covariance[gene])
+    z = rng.standard_normal((n_resamples, n_groups))
+    means = fits.means[gene] + z @ factor.T
+    if fits.variance == CONSTANT:
+        spare = fits.n_samples - 1.0
+        draws = rng.chisquare(np.maximum(spare, 1.0), (n_resamples, n_groups))
+        within = s2 * np.where(spare > 0.0, draws, 0.0)
+        return means, within, within.sum(axis=1) / df
+    if math.isfinite(df):
+        return means, None, s2 * rng.chisquare(df, n_resamples) / df
+    return means, None, np.full(n_resamples, s2)
+
+
+def _refit_resamples(
+    fits: DoseCurveFits,
+    gene: int,
+    n_resamples: int,
+    seed: int,
+    only: str | None = None,
+) -> DoseCurveFits:
+    """Draw one gene's resamples and fit the set's models to each, or the model
+    named ``only``, with the search of :func:`fit_dose_curves`: the fits of the
+    resamples, one row per resample, with their AICc, Akaike weights and best models;
+    the dose groups that drive turns are not looked for (NaN). The resamples share
+    the gene's covariance, so the grid's columns are whitened once."""
+    means, within, scale = _resampled_means(fits, gene, n_resamples, seed)
+    n_groups = fits.doses.size
+    data = _CurveData(
+        fits.variance,
+        np.asarray(fits.doses, dtype=np.float64),
+        np.asarray(fits.n_samples, dtype=np.float64),
+        np.ascontiguousarray(means),
+        np.broadcast_to(fits.covariance[gene], (n_resamples, n_groups, n_groups)),
+        np.ascontiguousarray(scale),
+        np.full(n_resamples, float(fits.df[gene])),
+        None if within is None else np.ascontiguousarray(within),
+    )
+    root = whitening_roots(
+        fits.covariance[gene][None], fits.n_samples, fits.variance == CONSTANT
+    )[0]
+    raw = _fit_set(data, fits.model_set, only=only, root=root)
+    statistics = _statistics(data, raw)
+    best = _best(statistics["aicc"], raw.not_fitted_reason)
+    turn = _turn_doses(raw, data.doses)
+    driven = np.full(n_resamples, np.nan)
+    return _fits_of(data, fits.model_set, raw, statistics, best, turn, driven)

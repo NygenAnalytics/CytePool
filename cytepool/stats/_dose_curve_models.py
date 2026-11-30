@@ -48,6 +48,7 @@ LOG_LOGISTIC, DROMICS_EXPONENTIAL = 8, 9
 GAUSS_PROBIT, GAUSS_PROBIT_MONOTONE, GAUSS_PROBIT_SYMMETRIC = 10, 11, 12
 LOG_GAUSS_PROBIT, LOG_GAUSS_PROBIT_MONOTONE, LOG_GAUSS_PROBIT_SYMMETRIC = 13, 14, 15
 QUADRATIC = 16  # the polynomial of degree 2 without restriction, as BMDS 2 fits it
+EMAX = 17  # DoseFinding's Emax model, the Hill curve of slope 1
 _GAUSS = (GAUSS_PROBIT, GAUSS_PROBIT_MONOTONE, GAUSS_PROBIT_SYMMETRIC)
 _LOG_GAUSS = (LOG_GAUSS_PROBIT, LOG_GAUSS_PROBIT_MONOTONE, LOG_GAUSS_PROBIT_SYMMETRIC)
 TURNING = (
@@ -81,6 +82,15 @@ RATE_MIN = 1e-4  # of DRomics' exponential, divided by the top dose
 LOCATION_GRID_MIN = 0.01  # of the grids of locations, times the lowest positive dose
 WIDTH_MIN = 1.0 / 3.0  # of a bell's width, times the largest gap between doses
 WIDTH_MAX = 10.0  # of a bell's width, times the span of the doses
+
+# The bounds of the "dosefinding" set that DoseFinding states (its defBnds): the sigmoid
+# Emax model's slope h, and the exponential model's delta, times the top dose. Its
+# ED50s are bounded as the locations of the other sets are, from a hundredth of the
+# lowest positive dose to 5 times the top dose, where DoseFinding bounds them to
+# [0.001, 1.5] times the top dose, which on a ladder of 0.01 to 30 starts at 3 times
+# the lowest dose.
+SIGMOID_SLOPE_MIN, SIGMOID_SLOPE_MAX = 0.5, 10.0
+DELTA_MIN, DELTA_MAX = 0.1, 2.0
 
 # The search limits of the "bmdexpress" set, for the parameters that BMDS 2's programs
 # bound only from below: Hill's k and the rates of exponential 4 and 5. BMDS 2 reached k
@@ -196,12 +206,31 @@ SETS: dict[str, tuple[Model, ...]] = {
             f"f exp(-z^2/2) + d, {_LOG_GAUSS_TEXT}",
         ),
     ),
+    # DoseFinding's models of MCP-Mod's modelling step, with its names; the quadratic
+    # in the place of its beta model, whose fixed scale is not a parameter.
+    "dosefinding": (
+        Model("emax", EMAX, ("e0", "emax", "ed50"), "e0 + emax x / (ed50 + x)"),
+        Model(
+            "sigmoid_emax",
+            HILL,
+            ("e0", "emax", "ed50", "h"),
+            "e0 + emax x^h / (ed50^h + x^h)",
+        ),
+        Model(
+            "exponential",
+            DROMICS_EXPONENTIAL,
+            ("e1", "e0", "delta"),
+            "e0 + e1 (exp(x / delta) - 1)",
+        ),
+        Model("quadratic", QUADRATIC, ("e0", "b1", "b2"), "e0 + b1 x + b2 x^2"),
+    ),
 }
 
 SET_PARAMETERS: dict[str, tuple[str, ...]] = {
     "epa": ("g", "v", "k", "n", "b1", "b2", "a", "b", "c", "d"),
     "ll4": ("b", "c", "d", "e"),
     "dromics": ("b", "c", "d", "e", "f"),
+    "dosefinding": ("e0", "emax", "ed50", "h", "e1", "delta", "b1", "b2"),
 }
 """The parameter columns of each set's table, in order."""
 SET_PARAMETERS["bmdexpress"] = SET_PARAMETERS["epa"]
@@ -278,6 +307,8 @@ def bounds(
     location = LOCATION_MAX * top
     wide = model_set == "bmdexpress"
     exponents = (EXPONENT_MIN, EXPONENT_MAX)
+    if model_set == "dosefinding" and kind != QUADRATIC:
+        return _dosefinding_bounds(kind, scale)
     if kind == LINE:
         pairs = [(-inf, inf), (-inf, inf)]
     elif kind in (POLYNOMIAL, QUADRATIC):
@@ -331,6 +362,25 @@ def bounds(
     return lower, upper
 
 
+def _dosefinding_bounds(kind: int, scale: DoseScale) -> tuple[FloatArray, FloatArray]:
+    """The bounds of the "dosefinding" set's nonlinear models: ED50 from a hundredth of
+    the lowest positive dose to 5 times the top dose, h within DoseFinding's [0.5, 10],
+    and the exponential's internal rate 1 / delta, delta within DoseFinding's [0.1,
+    2] times the top dose."""
+    inf = math.inf
+    ed50 = (LOCATION_GRID_MIN * scale.lowest, LOCATION_MAX * scale.top)
+    if kind == EMAX:
+        pairs = [(-inf, inf), (-inf, inf), ed50]
+    elif kind == HILL:
+        pairs = [(-inf, inf), (-inf, inf), ed50, (SIGMOID_SLOPE_MIN, SIGMOID_SLOPE_MAX)]
+    else:  # DoseFinding's exponential
+        rates = (1.0 / (DELTA_MAX * scale.top), 1.0 / (DELTA_MIN * scale.top))
+        pairs = [(-inf, inf), (-inf, inf), rates]
+    lower = np.array([pair[0] for pair in pairs], dtype=np.float64)
+    upper = np.array([pair[1] for pair in pairs], dtype=np.float64)
+    return lower, upper
+
+
 def bound_texts(model_set: str, name: str) -> list[str]:
     """The restrictions that ``bounds`` and the linear constraints put on a model's
     parameters, in words relative to the doses, one per restricted parameter; the
@@ -339,6 +389,18 @@ def bound_texts(model_set: str, name: str) -> list[str]:
     wide = model_set == "bmdexpress"
     exponent = f"from {EXPONENT_MIN:g} to {EXPONENT_MAX:g}"
     rate = f"from -{RATE_MAX:g} to {RATE_MAX:g} divided by the top dose"
+    if model_set == "dosefinding":
+        ed50 = (
+            f"ed50 from {LOCATION_GRID_MIN:g} times the lowest positive dose to "
+            f"{LOCATION_MAX:g} times the top dose"
+        )
+        if kind == EMAX:
+            return [ed50]
+        if kind == HILL:
+            return [ed50, f"h from {SIGMOID_SLOPE_MIN:g} to {SIGMOID_SLOPE_MAX:g}"]
+        if kind == DROMICS_EXPONENTIAL:
+            return [f"delta from {DELTA_MIN:g} to {DELTA_MAX:g} times the top dose"]
+        return []  # the quadratic
     if kind == POWER:
         return [f"n {exponent}"]
     if kind == POLYNOMIAL:
@@ -411,6 +473,8 @@ def grid(kind: int, scale: DoseScale, model_set: str) -> tuple[FloatArray, int]:
     exponents = _log_points(EXPONENT_MIN, EXPONENT_MAX, sizes["exponents"])
     rate_max = upper[1] if kind in (EXP4, EXP5) else RATE_MAX / top
     rates = _log_points(RATE_MIN / top, rate_max, sizes["rates"])
+    if model_set == "dosefinding":
+        return _dosefinding_grid(kind, lower, upper, sizes)
     if kind == POWER:
         points = _log_points(EXPONENT_MIN, EXPONENT_MAX, sizes["power_exponents"])
         return points[:, None], 1
@@ -433,6 +497,21 @@ def grid(kind: int, scale: DoseScale, model_set: str) -> tuple[FloatArray, int]:
     peaks = _log_points(scale.lowest, top, sizes["locations"])
     peaks = peaks if kind in _LOG_GAUSS else np.r_[0.0, peaks]
     return _pairs(widths, peaks), peaks.size
+
+
+def _dosefinding_grid(
+    kind: int, lower: FloatArray, upper: FloatArray, sizes: dict[str, int]
+) -> tuple[FloatArray, int]:
+    """The grids of the "dosefinding" set, over its bounds: ED50s for the Emax model,
+    ED50s by slopes for the sigmoid Emax model, and the exponential's positive
+    rates."""
+    if kind == DROMICS_EXPONENTIAL:
+        return _log_points(lower[2], upper[2], sizes["rates"])[:, None], 1
+    ed50s = _log_points(lower[2], upper[2], sizes["locations"])
+    if kind == EMAX:
+        return ed50s[:, None], 1
+    slopes = _log_points(lower[3], upper[3], sizes["slopes"])
+    return _pairs(ed50s, slopes), slopes.size
 
 
 def _pairs(first: FloatArray, second: FloatArray) -> FloatArray:
@@ -513,6 +592,23 @@ def turn_doses(kind: int, theta: FloatArray, top: float) -> FloatArray:
     return out
 
 
+def location_doses(kind: int, theta: FloatArray) -> FloatArray:
+    """The dose of each fit's location, ``(...,)`` for internal parameters ``(...,
+    p)``: where a Hill, Emax or log-logistic curve has covered half its change and
+    changes fastest on log dose, or a Gauss-probit curve is centred; NaN for the
+    kinds without one."""
+    if kind in (HILL, EMAX):
+        return np.array(theta[..., 2], dtype=np.float64)
+    if kind in (LOG_LOGISTIC, GAUSS_PROBIT, GAUSS_PROBIT_MONOTONE) or kind in (
+        LOG_GAUSS_PROBIT,
+        LOG_GAUSS_PROBIT_MONOTONE,
+    ):
+        return np.array(theta[..., 3], dtype=np.float64)
+    if kind in (GAUSS_PROBIT_SYMMETRIC, LOG_GAUSS_PROBIT_SYMMETRIC):
+        return np.array(theta[..., 2], dtype=np.float64)
+    return np.full(theta.shape[:-1], np.nan)
+
+
 # ---------------------------------------------------------------------------------------
 # Compiled means, gradients and bases
 # ---------------------------------------------------------------------------------------
@@ -548,6 +644,14 @@ def _hill_pair(x: float, location: float, exponent: float) -> tuple[float, float
         return 1.0, 0.0
     t = exponent * (math.log(x) - math.log(location))
     return logistic(t), logistic(-t)
+
+
+@jit_numpy_errors
+def _emax_fraction(x: float, ed50: float) -> float:
+    """x / (ED50 + x), 0 at dose 0; the ED50 is above 0."""
+    if x <= 0.0:
+        return 0.0
+    return x / (ed50 + x)
 
 
 @jit_numpy_errors
@@ -641,6 +745,8 @@ def basis_row(kind: int, phi0: float, phi1: float, x: float, out: FloatArray) ->
         out[0], out[1] = 1.0, _power_log(x, phi0)[0]
     elif kind == HILL:
         out[0], out[1] = 1.0, _hill_pair(x, phi0, phi1)[0]
+    elif kind == EMAX:
+        out[0], out[1] = 1.0, _emax_fraction(x, phi0)
     elif kind == EXP2:
         out[0] = safe_exp(phi0 * x)
     elif kind == EXP3:
@@ -684,6 +790,8 @@ def assemble(
         theta[0], theta[1], theta[2] = alpha[0], alpha[1], phi0
     elif kind == HILL:
         theta[0], theta[1], theta[2], theta[3] = alpha[0], alpha[1], phi0, phi1
+    elif kind == EMAX:
+        theta[0], theta[1], theta[2] = alpha[0], alpha[1], phi0
     elif kind == EXP2:
         theta[0], theta[1] = alpha[0], phi0
     elif kind == EXP3:
@@ -726,7 +834,7 @@ def is_linear(kind: int, j: int) -> bool:
         return j == 0 or j == 2
     if kind == EXP2 or kind == EXP3:
         return j == 0
-    return j == 0 or j == 1  # power, Hill, DRomics' exponential
+    return j == 0 or j == 1  # power, Hill, Emax, DRomics' exponential
 
 
 @jit_numpy_errors
@@ -734,8 +842,8 @@ def nonlinear_of(kind: int, theta: FloatArray) -> tuple[float, float]:
     """The nonlinear parameters (phi0, phi1) of internal parameters theta, as the
     grid orders them; 0 where a kind has fewer, as the line and the quadratic have
     none."""
-    if kind == POWER or kind == EXP2 or kind == EXP4:
-        return theta[2] if kind == POWER else theta[1], 0.0
+    if kind == POWER or kind == EXP2 or kind == EXP4 or kind == EMAX:
+        return theta[2] if (kind == POWER or kind == EMAX) else theta[1], 0.0
     if kind == HILL:
         return theta[2], theta[3]
     if kind == EXP3:
@@ -762,6 +870,8 @@ def mean_value(kind: int, theta: FloatArray, x: float) -> float:
         return float(theta[0] + theta[1] * _power_log(x, theta[2])[0])
     if kind == HILL:
         return float(theta[0] + theta[1] * _hill_pair(x, theta[2], theta[3])[0])
+    if kind == EMAX:
+        return float(theta[0] + theta[1] * _emax_fraction(x, theta[2]))
     if kind == EXP2:
         return float(theta[0] * safe_exp(theta[1] * x))
     if kind == EXP3:
@@ -817,6 +927,11 @@ def mean_gradient(kind: int, theta: FloatArray, x: float, out: FloatArray) -> No
             spread = h * rest
             out[2] = -theta[1] * n * spread / k
             out[3] = -theta[1] * spread * (math.log(k) - math.log(x))
+    elif kind == EMAX:
+        # d/d ED50 of emax x / (ED50 + x) is -emax x / (ED50 + x)^2.
+        fraction = _emax_fraction(x, theta[2])
+        out[0], out[1] = 1.0, fraction
+        out[2] = -theta[1] * fraction / (theta[2] + x) if x > 0.0 else 0.0
     elif kind == EXP2:
         e = safe_exp(theta[1] * x)
         out[0], out[1] = e, theta[0] * x * e

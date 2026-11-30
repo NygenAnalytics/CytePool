@@ -3659,7 +3659,7 @@ def test_genes_without_a_best_model() -> None:
     assert (fits.not_fitted_reason[row] == "the values do not vary").all()
     assert fits.best[row] == -1
     assert "none 1" in repr(result)
-    with pytest.raises(ValueError, match="'g30' has no best model in 'only'"):
+    with pytest.raises(ValueError, match="'g30' has no best curve in 'only'"):
         result.curve("only", ["g30"], model="best")
     curve = result.curve("only", model="best", at=[1.0])
     assert "g30" not in curve["feature_id"].tolist()

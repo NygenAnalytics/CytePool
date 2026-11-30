@@ -45,6 +45,25 @@ design supports and the spline's default size.
   the true shape; and log10 of the 1 SD BMD over the true BMD at one SD of true
   expression (``bmd_expression_sd``), as bias only, since the observed SD includes
   counting noise.
+- Averaging rows: the same genes, datasets and change as the potency rows, under
+  constant variance, read as curves averaged over the ``"epa"`` models by their Akaike
+  weights (``model="average"``): the share with an averaged BMD within the doses, the
+  median and interquartile range of log10 of the averaged over the true BMD, and the
+  one-sided coverage of its bootstrap BMDL and BMDU from 100 resamples over the potency
+  row's genes, a gene without an averaged BMD or a bound counting as not covered, and
+  among the genes with an averaged BMD, beside the bootstrap bounds of the best model
+  chosen again in each resample (``bounds="bootstrap"``) from the same resamples, by
+  whether the best model contains the true shape and by expected counts per profile;
+  the profile bounds are the potency row's.
+- Target-dose rows: the ``"dosefinding"`` curves under weighted variance on the power
+  datasets of K = 9, 25 genes per cell type and dataset whose true shape the set
+  holds, Hill curves with an EC50 within the ED50's bounds and a slope from 0.5 to 10,
+  and lines, with a true 1.1-fold change within the doses: the target dose of a change
+  of log2(1.1) in each gene's true direction, whose true value is the gene's
+  ``bmd_fold_change``, with its two-sided 95% bootstrap interval from 100 resamples, of
+  the averaged curve and of the best model chosen again in each resample: the share
+  found within the doses, the median log10 of the estimated over the true target dose,
+  the coverage of each end and of the interval, and the share of open upper ends.
 - Straight-line rows: lines with normal errors simulated directly at K = 9 x 3, whose
   one-sided BMDLs have exact references: Fieller's t-based bound for a change of 0.4
   and the noncentral t bound for 1.349 SD, each of which must cover the true BMD in 95%
@@ -135,6 +154,7 @@ Usage:
 
 import argparse
 import sys
+import zlib
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -148,6 +168,7 @@ from cytepool.permutation_checks import permutation_check
 from cytepool.simulated_dose_series import simulate_dose_series
 from cytepool.stats.distributions import t_ppf
 from cytepool.stats.multiple_contrasts import stage_wise_adjusted_p_values
+from cytepool.stats.potency import _benchmark_doses, _target_doses
 
 SEED = 20261201
 POWER, NULL, BAND, CONTRASTS, VEHICLE_ONLY, CHECKS, LINES, NAMED, EC50_CURVES = range(9)
@@ -177,6 +198,10 @@ VEHICLE_ONLY_REPLICATES = 6
 VEHICLE_ONLY_DATASETS = 200
 # The benchmark response of the truth's bmd_fold_change, a 1.1-fold change.
 POTENCY_CHANGE = float(np.log2(1.1))
+# The resamples of the averaging and target-dose rows, and the genes of each cell type
+# of the target-dose rows.
+AVERAGING_RESAMPLES = 100
+TARGET_GENES = 25
 IN_EPA_SET = ("hill", "exponential", "linear", "power")
 COUNT_STRATA = ((0.0, 10.0), (10.0, 100.0), (100.0, np.inf))
 LINE_DATASETS = 4000
@@ -975,7 +1000,7 @@ def shape_rows(cell: DesignCell) -> list[tuple[str, ...]]:
     """How often the best curve of each set and mode finds the true shape, and the
     benchmark doses of the "epa" curves, on the power datasets of a design cell."""
     found: dict[tuple[str, str, str], list[float]] = {}
-    potency = Potency()
+    potency = Potency(cell.number)
     ec50 = EC50Records()
     for dataset in range(POWER_DATASETS):
         cube, truth = series(cell, POWER, dataset)
@@ -1100,6 +1125,7 @@ class Potency:
     true shape, the estimated BMD, BMDL and BMDU, the true BMD, and the 1 SD BMD with
     the true BMD at one SD of true expression."""
 
+    cell: int = 0
     records: dict[str, list[dict[str, np.ndarray]]] = field(default_factory=dict)
 
     def add(
@@ -1138,6 +1164,36 @@ class Potency:
             "bmd_sd": doses.bmd[-1][kept],
             "true_sd": np.asarray(table["bmd_expression_sd"], dtype=float)[rows][kept],
         }
+        if variance == "constant":
+            # The averaged curves' bounds and the best model chosen again in each
+            # resample, from the same resamples of the genes kept.
+            seed = int(
+                np.random.default_rng(
+                    [SEED, POWER, self.cell, dataset, zlib.crc32(group.encode())]
+                ).integers(0, 2**63)
+            )
+            bmr = BenchmarkResponse.absolute(POTENCY_CHANGE)
+            positions = np.flatnonzero(kept)
+            averaged = _benchmark_doses(
+                fits, bmr, "average", True, AVERAGING_RESAMPLES, seed, positions, None
+            )
+            again = _benchmark_doses(
+                fits,
+                bmr,
+                "best",
+                "bootstrap",
+                AVERAGING_RESAMPLES,
+                seed,
+                positions,
+                None,
+            )
+            record |= {
+                "average_bmd": averaged.bmd[0][kept],
+                "average_bmdl": averaged.bmdl[0][kept],
+                "average_bmdu": averaged.bmdu[0][kept],
+                "again_bmdl": again.bmdl[0][kept],
+                "again_bmdu": again.bmdu[0][kept],
+            }
         per_dataset = self.records.setdefault(variance, [])
         if len(per_dataset) <= dataset:
             per_dataset.append(record)
@@ -1230,7 +1286,212 @@ class Potency:
                     "info",
                 )
             )
+            if variance == "constant":
+                out.append(averaging_row(cell, source, datasets))
         return out
+
+
+def averaging_row(
+    cell: DesignCell, source: str, datasets: list[dict[str, np.ndarray]]
+) -> tuple[str, ...]:
+    """The averaged curves' BMDs and bootstrap bounds, and the bootstrap bounds of the
+    best model chosen again in each resample, on the potency row's genes: those with
+    a best model's BMD. A gene without an averaged BMD or a bound counts as not
+    holding the truth; the share among the genes with an averaged BMD stands beside."""
+    every = {key: np.concatenate([d[key] for d in datasets]) for key in datasets[0]}
+
+    def coverage(prefix: str, select: Any, bmd: str = "bmd") -> str:
+        """The share of the genes of ``select`` with a BMD of ``bmd`` whose bounds
+        hold the truth, a missing bound holding nothing."""
+        parts = []
+        for bound, holds in (
+            ("BMDL", lambda d: d[f"{prefix}bmdl"] <= d["true"]),
+            ("BMDU", lambda d: d[f"{prefix}bmdu"] >= d["true"]),
+        ):
+            hits, shares = [], []
+            for d in datasets:
+                mask = select(d) & np.isfinite(d[bmd])
+                if mask.any():
+                    hits.append(holds(d)[mask])
+                    shares.append(float(np.mean(holds(d)[mask])))
+            pooled = np.concatenate(hits) if hits else np.zeros(0)
+            if pooled.size == 0:
+                return "no genes"
+            between = (
+                float(np.std(shares, ddof=1) / np.sqrt(len(shares)))
+                if len(shares) > 1
+                else float("nan")
+            )
+            parts.append(f"{bound} {np.mean(pooled):.3f} (SE {between:.3f})")
+        count = sum(
+            int(np.count_nonzero(select(d) & np.isfinite(d[bmd]))) for d in datasets
+        )
+        both = []
+        for d in datasets:
+            mask = select(d) & np.isfinite(d[bmd])
+            both.append(
+                (d[f"{prefix}bmdl"] <= d["true"])[mask]
+                & (d[f"{prefix}bmdu"] >= d["true"])[mask]
+            )
+        return (
+            ", ".join(parts)
+            + f", both {np.mean(np.concatenate(both)):.3f}, {count:,} genes"
+        )
+
+    found = np.isfinite(every["average_bmd"])
+    with np.errstate(divide="ignore", invalid="ignore"):
+        ratio = np.log10(every["average_bmd"][found] / every["true"][found])
+        width = np.log10(every["average_bmdu"] / every["average_bmdl"])[found]
+        width_again = np.log10(every["again_bmdu"] / every["again_bmdl"])[
+            np.isfinite(every["bmd"])
+        ]
+    q1, median, q3 = np.quantile(ratio, [0.25, 0.5, 0.75])
+    finite = width[np.isfinite(width)]
+    finite_again = width_again[np.isfinite(width_again)]
+    every_gene = lambda d: np.ones(d["bmd"].size, dtype=bool)  # noqa: E731
+    strata = "; ".join(
+        f"counts per profile {low:g}"
+        + (f" to {high:g}" if np.isfinite(high) else " or more")
+        + ": "
+        + coverage(
+            "average_",
+            lambda d, low=low, high=high: (d["counts"] >= low) & (d["counts"] < high),
+        )
+        for low, high in COUNT_STRATA
+    )
+    text = (
+        f"averaged BMD found {np.mean(found):.3f}; log10(averaged BMD / true BMD) median "
+        f"{median:+.3f}, interquartile range {q1:+.3f} to {q3:+.3f}; averaged bootstrap "
+        f"bounds, a gene without them holding nothing, "
+        f"{coverage('average_', every_gene)}; among the genes with an averaged BMD "
+        f"{coverage('average_', every_gene, 'average_bmd')}, median log10 "
+        f"width of closed intervals {np.median(finite):.2f}, BMDU infinite "
+        f"{np.mean(np.isinf(every['average_bmdu'][found])):.3f}; best model chosen "
+        f"again in each resample {coverage('again_', every_gene)}, median log10 "
+        f"width {np.median(finite_again):.2f}, BMDU infinite "
+        f"{np.mean(np.isinf(every['again_bmdu'][np.isfinite(every['bmd'])])):.3f}; "
+        f"averaged, best model contains the true shape: "
+        f"{coverage('average_', lambda d: d['contains'])}; it does not: "
+        f"{coverage('average_', lambda d: ~d['contains'])}; {strata}"
+    )
+    return (
+        f"{cell.label}: averaged curves of 'epa', constant variance, at a 1.1-fold "
+        f"change, bootstrap bounds from {AVERAGING_RESAMPLES} resamples, "
+        f"{every['bmd'].size:,} genes of the potency row, {len(datasets)} datasets",
+        source,
+        text,
+        "n/a",
+        "info",
+    )
+
+
+# The target-dose rows.
+
+# The shapes of the simulator that the "dosefinding" set holds: Hill curves, its
+# sigmoid Emax model, and lines, its quadratic with b2 = 0.
+IN_DOSEFINDING_SET = ("hill", "linear")
+
+
+def target_dose_rows(cell: DesignCell) -> list[tuple[str, ...]]:
+    """Target doses of a 1.1-fold change in each gene's true direction on the
+    "dosefinding" curves under weighted variance, with their bootstrap intervals."""
+    found: dict[str, dict[str, list[np.ndarray]]] = {}
+    for dataset in range(POWER_DATASETS):
+        cube, truth = series(cell, POWER, dataset)
+        result = analyse(cube, models="dosefinding", variance="weighted")
+        for group in result.groups:
+            fits = result.curve_fits(group)
+            table = truth.table(group)
+            genes = result.table(group, "curves")["feature_id"][
+                :: len(fits.models)
+            ].tolist()
+            position = {gene: i for i, gene in enumerate(table["feature_id"].tolist())}
+            rows = np.array([position[gene] for gene in genes], dtype=np.int64)
+            shape = np.asarray(table["shape"])[rows]
+            true = np.asarray(table["bmd_fold_change"], dtype=float)[rows]
+            ec50 = np.asarray(table["ec50"], dtype=float)[rows]
+            slope = np.asarray(table["slope"], dtype=float)[rows]
+            sign = np.sign(np.asarray(table["max_log2_change"], dtype=float)[rows])
+            positive = fits.doses[fits.doses > 0.0]
+            with np.errstate(invalid="ignore"):
+                held = (shape == "linear") | (
+                    (shape == "hill")
+                    & (ec50 >= positive[0] / 100.0)
+                    & (ec50 <= 5.0 * fits.doses[-1])
+                    & (slope >= 0.5)
+                    & (slope <= 10.0)
+                )
+                kept = held & (true >= positive[0]) & (true <= fits.doses[-1])
+            chosen = np.flatnonzero(kept)[:TARGET_GENES]
+            seed = int(
+                np.random.default_rng(
+                    [SEED, POWER, cell.number, dataset, zlib.crc32(group.encode()), 1]
+                ).integers(0, 2**63)
+            )
+            for model in ("average", "best"):
+                record = found.setdefault(model, {})
+                for direction in (1.0, -1.0):
+                    mine = chosen[sign[chosen] == direction]
+                    if mine.size == 0:
+                        continue
+                    doses = _target_doses(
+                        fits,
+                        direction * POTENCY_CHANGE,
+                        model,
+                        True,
+                        AVERAGING_RESAMPLES,
+                        seed,
+                        mine,
+                        None,
+                    )
+                    for key, values in (
+                        ("dose", doses.target_dose[0]),
+                        ("lower", doses.target_dose_lower[0]),
+                        ("upper", doses.target_dose_upper[0]),
+                        ("true", true[mine]),
+                        ("dataset", np.full(mine.size, dataset)),
+                    ):
+                        record.setdefault(key, []).append(
+                            np.asarray(values, dtype=float)
+                        )
+    out = []
+    source = f"seed [{SEED}, {POWER}, {cell.number}, dataset]"
+    for model, record in found.items():
+        d = {key: np.concatenate(values) for key, values in record.items()}
+        within = np.isfinite(d["dose"])
+        lower_holds = d["lower"] <= d["true"]
+        upper_holds = d["upper"] >= d["true"]
+        both = lower_holds & upper_holds
+        shares = [
+            float(np.mean(both[d["dataset"] == k]))
+            for k in range(POWER_DATASETS)
+            if np.any(d["dataset"] == k)
+        ]
+        between = float(np.std(shares, ddof=1) / np.sqrt(len(shares)))
+        with np.errstate(divide="ignore", invalid="ignore"):
+            ratio = np.log10(d["dose"][within] / d["true"][within])
+        text = (
+            f"target dose found within the doses {np.mean(within):.3f}; log10(target "
+            f"dose / true) median {np.median(ratio):+.3f}; lower end holds the truth "
+            f"{np.mean(lower_holds):.3f}, upper end {np.mean(upper_holds):.3f}, the "
+            f"interval {np.mean(both):.3f} (SE {between:.3f}; binomial "
+            f"{np.sqrt(0.95 * 0.05 / both.size):.3f}); upper end infinite "
+            f"{np.mean(np.isinf(d['upper'])):.3f}"
+        )
+        label = "averaged curves" if model == "average" else "best models chosen again"
+        out.append(
+            (
+                f"{cell.label}: target doses of 'dosefinding', weighted variance, "
+                f"{label}, two-sided 95% bootstrap intervals from "
+                f"{AVERAGING_RESAMPLES} resamples, {d['true'].size:,} genes of "
+                f"{POWER_DATASETS} datasets",
+                source,
+                text,
+                "n/a",
+                "info",
+            )
+        )
+    return out
 
 
 # The straight-line rows.
@@ -1720,6 +1981,7 @@ def main() -> int:
         rows += contrast_power_rows(cell)
         if cell.groups == 9:
             rows += shape_rows(cell)
+            rows += target_dose_rows(cell)
     rows += vehicle_only_rows(arguments.vehicle_only_datasets)
     rows += band_rows()
     rows += line_rows()

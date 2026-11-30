@@ -86,7 +86,7 @@ from cytepool.stats import distributions, special
 from cytepool.stats.deseq2 import deseq2_dispersions, deseq2_wald_test, fit_deseq2
 from cytepool.stats.distributions import norm_cdf, t_sf_scalar
 from cytepool.stats.dose_curves import fit_dose_curves
-from cytepool.stats.potency import benchmark_doses, ec50s
+from cytepool.stats.potency import benchmark_doses, ec50s, target_doses
 from cytepool.stats.trend_tests import williams_trend_test
 from cytepool.stats.empirical_bayes import moderated_statistics, squeeze_variances
 from cytepool.stats.linear_models import contrasts_fit, fit_linear_model
@@ -441,6 +441,24 @@ def _benchmark_dose_result() -> Any:
         dose=DOSE_AXIS,
         models="epa",
         bmr=BenchmarkResponse.sd(1.0),
+    )
+
+
+@functools.cache
+def _averaged_dose_result() -> Any:
+    """The dose tests and curves of a small simulated series, averaged over the
+    models, with 20 resamples for the bootstrap."""
+    cube, _ = simulate_dose_series(
+        [0.0, 0.1, 1.0, 10.0], replicates=2, cell_types=1, n_genes=60, rng=1
+    )
+    return dose_response(
+        cube,
+        Design(cube.samples, "~ 1"),
+        dose=DOSE_AXIS,
+        models="epa",
+        averaging="akaike",
+        n_resamples=20,
+        rng=1,
     )
 
 
@@ -2343,6 +2361,20 @@ ENTRY_POINTS: dict[str, Entry] = {
         ),
         objects=("data", "design", "dose", "candidates", "analysis", "bmr"),
     ),
+    # Curves averaged over the models, with bootstrap bounds, which a document's
+    # choice of model refuses.
+    "cytepool.dose_responses.dose_response[averaging]": Entry(
+        lambda c: (
+            {
+                key: value
+                for key, value in _dose_response(c).items()
+                if key != "selection"
+            }
+            | {"averaging": "akaike", "n_resamples": 20}
+        ),
+        {"groups": None},
+        options=("averaging", "n_resamples"),
+    ),
     # A rule set, which sets the curves, the BMR and the checks itself.
     "cytepool.dose_responses.dose_response[rules]": Entry(
         lambda c: (
@@ -2412,6 +2444,17 @@ ENTRY_POINTS: dict[str, Entry] = {
         objects=("genes",),
         keys={"gene_sets": "set"},
     ),
+    "cytepool.dose_responses.DoseResponseResult.target_doses": Entry(
+        lambda c: {
+            "group": "cell_type_1",
+            "change": [0.5],
+            "genes": ["gene_01", "gene_03"],
+            "intervals": True,
+        },
+        {"change": None, "genes": None},
+        options=("group", "intervals"),
+        instance=lambda c: _averaged_dose_result(),
+    ),
     "cytepool.dose_responses.DoseResponseResult.curve": Entry(
         lambda c: {
             "group": "cell_type_1",
@@ -2473,6 +2516,37 @@ ENTRY_POINTS: dict[str, Entry] = {
         {},
         options=("model", "bounds", "n_threads"),
         objects=("fits", "bmr"),
+    ),
+    # Bootstrap bounds of the averaged curves.
+    "cytepool.stats.potency.benchmark_doses[bootstrap]": Entry(
+        lambda c: {
+            "fits": _curve_fits(),
+            "bmr": BenchmarkResponse.absolute(0.5),
+            "model": "average",
+            "n_resamples": 20,
+            "rng": 1,
+        },
+        {},
+        options=("n_resamples", "rng"),
+    ),
+    "cytepool.stats.potency.target_doses": Entry(
+        lambda c: {
+            "fits": _curve_fits(),
+            "change": [0.5, -0.5],
+            "model": "best",
+            "intervals": True,
+            "n_resamples": 20,
+            "rng": 1,
+            "n_threads": 1,
+        },
+        {"change": None},
+        options=("model", "intervals", "n_resamples", "rng", "n_threads"),
+        objects=("fits",),
+    ),
+    "cytepool.stats.potency.TargetDoses.table": Entry(
+        lambda c: {"feature_ids": [f"g{j}" for j in range(8)]},
+        {"feature_ids": None},
+        instance=lambda c: target_doses(_curve_fits(), 0.5, intervals=False),
     ),
     "cytepool.stats.potency.BenchmarkDoses.accepted": Entry(
         lambda c: {"flag_set": "ntp_2018"},
@@ -3717,6 +3791,7 @@ RECORDS = {
     "cytepool.stats.dose_curves.DoseCurveFits",
     "cytepool.stats.potency.BenchmarkDoses",
     "cytepool.stats.potency.EC50s",
+    "cytepool.stats.potency.TargetDoses",
     "cytepool.stats.trend_tests.WilliamsTrendTest",
 }
 

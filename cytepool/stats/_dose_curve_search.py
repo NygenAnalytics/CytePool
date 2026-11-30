@@ -671,11 +671,12 @@ def fit_gene(
         for j in range(theta.size):
             low[j], high[j] = lower[j], upper[j]
         if kind == DROMICS_EXPONENTIAL:
-            # s keeps the sign of its grid point, away from 0, where b and e diverge.
+            # s keeps the sign of its grid point, away from 0, where b and e diverge,
+            # within the set's bounds, which for "dosefinding" keep it positive.
             if candidate[2] > 0.0:
-                low[2] = sign_gap
+                low[2] = max(low[2], sign_gap)
             else:
-                high[2] = -sign_gap
+                high[2] = min(high[2], -sign_gap)
         for j in range(theta.size):
             candidate[j] = min(max(candidate[j], low[j]), high[j])
         value, converged = refine(

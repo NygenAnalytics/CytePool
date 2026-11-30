@@ -54,6 +54,18 @@ _BENCHMARK_DOSES = (
     "cytepool.stats.potency, which dose_response runs on the curves of each cell type"
 )
 
+_RESAMPLES = (
+    "the refits of resamples of a gene's dose-group means by the search of the "
+    "public fit_dose_curves, which the bootstrap bounds and intervals of the public "
+    "benchmark_doses and target_doses of cytepool.stats.potency read"
+)
+
+_GATED_ROWS = (
+    "the public benchmark_doses and target_doses of cytepool.stats.potency for some "
+    "rows of a cell type's curves, which dose_response bootstraps for the genes that "
+    "pass the gate"
+)
+
 # (module, name): why other modules of the package import it from that module.
 SHARED_FROM_THEIR_MODULE = {
     ("cytepool.cube.cube", "_digest_of_read_group"): _DIGESTS,
@@ -120,6 +132,11 @@ SHARED_FROM_THEIR_MODULE = {
     ("cytepool.stats.potency", "_status_counts"): _BENCHMARK_DOSES,
     ("cytepool.stats.potency", "_benchmark_record"): _BENCHMARK_DOSES,
     ("cytepool.stats.potency", "_bmds_at_changes"): _BENCHMARK_DOSES,
+    ("cytepool.stats.potency", "_averaged_values"): _BENCHMARK_DOSES,
+    ("cytepool.stats.potency", "_mixture"): _BENCHMARK_DOSES,
+    ("cytepool.stats.potency", "_benchmark_doses"): _GATED_ROWS,
+    ("cytepool.stats.potency", "_target_doses"): _GATED_ROWS,
+    ("cytepool.stats.dose_curves", "_refit_resamples"): _RESAMPLES,
     ("cytepool.stats.smoothing", "_smoothing_spline_fit"): (
         "R's smooth.spline, built from the B-splines of the public "
         "natural_spline_basis next to them, with which multiple_testing smooths "

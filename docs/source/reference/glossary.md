@@ -18,6 +18,8 @@ description: The terms the CytePool documentation uses, each in one sentence, wi
 
 **Average change.** The average of the treated doses' changes from the vehicle along the dose axis: the area between those changes and 0 by the trapezoidal rule, divided by the axis length, which sums how far and how early a gene moves, as the activity areas of drug screens do. [Average change along the dose axis](../statistics/dose_response.md#average-change)
 
+**Averaged curve.** A gene's dose-response curve averaged over the models fitted to it, each weighted by its Akaike weight, whose benchmark doses and target doses carry the doubt about which model fits. [Curves averaged over models](../statistics/potency.md#averaged-curves)
+
 **B-statistic.** The log-odds that a gene's coefficient or contrast is not zero. [The B-statistic](../statistics/empirical_bayes.md#b-statistic)
 
 **Benchmark dose (BMD).** The lowest dose at which a dose-response curve departs from its level at dose 0 by a stated change, the benchmark response (BMR), such as 1 SD of a vehicle replicate or a fold change of 1.1. [Benchmark doses](../statistics/potency.md#benchmark-doses)
@@ -31,6 +33,8 @@ description: The terms the CytePool documentation uses, each in one sentence, wi
 **BMDL and BMDU.** The lower and upper bounds of a benchmark dose, each one-sided 95%, so that BMDL to BMDU is a two-sided 90% interval. [Bounds by profile likelihood](../statistics/potency.md#benchmark-dose-bounds)
 
 **BMDS's recommended model.** The model that BMDS proposes for a dose response: among the models with no questionable or unusable failure of its checks, the lowest AIC when their BMDLs lie within 3-fold of each other, the lowest BMDL otherwise. [BMDS's recommended model](../statistics/potency.md#bmds-recommended-model)
+
+**Bootstrap bounds.** Bounds read from resamples of a gene's dose-group means, each refitted: the 5th and 95th percentiles of the resamples' benchmark doses, one-sided 95% bounds, or the 2.5th and 97.5th of their target doses, a two-sided 95% interval. [Curves averaged over models](../statistics/potency.md#averaged-curves)
 
 **Candidate shapes.** The guesses of a dose response that the MCP step of MCP-Mod tests, each a curve of the change from the vehicle along dose in a model family such as Emax or the beta model's umbrella shape. [Trends, doses against the vehicle and candidate shapes](../statistics/dose_response.md#dose-response-contrasts)
 
@@ -225,6 +229,8 @@ description: The terms the CytePool documentation uses, each in one sentence, wi
 **Stage-wise testing.** Calling the genes first, by a screen of any change at a false discovery rate, then their contrasts, each gene's adjusted for its own contrasts at the level the screen leaves. [Calling contrasts across genes](../statistics/multiple_testing.md#stage-wise-testing)
 
 **SumRank.** A test of replication that ranks the genes within each study and sums every gene's ranks across the studies, so that a gene must rank high in study after study. [SumRank](../statistics/replication.md#sum-of-ranks)
+
+**Target dose.** The lowest dose whose change from dose 0 reaches a stated change in its direction, the target dose of MCP-Mod's modelling step, DoseFinding's TD. [Target doses](../statistics/potency.md#target-doses)
 
 **Test 4.** BMDS's likelihood ratio test of a fitted curve against a free mean for each dose group, the fit p-value that BMDS and BMDExpress report; the lack-of-fit test in its likelihood form. [NTP's and ETAP's rule sets](../statistics/potency.md#rule-sets)
 
