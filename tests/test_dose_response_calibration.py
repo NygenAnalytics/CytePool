@@ -357,6 +357,23 @@ def test_a_cell_type_without_the_dose_group_test_is_left_out_alone(
         assert set(found.null[gate]) <= {0.0, 1.0}
 
 
+def test_the_dose_group_gate_has_no_row_at_three_dose_groups(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # With the vehicle and 2 doses the spline test asks the dose groups' question and
+    # runs in its place, so the gate of the dose groups is the default gate there; a
+    # cell type that keeps 2 dose groups runs the dose-group test, and its call would
+    # otherwise stand as the design's dose-group gate.
+    monkeypatch.setattr(calibration, "GENES", 200)
+    found = calibration.Decisions()
+
+    rows = calibration.null_rows(FULL[3, 2, 30.0, False, True], 2, 0, found)
+
+    assert "dose_groups" not in found.null
+    assert not [row for row in rows if "the dose-group gate" in row[0]]
+    assert found.null["spline"]
+
+
 def test_the_fold_change_gate_and_the_vehicle_only_design_print_their_rows(
     small: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:

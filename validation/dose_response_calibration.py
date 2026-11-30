@@ -556,11 +556,10 @@ def null_rows(
             ("fold_change", changes),
         ):
             # With the vehicle and 2 doses the spline test asks the dose groups'
-            # question and runs in its place, so that gate has no row in a design of
-            # 3 dose groups; elsewhere a cell type that keeps 3 is left out alone.
-            if gate == "dose_groups" and all(
-                (group, "dose_groups") not in result.tables for group in result.groups
-            ):
+            # question and runs in its place, so the dose-group gate has no row at 3
+            # dose groups; above them, a cell type whose test did not run is left out
+            # on its own, which gate_calls reads as NaN.
+            if gate == "dose_groups" and cell.groups == 3:
                 continue
             found.gates.setdefault(gate, []).append(
                 [gate_calls(source, group, gate) for group in result.groups]
