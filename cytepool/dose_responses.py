@@ -853,13 +853,14 @@ class DoseResponseResult:
         genes that pass each step and the seed of Williams' permutations. Each cell
         type's ``run_time`` gives the seconds of each of its stages that ran
         (``linear_model``, which also computes the fit again for the multiple contrast
-        tests and the curves, ``multiple_contrast_tests``, ``curves``,
-        ``benchmark_doses`` and ``rule_set``, which holds the rule set's curves and
-        benchmark doses); the record's ``run_time`` gives the start (``started_at``,
-        UTC), the seconds of the design check (``design_check``) and of the whole run
-        (``total``); and ``environment`` the computer that ran it: the operating
-        system, the machine, Python's implementation, llvmlite's version, numpy's BLAS
-        and the instruction sets numpy uses (``cpu_features``), and numba's threads.
+        tests and the curves, ``multiple_contrast_tests``, ``gate``, which with a fold
+        change computes the fit again too, ``curves``, ``benchmark_doses`` and
+        ``rule_set``, which holds the rule set's curves and benchmark doses); the
+        provenance's ``run_time`` gives the start (``started_at``, UTC), the seconds of
+        the design check (``design_check``) and of the whole run (``total``); and
+        ``environment`` the computer that ran it: the operating system, the machine,
+        Python's implementation, llvmlite's version, numpy's BLAS and the instruction
+        sets numpy uses (``cpu_features``), and numba's threads.
         """
         record: dict[str, Any] = json.loads(self._record)
         return record
@@ -1689,6 +1690,14 @@ class DoseResponseResult:
                 ``"route"``, ``"exposure"`` and ``"tissue"``; under
                 ``rules="etap_2024"`` each is set beside ETAP's study conditions.
 
+        Returns:
+            A dict with the keys ``format``, ``format_version``, ``group_id``,
+            ``status``, ``tested``, ``reason``, ``scope``, ``oecd_2023``,
+            ``pseudobulk``, ``r_odaf``, ``rule_set``, ``permutation_check``,
+            ``results``, ``run_time``, ``rerun`` and ``study_conditions``. The items
+            are in ``record["oecd_2023"]["items"]``, by number: each holds ``item``,
+            its title, and ``report``, or ``report`` ``"NA"`` with a ``reason``.
+
         Raises:
             TypeError: If an argument has the wrong type.
             ValueError: If ``group`` is left out and several cell types were checked,
@@ -1697,14 +1706,17 @@ class DoseResponseResult:
             KeyError: If the cell type was not checked.
         """
         # The records module reads this one's results, so it is imported here.
-        from ._dose_response_records import dose_response_record
+        from ._dose_response_records import checked_extras, dose_response_record
 
+        stated = checked_extras(
+            self, points_of_departure, permutation_check, study_conditions
+        )
         return dose_response_record(
             self,
             self._group(group),
             points_of_departure=points_of_departure,
             permutation_check=permutation_check,
-            study_conditions=study_conditions,
+            study_conditions=stated,
         )
 
     def methods_text(
@@ -1735,8 +1747,9 @@ class DoseResponseResult:
                 another run.
         """
         # The records module reads this one's results, so it is imported here.
-        from ._dose_response_records import methods_text
+        from ._dose_response_records import checked_extras, methods_text
 
+        checked_extras(self, points_of_departure, permutation_check, None)
         return methods_text(
             self,
             points_of_departure=points_of_departure,
@@ -2336,8 +2349,10 @@ def dose_response(
                 if comparison.contrast_tests:
                     with clock.stage("multiple_contrast_tests", group):
                         _run_contrast_tests(fit, seed, options.get("n_threads"), side)
-                # The gate reads the tests in their direction.
-                _run_gate(fit, chosen, method)
+                # The gate reads the tests in their direction; with a fold change it
+                # computes the fit again.
+                with clock.stage("gate", group):
+                    _run_gate(fit, chosen, method)
             fits.append(fit)
         if model_set is not None:
             with clock.stage("curves", group):
@@ -3940,7 +3955,7 @@ def _descriptive_values(
 
     ``samples`` are the cell type's rows of the check's sample table, and
     ``defaults`` the analysis's defaults of the options that change values."""
-    sample_ids, doses, counts = _used_samples(cube, samples, g)
+    sample_ids, doses, counts = used_samples(cube, samples, g)
     row_of = {sample: row for row, sample in enumerate(model.samples["sample_id"])}
     design_rows = np.array([row_of[sample] for sample in sample_ids], dtype=np.intp)
     x = model.matrix[design_rows]
@@ -3966,12 +3981,12 @@ def _descriptive_values(
     return doses, np.asarray(values), np.flatnonzero(keep)
 
 
-def _used_samples(
+def used_samples(
     cube: Cube, samples: Table, group: str | int
 ) -> tuple[list[str], FloatArray, FloatArray]:
     """The ids, doses and counts, samples x genes, of the samples of a cell type that
     the check used, in the cube's order; ``samples`` are the cell type's rows of the
-    check's sample table."""
+    check's sample table. The rule sets and the dose-response records read them."""
     used = np.asarray(samples["used"], dtype=bool)
     sample_ids = samples["sample_id"][used].tolist()
     position = {sample: i for i, sample in enumerate(cube.samples["sample_id"])}
@@ -4583,7 +4598,7 @@ def _cell_type_rule_set(
         record["status"] = f"not analysed: the cell type was {fit.status}: {fit.reason}"
         return None, None, record
     samples = report.samples.filter(group_id=fit.group)
-    ids, doses, counts = _used_samples(cube, samples, fit.group)
+    ids, doses, counts = used_samples(cube, samples, fit.group)
     if rule_set.name == ETAP_2024:
         keep, short = etap_dose_levels(doses)
         ids, doses, counts = (

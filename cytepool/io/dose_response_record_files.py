@@ -42,13 +42,17 @@ import io
 import json
 import math
 import os
-import shutil
 from collections.abc import Mapping
 from typing import Any
 
 import numpy as np
 
-from .._dose_response_records import checked_extras, dose_response_record, methods_text
+from .._dose_response_records import (
+    checked_extras,
+    dose_response_record,
+    gate_words,
+    methods_text,
+)
 from ..dose_responses import BENCHMARK_DOSES, GATE, RULE_SET, DoseResponseResult
 from ..permutation_checks import PermutationCheck
 from ..table import Table
@@ -83,7 +87,8 @@ _COLUMNS = {
     "the gene's TREAT p-values times the doses, capped at 1",
     "adjusted_p_value": "the p-value adjusted by Benjamini-Hochberg over the cell "
     "type's genes",
-    "passes_gate": "whether the adjusted p-value is at most the gate's FDR",
+    "passes_gate": "whether the gene passes the gate: its adjusted p-value at most "
+    "the gate's FDR",
     "bmr": "the benchmark response",
     "model": "the gene's chosen model, empty without one",
     "model_choice": "why the model was chosen",
@@ -157,6 +162,7 @@ _PATTERNS = {
 }
 _OWN = {
     "samples.tsv": {"reason": "why the sample was left out, empty when used"},
+    "gene_sets.tsv": {"gene_set": "the gene set"},
     "points_of_departure.tsv": {"reason": "why there is no value, empty for a value"},
     "points_of_departure_without_top_dose.tsv": {
         "reason": "why there is no value, empty for a value"
@@ -200,10 +206,12 @@ def write_dose_response_records(
     benchmark-dose analyses of omics data), the tables they summarize as
     tab-separated text, the methods paragraph (:meth:`DoseResponseResult.methods_text
     <cytepool.DoseResponseResult.methods_text>`) and ``manifest.json``, which lists
-    each file with its description, the meaning of its rows and columns, its row
-    count and its SHA-256, as OECD (2023) asks of the files handed over (item
-    4.3.7.1). The directory appears only once it is complete: a write that fails
-    leaves nothing at ``directory``.
+    each file with its description and the meaning of its rows and columns, as OECD
+    (2023) asks of the files handed over (item 4.3.7.1), and with its row count and
+    its SHA-256. Each test's table, the curves and the EC50s are not written, since
+    module 4.3 has no item for them: ``result.table(group, name)`` gives them, as
+    does a run again from a record's ``rerun``. The directory appears only once it
+    is complete: a write that fails leaves nothing at ``directory``.
     https://docs.nygen.io/CytePool/reference/dose-response-records specifies the
     files.
 
@@ -219,7 +227,7 @@ def write_dose_response_records(
 
     Returns:
         A table of the files other than ``manifest.json``, as the manifest lists
-        them: ``file``, ``description``, ``group_id`` (empty for a file of every
+        them: ``file``, ``description``, ``group_id`` (None for a file of every
         cell type), ``n_rows`` (NaN for a file that is not a table) and ``sha256``.
 
     Raises:
@@ -242,21 +250,13 @@ def write_dose_response_records(
             f"{target} already exists; write the records into a new directory"
         )
     files = _files(result, points_of_departure, permutation_check, stated)
-    staging = staging_directory(target)
-    try:
+    with staging_directory(target) as staging:
         (staging / CELL_TYPES).mkdir()
         for entry in files:
             (staging / entry["file"]).write_bytes(entry.pop("content"))
-        manifest = {
-            "format": FORMAT,
-            "format_version": FORMAT_VERSION,
-            "files": files,
-        }
+        manifest = {"format": FORMAT, "format_version": FORMAT_VERSION, "files": files}
         (staging / MANIFEST).write_bytes(_json_bytes(manifest))
         rename_into_place(staging, target, "the records")
-    except BaseException:
-        shutil.rmtree(staging, ignore_errors=True)
-        raise
     return Table(
         {
             "file": [entry["file"] for entry in files],
@@ -312,33 +312,27 @@ def _files(
             result.design_report.samples,
         )
     )
-    settings = result.settings
-    rules = settings["rules"] is not None
-    for name, kind, description, rows, present in (
-        (
-            GATE,
-            "gate.tsv",
-            "the gate's call of each gene tested",
-            "a gene tested in a cell type",
-            True,
-        ),
+    gate = (
+        "each gene's call by the gate, the test that decides which genes count as "
+        f"responding ({gate_words(result.settings)})"
+    )
+    if result.settings["rules"] is not None:
+        gate += ", beside the rule set, which does not read it"
+    for name, kind, description, rows in (
+        (GATE, "gate.tsv", gate, "a gene tested in a cell type"),
         (
             BENCHMARK_DOSES,
             "benchmark_doses.tsv",
             "the benchmark doses of each gene's best curve",
             "a gene at a benchmark response in a cell type",
-            rules or settings["bmr"] is not None,
         ),
         (
             RULE_SET,
             "rule_set.tsv",
             "the rule set's verdicts on each gene it kept",
             "a gene the rule set kept in a cell type",
-            rules,
         ),
     ):
-        if not present:
-            continue
         tables = _per_cell_type(result, name)
         if tables:
             files.append(_table_entry(kind, description, rows, _stacked(tables)))

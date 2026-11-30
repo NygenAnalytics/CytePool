@@ -10,10 +10,12 @@ own tables; reruns against the run they repeat.
 
 import csv
 import hashlib
+import inspect
 import json
 import math
 import pickle
 import re
+import types
 from pathlib import Path
 
 import numpy as np
@@ -32,15 +34,28 @@ from cytepool import (
     simulate_dose_series,
     write_dose_response_records,
 )
-from cytepool import _dose_response_records as filters
+from cytepool import normalization as filters
 from cytepool._dose_response_records import (
+    _WORKS,
     NOT_FOR_DOWNLOAD,
     OECD_ITEMS,
     STUDY_CONDITIONS,
+    _r_odaf_counts,
+    _Run,
     library_link,
 )
+from cytepool.dose_responses import gate_text
 from cytepool.io._writes import portable_names
-from cytepool.stats._dose_curve_models import SETS, DoseScale, bound_texts, bounds
+from cytepool.stats._dose_curve_models import (
+    BMDS2_RATE_MAX,
+    EXP4,
+    EXP5,
+    RATE_MAX,
+    SETS,
+    DoseScale,
+    bound_texts,
+    bounds,
+)
 
 DATA = Path(__file__).parent / "data" / "dose_response_records"
 BIBLIOGRAPHY = Path(__file__).parents[1] / "docs" / "source" / "references.bib"
@@ -312,6 +327,12 @@ def test_r_odaf_rows(cube: Cube, runs: dict) -> None:
     assert _r_odaf(strict.record())["false discovery rate"]["status"] == "met"
     etap = _r_odaf(runs["etap"].record("hep"))
     assert etap["false discovery rate"]["status"] == "not met"
+    # Under a rule set the statement checks the genes its prefilter passes, more
+    # than it accepts.
+    table = runs["etap"].table("hep", "rule_set")
+    passing = int(np.sum(table["passes_prefilter"]))
+    selection = runs["etap"].record("hep")["r_odaf"]["selection"]
+    assert selection["n_genes_selected"] == passing != int(np.sum(table["accepted"]))
     # The computed rows list the selected genes that fail, counted from the gate.
     selected = runs["plain"].table("hep", "gate").filter(passes_gate=True)
     failing = [
@@ -328,6 +349,50 @@ def test_r_odaf_rows(cube: Cube, runs: dict) -> None:
     assert {refused[r]["status"] for r in ("relevance", "third quartile")} == {
         "not assessed"
     }
+
+
+def test_the_record_s_r_odaf_rows_are_r_s_verdicts() -> None:
+    """The R-ODAF rows of the second of two cell types against R's verdicts on its
+    counts: the first holds the same counts with the samples reversed, so that the
+    record must read its own cell type's counts."""
+    found = json.loads((DATA / "r_odaf.json").read_text())
+    counts = np.array(found["counts"], dtype=np.int64)
+    doses = np.array(DOSES)[np.array(found["groups"])]
+    n_samples, n_features = counts.shape
+    two = Cube(
+        {"counts": np.stack([counts[::-1], counts])},
+        samples={"sample_id": [f"s{i}" for i in range(n_samples)], "dose": doses},
+        groups={"group_id": ["reversed", "fixture"]},
+        features={"feature_id": [f"g{j}" for j in range(n_features)]},
+    )
+    ids = np.array([f"g{j}" for j in range(n_features)])
+    codes = np.array(found["first_failed_rule"])
+    # Nearly every gene selected, so that each rule fails some; then the 5% gate, so
+    # that the genes tested and selected differ.
+    for fdr, every_rule_fails in ((0.999999, True), (0.05, False)):
+        result = dose_response(
+            two,
+            Design(two.samples, "~ 1"),
+            dose=AXIS,
+            gate={"fdr": fdr},
+            expression_filter=False,
+            groups="fixture",
+        )
+        gate = result.table("fixture", "gate")
+        passing = np.asarray(gate["passes_gate"], dtype=bool)
+        selected = set(np.array(gate["feature_id"].tolist())[passing])
+        rows = _r_odaf(result.record())
+        for code, rule in (
+            (1, "relevance"),
+            (2, "spurious spike"),
+            (3, "third quartile"),
+        ):
+            expected = [g for g in ids[codes == code].tolist() if g in selected]
+            assert sorted(rows[rule]["selected_failing"]) == sorted(expected), rule
+            assert expected or not every_rule_fails
+        # Relevance also counts every gene tested, selected or not: R's 12.
+        assert rows["relevance"]["n_tested_failing"] == int(np.sum(codes == 1)) == 12
+        assert every_rule_fails or 0 < passing.sum() < len(gate)
 
 
 def test_no_selected_gene_is_not_assessed() -> None:
@@ -375,7 +440,9 @@ def test_values_match_the_series(cube: Cube, runs: dict) -> None:
     record = runs["curves"].record("hep")
     levels = _items(record)["4.3.3.1"]["report"]["levels"]
     # Three replicates at each dose, each kept in hep (300 cells per profile).
-    assert [(level["dose"], level["n"]) for level in levels] == [(d, 3) for d in DOSES]
+    assert [(level["dose"], level["n_samples"]) for level in levels] == [
+        (d, 3) for d in DOSES
+    ]
     assert all(level["analysed"] for level in levels)
     cells = np.asarray(cube.n_cells)[:, 0]
     by_dose = record["pseudobulk"]["dose_groups"]
@@ -423,11 +490,15 @@ def test_dose_levels_that_a_rule_set_leaves_out() -> None:
         level["dose"]: level for level in _items(record)["4.3.3.1"]["report"]["levels"]
     }
     for dose in (0.1, 0.3):
-        assert levels[dose]["n"] == 1 and not levels[dose]["analysed"]
+        assert levels[dose]["n_samples"] == 1 and not levels[dose]["analysed"]
         assert "ETAP" in levels[dose]["reason"]
     assert record["r_odaf"]["selection"]["n_genes_tested"] == len(
         result.table("endo", "rule_set")
     )
+    # The statement reads the samples of the levels ETAP keeps, 3 at each.
+    counts, groups, read = _r_odaf_counts(_Run(result, "endo", None, None), sparse)
+    assert read.tolist() == [d for d in DOSES if d not in (0.1, 0.3)]
+    assert np.bincount(groups).tolist() == [3] * 7 and counts.shape == (21, 60)
 
 
 # The files.
@@ -465,6 +536,15 @@ def test_manifest_lists_every_file(runs: dict, tmp_path: Path) -> None:
             assert all(column["description"] for column in entry["columns"])
             assert entry["rows"]
     assert manifest["format"] == "cytepool.dose_response_records"
+    gate = next(e for e in manifest["files"] if e["file"] == "gate.tsv")
+    assert gate["description"] == (
+        "each gene's call by the gate, the test that decides which genes count as "
+        f"responding ({gate_text(runs['etap'].gate)}), beside the rule set, which "
+        "does not read it"
+    )
+    sets = next(e for e in manifest["files"] if e["file"] == "gene_sets.tsv")
+    described = {c["name"]: c["description"] for c in sets["columns"]}
+    assert described["gene_set"] == "the gene set"
 
 
 def test_every_written_column_is_described(runs: dict, tmp_path: Path) -> None:
@@ -479,6 +559,32 @@ def test_every_written_column_is_described(runs: dict, tmp_path: Path) -> None:
             for column in entry.get("columns", []):
                 assert column["type"] in ("text", "number", "integer", "logical")
                 assert len(column["description"]) > 5, (entry["file"], column)
+
+
+def test_each_field_reads_as_its_column_s_type(runs: dict, tmp_path: Path) -> None:
+    manifest = _write(
+        runs["curves"], tmp_path / "records", permutation_check=runs["curves_check"]
+    )
+    readers = {
+        "number": float,  # Inf and -Inf read as floats
+        "integer": int,
+        "logical": {"TRUE": True, "FALSE": False}.__getitem__,
+        "text": str,
+    }
+    kinds = set()
+    for entry in manifest["files"]:
+        if not entry["file"].endswith(".tsv"):
+            continue
+        body = _read_tsv(tmp_path / "records" / entry["file"])[1:]
+        for position, column in enumerate(entry["columns"]):
+            kinds.add(column["type"])
+            for row in body:
+                if row[position] != "NA":
+                    readers[column["type"]](row[position])
+    doses = next(e for e in manifest["files"] if e["file"] == "benchmark_doses.tsv")
+    types_of = {c["name"]: c["type"] for c in doses["columns"]}
+    assert types_of["bmd"] == "number" and types_of["passes_gate"] == "logical"
+    assert kinds == {"number", "integer", "logical", "text"}
 
 
 def test_written_tables_read_back(runs: dict, tmp_path: Path) -> None:
@@ -521,7 +627,7 @@ def test_written_tables_read_back(runs: dict, tmp_path: Path) -> None:
 
 def test_text_that_needs_quotes_reads_back(tmp_path: Path) -> None:
     cube = _series(seed=14)
-    odd = ['B "naive"\tcells', "NA", "TRUE"]
+    odd = ['B "naive"\tcells', "NA", "line\nbreak"]
     renamed = Cube(
         {"counts": cube.layer("counts")},
         samples=cube.samples,
@@ -530,11 +636,14 @@ def test_text_that_needs_quotes_reads_back(tmp_path: Path) -> None:
         n_cells=cube.n_cells,
     )
     result = dose_response(renamed, Design(renamed.samples, "~ 1"), dose=AXIS)
-    write_dose_response_records(result, tmp_path / "records")
+    manifest = _write(result, tmp_path / "records")
     rows = _read_tsv(tmp_path / "records" / "samples.tsv")
     assert {row[0] for row in rows[1:]} == set(odd)
     text = (tmp_path / "records" / "samples.tsv").read_text("utf-8")
     assert '"B ""naive""\tcells"' in text
+    # The manifest counts rows, not line ends: one field holds a line end.
+    entry = next(e for e in manifest["files"] if e["file"] == "samples.tsv")
+    assert entry["n_rows"] == len(rows) - 1 == len(text.splitlines()) - 1 - 27
 
 
 def test_json_round_trip(runs: dict, tmp_path: Path) -> None:
@@ -624,20 +733,23 @@ def test_writes_atomically_and_refuses(
     assert sorted(STUDY_CONDITIONS) == sorted(
         ["species", "strain", "sex", "age", "route", "exposure", "tissue"]
     )
-    # A failure while writing leaves neither the directory nor its staging copy.
+    # A failure while the files are written, the third into the staging directory,
+    # leaves neither the directory nor its staging copy.
     import cytepool.io.dose_response_record_files as files
 
-    calls = []
+    written: list[Path] = []
+    write_bytes = Path.write_bytes
 
-    def failing(*args: object, **kwargs: object) -> dict:
-        calls.append(1)
-        if len(calls) == 2:
+    def failing(path: Path, data: bytes) -> int:
+        written.append(path)
+        if len(written) == 3:
             raise RuntimeError("stopped")
-        return {}
+        return write_bytes(path, data)
 
-    monkeypatch.setattr(files, "dose_response_record", failing)
+    monkeypatch.setattr(Path, "write_bytes", failing)
     with pytest.raises(RuntimeError, match="stopped"):
         write_dose_response_records(result, tmp_path / "partial")
+    assert written[0].parent.name.startswith(".partial.partial-")
     assert sorted(p.name for p in tmp_path.iterdir()) == ["taken"]
     monkeypatch.undo()
     # A failure once the files are staged removes the staging directory.
@@ -651,6 +763,17 @@ def test_writes_atomically_and_refuses(
     assert sorted(p.name for p in tmp_path.iterdir()) == ["taken"]
     with pytest.raises(TypeError, match="permutation_check must be a PermutationCheck"):
         result.record("hep", permutation_check=result)  # type: ignore[arg-type]
+
+
+def test_a_permutation_check_pairs_with_its_exact_run(cube: Cube) -> None:
+    design = Design(cube.samples, "~ 1")
+    one = dose_response(cube, design, dose=AXIS, rng=6, groups="hep")
+    two = dose_response(cube, design, dose=AXIS, rng=6, groups="hep", robust=True)
+    check = permutation_check(one, n_permutations=2, rng=5)
+    one.record(permutation_check=check)
+    # The same cube, gate and seed, and another setting of the analysis.
+    with pytest.raises(ValueError, match="another run"):
+        two.record(permutation_check=check)
 
 
 def test_points_of_departure_pair_with_their_exact_run(cube: Cube) -> None:
@@ -673,14 +796,15 @@ def test_points_of_departure_pair_with_their_exact_run(cube: Cube) -> None:
 
 def test_run_time_and_environment(runs: dict) -> None:
     expected = {
-        "plain": {"linear_model"},
+        "plain": {"linear_model", "gate"},
         "curves": {
             "linear_model",
             "multiple_contrast_tests",
+            "gate",
             "curves",
             "benchmark_doses",
         },
-        "etap": {"linear_model", "rule_set"},
+        "etap": {"linear_model", "gate", "rule_set"},
     }
     for name, stages in expected.items():
         provenance = runs[name].provenance
@@ -718,11 +842,38 @@ def test_run_time_and_environment(runs: dict) -> None:
         }
     again = pickle.loads(pickle.dumps(runs["curves"]))
     assert again.provenance["run_time"] == runs["curves"].provenance["run_time"]
-    record = runs["etap"].record("hep", points_of_departure=runs["etap_points"])
-    assert (
-        record["run_time"]["points_of_departure"]["cell_type"]["points_of_departure"]
-        >= 0
+    # The record nests both runs' times alike: the cell type's, then the whole run's.
+    pods = runs["etap_points"]
+    record = runs["etap"].record("hep", points_of_departure=pods)
+    entry = runs["etap"].provenance["groups"][0]
+    assert record["run_time"]["dose_response"] == {
+        "cell_type": entry["run_time"],
+        "whole_run": runs["etap"].provenance["run_time"],
+    }
+    assert record["run_time"]["points_of_departure"] == {
+        "cell_type": pods.provenance["groups"][0]["run_time"],
+        "whole_run": pods.provenance["run_time"],
+    }
+    assert set(pods.provenance["run_time"]) == {"started_at", "total"}
+
+
+def test_a_stage_entered_twice_adds_its_times(monkeypatch: pytest.MonkeyPatch) -> None:
+    from cytepool import _run_environment
+
+    ticks = iter([10.0, 11.0, 11.5, 12.0, 14.0, 15.0, 15.25, 20.0])
+    monkeypatch.setattr(
+        _run_environment, "time", types.SimpleNamespace(perf_counter=ticks.__next__)
     )
+    clock = _run_environment.RunTimes()  # starts at 10
+    with clock.stage("linear_model", "hep"):  # 11 to 11.5
+        pass
+    with clock.stage("linear_model", "hep"):  # 12 to 14
+        pass
+    with clock.stage("design_check"):  # 15 to 15.25
+        pass
+    assert clock.group_record("hep") == {"linear_model": 2.5}
+    whole = clock.record()  # at 20
+    assert whole["design_check"] == 0.25 and whole["total"] == 10.0
 
 
 def test_rule_set_section(runs: dict) -> None:
@@ -735,6 +886,13 @@ def test_rule_set_section(runs: dict) -> None:
     # 0.48 and 0.52 log10, where it asks for 0.5 and a lowest step of 1 log10.
     departures = " ".join(section["departures"])
     assert "animals_per_sex_and_dose" in departures and "dose_spacing" in departures
+    assert (
+        "animals_per_sex_and_dose (Sec. 3.4.2): required: 4 in each dose group; "
+        "observed: 3 at 0 ug/kg, 3 at 0.01 ug/kg"
+    ) in departures
+    assert section["departures"][-1] == (
+        "the pseudobulk profiles of one cell type in place of bulk RNA of the tissue"
+    )
     assert "passing_vehicle_samples" not in departures  # hep keeps 3 vehicle samples
     for step in cytepool._rule_sets.ETAP.not_applied:
         assert any(d.startswith(step.setting) for d in section["departures"])
@@ -823,12 +981,39 @@ def test_methods_text(runs: dict) -> None:
         for reference in references:
             doi = re.search(r"doi:(\S+)$", reference)
             assert doi is not None and doi.group(1) in bibliography, reference
+        # The paragraph names settings in words, not as code values.
+        paragraph = text.split("\n\nReferences\n")[0]
+        assert not re.search(r"\b(spline|dose_groups|williams|mcp) test", paragraph)
+        assert not re.search(
+            r"'\w+'|etap_2024|ntp_2018|_percentile|25th_gene", paragraph
+        )
     assert "5% FDR" in texts["plain"] and "CytePool" in texts["plain"]
+    assert (
+        "Genes were called responsive by a moderated F-test of a natural cubic spline "
+        "of log10 dose at 5% FDR"
+    ) in texts["plain"]
     assert "Williams-type test" in texts["curves"] and "1.349 SD" in texts["curves"]
-    assert "lowest AICc" in texts["curves"] and "permutations" in texts["curves"]
+    assert (
+        "; each gene kept the model of lowest AICc (Hurvich and Tsai 1989)."
+        in (texts["curves"])
+    )
+    assert "permutations" in texts["curves"]
+    assert "the eight models of NTP and ETAP in BMDS's forms" in texts["curves"]
     assert "ETAP's workflow" in texts["etap"] and "points of departure" in texts["etap"]
     assert "NTP's workflow" in texts["ntp"]
     assert "rare was refused" in texts["plain"]
+    # Under a rule set the workflow comes first, and the gate beside it feeds nothing
+    # into it.
+    etap = texts["etap"]
+    assert etap.index("ETAP's workflow") < etap.index("Beside the workflow, the dose")
+    assert "were also called responsive" in etap
+    assert "; the workflow does not read these calls." in etap
+    assert (
+        "the genes accepted by ETAP's workflow, by NTP's gene-set rule, ETAP's "
+        "gene-set rule, the 5th percentile of the genes' BMDs, the 25th lowest gene "
+        "BMD, the first mode of the genes' BMDs and the lowest consistent response dose"
+    ) in etap
+    assert "Random numbers came from the seeds 2 (dose_response) and 4" in etap
 
 
 def test_records_of_dream_and_scores(cube: Cube) -> None:
@@ -851,20 +1036,39 @@ def test_records_of_dream_and_scores(cube: Cube) -> None:
         GeneSets({"first": cube.features["feature_id"].tolist()[:10]}),
         group="hep",
     )
-    scored = dose_response(scores, Design(cube.samples, "~ 1"), dose=AXIS)
+    scored = dose_response(
+        scores,
+        Design(cube.samples, "~ 1"),
+        dose=AXIS,
+        models="epa",
+        bmr=BenchmarkResponse.absolute(0.2),
+    )
     record = scored.record()
     assert _items(record)["4.3.1.1"]["report"]["scores"]["type"] == "PathwayScores"
     assert _r_odaf(record)["relevance"]["reason"] == "the run tests scores, not counts"
     assert record["rerun"]["design"] is None
+    # One score: limma moderates nothing, and the record says so in the scores' words.
+    moderation = _items(record)["4.3.4.4"]["report"]["moderation"]
+    assert moderation["df_prior"] == 0.0 and moderation["method"].startswith("none")
+    assert (
+        "gene sets" in moderation["method"] and "fit(group)" not in moderation["note"]
+    )
+    change = _items(record)["4.3.5.5"]["report"][0]
+    assert (
+        change["type"]
+        == "a change in the scores' units from the curve's level at dose 0"
+    )
+    assert "gene set's values" in _items(record)["4.3.5.10"]["report"]
     text = scored.methods_text()
     assert (
-        "The PathwayScores of one cell type's samples (gsva) were tested in place of "
-        "genes." in text
+        "The gene-set scores of one cell type's samples, by GSVA, were tested in place "
+        "of genes." in text
     )
     assert (
-        "Each cell type's scores were fitted with limma (Smyth 2004; Ritchie et al. "
-        "2015)" in text
-    )
+        "The scores of each cell type were fitted with limma (Smyth 2004; Ritchie et "
+        "al. 2015); limma does not moderate the variances of one or two gene sets"
+    ) in text
+    assert "Gene sets were called responsive by" in text and "each gene's" not in text
     text = result.methods_text()
     assert "fitted with dream (Hoffman and Roussos 2021)" in text
     assert ", with random intercepts (1 | donor)" in text
@@ -908,13 +1112,22 @@ def _rerun(record: dict, cube: Cube) -> object:
         {"prior_weights": "n_cells", "spline_df": 1},
         {"gate": {"fold_change": 1.5, "test": "each_dose"}},
         {"rules": "ntp_2018"},
+        {
+            "models": "epa",
+            "bmr": [BenchmarkResponse.sd(1.349)],
+            "flags": ["etap_2024"],
+            "batch": "plate",
+        },
     ],
 )
 def test_a_rerun_from_the_record_gives_the_same_tables(
     cube: Cube, options: dict
 ) -> None:
     labelled = cube.with_columns(
-        samples={"dose_label": [f"{d:g}" for d in cube.samples["dose"].tolist()]}
+        samples={
+            "dose_label": [f"{d:g}" for d in cube.samples["dose"].tolist()],
+            "plate": [f"plate_{i % 3}" for i in range(cube.n_samples)],
+        }
     )
     result = dose_response(
         labelled,
@@ -929,6 +1142,15 @@ def test_a_rerun_from_the_record_gives_the_same_tables(
     for key, table in result.tables.items():
         assert again.tables[key].equals(table), key
     assert again.settings == result.settings
+    if result.settings["bmr"] is not None:
+        doses = again.table("hep", "benchmark_doses")
+        assert doses.equals(result.table("hep", "benchmark_doses"))
+
+
+def test_the_rerun_holds_every_argument_of_dose_response(runs: dict) -> None:
+    named = set(inspect.signature(dose_response).parameters)
+    arguments = runs["plain"].record("hep")["rerun"]["arguments"]
+    assert named - {"data", "design", "options"} <= set(arguments)
 
 
 # Benchmark responses, normalization and the rule sets' curves.
@@ -988,13 +1210,13 @@ def test_a_run_without_normalization_factors_says_so(cube: Cube) -> None:
     values = _items(result.record())["4.3.3.2"]["report"]["values"]
     assert values.endswith("with no normalization factors")
     text = result.methods_text()
-    assert "on counts without normalization factors" in text
+    assert "on counts with no normalization factors, after" in text
     assert "Robinson and Oshlack 2010" not in text
     default = dose_response(cube, Design(cube.samples, "~ 1"), dose=AXIS, groups="hep")
     assert _items(default.record())["4.3.3.2"]["report"]["values"].endswith(
         "with TMM normalization factors"
     )
-    assert "on TMM-normalized counts (Robinson and Oshlack 2010)" in (
+    assert "on counts with TMM normalization factors (Robinson and Oshlack 2010)" in (
         default.methods_text()
     )
 
@@ -1078,6 +1300,19 @@ def _number_or_none(value: float) -> float | None:
     return None if math.isnan(value) else value
 
 
+def test_the_prior_s_share_is_the_weight_the_fit_gives_the_prior(cube: Cube) -> None:
+    result = dose_response(cube, Design(cube.samples, "~ 1"), dose=AXIS, groups="hep")
+    moderated = result.fit("hep").moderated
+    s2 = np.asarray(moderated.fit.sigma) ** 2
+    s0 = np.asarray(moderated.prior_variance)
+    # s2_post = (d0 s0 + d s2) / (d0 + d), so (s2_post - s2) / (s0 - s2) = d0 / (d0 + d).
+    share = (np.asarray(moderated.posterior_variance) - s2) / (s0 - s2)
+    report = _items(result.record())["4.3.4.4"]["report"]["moderation"]
+    np.testing.assert_allclose(share, report["prior_share"], rtol=1e-9)
+    assert 0.0 < report["prior_share"] < 1.0
+    assert report["df_residual"] == 27 - 9  # 27 samples, the vehicle and 8 doses
+
+
 def test_a_bulk_series_of_poisson_counts_writes_its_infinite_prior(
     tmp_path: Path,
 ) -> None:
@@ -1096,7 +1331,9 @@ def test_a_bulk_series_of_poisson_counts_writes_its_infinite_prior(
     record = result.record()
     moderation = _items(record)["4.3.4.4"]["report"]["moderation"]
     assert moderation["df_prior"] == "Inf" and moderation["prior_share"] == 1.0
-    assert record["pseudobulk"]["cells"] == "the cube records no cell numbers"
+    assert record["pseudobulk"]["cells"] == (
+        "the cube records no cell numbers, so min_cells did not apply"
+    )
     assert _items(record)["4.3.3.3"]["report"] == {"assay": "simulated Poisson counts"}
     first = record["pseudobulk"]["dose_groups"][0]
     assert "n_cells" not in first and first["n_samples"] == 3
@@ -1109,6 +1346,13 @@ def test_a_bulk_series_of_poisson_counts_writes_its_infinite_prior(
     _write(result, tmp_path / "records")
     text = (tmp_path / "records" / "cell_types" / "bulk.json").read_text("utf-8")
     assert '"df_prior": "Inf"' in text and "Infinity" not in text
+    # Without cells, the paragraph names the counts a profile needs, not cells.
+    counted = dose_response(
+        bulk, Design(bulk.samples, "~ 1"), dose=AXIS, min_counts=100
+    )
+    text = counted.methods_text()
+    assert "Profiles of fewer than 100 counts were left out." in text
+    assert "cells" not in text.split("\n\nReferences\n")[0]
 
 
 # Sections whose keys copy a table's columns, a result's settings or dose_response's
@@ -1232,7 +1476,7 @@ def test_the_methods_paragraph_names_each_option_the_run_took(cube: Cube) -> Non
     text = trend.methods_text()
     assert (
         "fitted with limma-trend (Law et al. 2014; Ritchie et al. 2015) on log2-CPM "
-        "of TMM-normalized counts (Robinson and Oshlack 2010)"
+        "of counts with TMM normalization factors (Robinson and Oshlack 2010)"
     ) in text
     assert ", robust to outlying genes (Phipson et al. 2016)" in text
     moderation = _items(trend.record())["4.3.4.4"]["report"]["moderation"]
@@ -1248,9 +1492,10 @@ def test_the_methods_paragraph_names_each_option_the_run_took(cube: Cube) -> Non
     assert "each profile weighted by its cells (Hoffman et al. 2026)" in (
         cells.methods_text()
     )
-    # Curves without a BMR leave the items of benchmark doses not applicable.
+    # Curves without a BMR leave the items of benchmark doses not applicable; a set
+    # of one model leaves no model to choose.
     curves = dose_response(
-        cube, Design(cube.samples, "~ 1"), dose=AXIS, groups="hep", models="epa"
+        cube, Design(cube.samples, "~ 1"), dose=AXIS, groups="hep", models="ll4"
     )
     items = _items(curves.record())
     for number in ("4.3.5.5", "4.3.5.6", "4.3.5.8", "4.3.5.12"):
@@ -1259,7 +1504,34 @@ def test_the_methods_paragraph_names_each_option_the_run_took(cube: Cube) -> Non
             "report": "NA",
             "reason": "dose_response ran without bmr",
         }
-    assert items["4.3.5.1"]["report"].startswith("parametric")
+    assert items["4.3.5.1"]["report"].startswith(
+        "parametric: the four-parameter log-logistic model (drc's LL.4), the set 'll4',"
+    )
+    assert (
+        items["4.3.5.11"]["reason"] == "the set 'll4' has one model, so none is chosen"
+    )
+    text = curves.methods_text()
+    assert (
+        "The four-parameter log-logistic model (drc's LL.4) was fitted to each gene's "
+        "values under constant variance" in text
+    )
+    assert "AICc" not in text and "Hurvich" not in text
+    # BMDS's recommended model in place of the lowest AICc.
+    chosen = dose_response(
+        cube,
+        Design(cube.samples, "~ 1"),
+        dose=AXIS,
+        groups="hep",
+        models="epa",
+        bmr=BenchmarkResponse.sd(1.349),
+        selection="bmds_2026",
+    )
+    items = _items(chosen.record())
+    recommended = "BMDS's recommended model, as pybmds 25.2 chooses it"
+    assert items["4.3.5.2"]["report"] == f"one model per gene: {recommended}"
+    assert items["4.3.5.11"]["report"] == recommended
+    text = chosen.methods_text()
+    assert f"; each gene kept {recommended}." in text and "AICc" not in text
     # A run that tested no cell type describes the check and stops there.
     refused = dose_response(cube, Design(cube.samples, "~ 1"), dose=AXIS, groups="rare")
     text = refused.methods_text()
@@ -1325,12 +1597,14 @@ def test_a_staging_directory_never_reuses_a_name(
 
     tokens = iter(["aaaa", "aaaa", "bbbb"])
     monkeypatch.setattr(writes.secrets, "token_hex", lambda n: next(tokens))
-    first = writes.staging_directory(tmp_path / "records")
-    second = writes.staging_directory(tmp_path / "records")
-    assert (first.name, second.name) == (
-        ".records.partial-aaaa",
-        ".records.partial-bbbb",
-    )
+    with writes.staging_directory(tmp_path / "records") as first:
+        with writes.staging_directory(tmp_path / "records") as second:
+            assert (first.name, second.name) == (
+                ".records.partial-aaaa",
+                ".records.partial-bbbb",
+            )
+    # A block that ends without an error leaves the directory for the rename.
+    assert first.is_dir() and second.is_dir()
     # A rename that fails for another reason than a new target is raised as it is.
 
     def refused(*args: object) -> None:
@@ -1339,3 +1613,200 @@ def test_a_staging_directory_never_reuses_a_name(
     monkeypatch.setattr(writes.os, "rename", refused)
     with pytest.raises(PermissionError, match="not allowed"):
         writes.rename_into_place(first, tmp_path / "records", "the records")
+
+
+# Findings of the review: descriptive cell types, one-sided runs, bulk counts.
+
+
+def _with_cells(cube: Cube, n_cells: np.ndarray) -> Cube:
+    return Cube(
+        {"counts": cube.layer("counts")},
+        samples=cube.samples,
+        groups=cube.groups,
+        features=cube.features,
+        n_cells=n_cells,
+    )
+
+
+def test_a_descriptive_cell_type_s_record_and_rows(
+    cube: Cube, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """endo keeps one sample at each treated dose, so it supports only description:
+    its curves are fitted under constant variance whatever the run's variance, and
+    its BMDs have no bounds and no gate."""
+    n_cells = np.array(cube.n_cells)
+    doses = np.asarray(cube.samples["dose"])
+    n_cells[(doses > 0) & (np.arange(len(doses)) % 3 > 0), 1] = 5
+    sparse = _with_cells(cube, n_cells)
+    result = dose_response(
+        sparse,
+        Design(sparse.samples, "~ 1"),
+        dose=AXIS,
+        models="epa",
+        variance="weighted",
+        bmr=BenchmarkResponse.sd(1.349),
+        groups=["hep", "endo"],
+    )
+    assert result.summary["status"].tolist() == ["inferential", "descriptive"]
+    endo, hep = _items(result.record("endo")), _items(result.record("hep"))
+    assert endo["4.3.5.8"]["report"] == "none: the cell type supports only description"
+    assert hep["4.3.5.8"]["report"].endswith("together a 90% interval")
+    assert endo["4.3.5.10"]["report"].startswith("constant: each gene's values")
+    assert hep["4.3.5.10"]["report"].startswith("weighted: the dose-group means")
+    write_dose_response_records(result, tmp_path / "records")
+    with (tmp_path / "records" / "benchmark_doses.tsv").open(
+        newline="", encoding="utf-8"
+    ) as handle:
+        rows = list(csv.DictReader(handle, delimiter="\t"))
+    assert {row["passes_gate"] for row in rows if row["group_id"] == "endo"} == {"NA"}
+    assert {row["passes_gate"] for row in rows if row["group_id"] == "hep"} <= {
+        "TRUE",
+        "FALSE",
+    }
+    text = result.methods_text()
+    assert "endo supported only description" in text
+    assert (
+        "In the cell types that support only description, the curves were fitted to "
+        "each gene's values under constant variance"
+    ) in text
+    assert "came with one-sided 95% profile-likelihood bounds" in text
+    # The reference page's pandas types read the table, its missing values included.
+    pandas = pytest.importorskip("pandas")
+    namespace = {"json": json, "Path": Path, "pd": pandas}
+    monkeypatch.chdir(tmp_path)
+    exec(_page_code("pd.read_csv("), namespace)  # noqa: S102
+    table = namespace["table"]
+    endo_rows = table["group_id"] == "endo"
+    assert table["passes_gate"][endo_rows].isna().all()
+    assert not table["passes_gate"][~endo_rows].isna().any()
+    assert str(table["passes_gate"].dtype) == "boolean"
+    assert str(table["bmd"].dtype) == "float64" and len(table) == len(rows)
+    # With no cell type that supports tests, the BMDs have no bounds.
+    alone = dose_response(
+        sparse,
+        Design(sparse.samples, "~ 1"),
+        dose=AXIS,
+        models="epa",
+        bmr=BenchmarkResponse.sd(1.349),
+        groups="endo",
+    )
+    text = alone.methods_text()
+    assert "were read without bounds, since no cell type supports tests" in text
+    assert "profile-likelihood" not in text and "In the cell types" not in text
+
+
+def test_a_one_sided_run_says_so(cube: Cube, tmp_path: Path) -> None:
+    result = dose_response(
+        cube,
+        Design(cube.samples, "~ 1"),
+        dose=AXIS,
+        tests=["dunnett", "williams"],
+        direction="down",
+        groups="hep",
+        rng=1,
+    )
+    items = _items(result.record())
+    side = "one-sided, for a fall with dose"
+    assert items["4.3.4.1"]["report"]["gate"].endswith(f"; {side}")
+    assert items["4.3.4.1"]["report"]["direction"].startswith(f"{side}: the gate's")
+    assert items["4.3.4.2"]["report"].endswith(f"(the gate's FDR), {side}")
+    text = result.methods_text()
+    assert f"by the Williams-type test (Bretz 2006), {side}, at 5% FDR" in text
+    assert f"by the single-step max-t test, {side}." in text
+    assert "Random numbers came from the seed 1 (dose_response)." in text
+    manifest = _write(result, tmp_path / "records")
+    gate = next(e for e in manifest["files"] if e["file"] == "gate.tsv")
+    assert gate["description"].endswith(f"; {side})")
+    two_sided = _items(
+        dose_response(
+            cube, Design(cube.samples, "~ 1"), dose=AXIS, groups="hep"
+        ).record()
+    )
+    assert two_sided["4.3.4.1"]["report"]["direction"] == "two-sided"
+
+
+def test_a_bulk_series_under_a_rule_set_states_no_pooling() -> None:
+    """Bulk counts record no cells: the record and the paragraph say nothing of
+    pooled cells, and the rule set lists no departure from bulk RNA."""
+    doses = np.repeat(DOSES, 4)
+    means = np.full((doses.size, 40), 300.0)
+    means[doses >= 3.0, :10] *= 3.0
+    bulk = cytepool.from_bulk(
+        np.random.default_rng(8).poisson(means),
+        samples={"sample_id": [f"s{i}" for i in range(doses.size)], "dose": doses},
+    )
+    result = dose_response(
+        bulk, Design(bulk.samples, "~ 1"), dose=AXIS, rules="etap_2024", rng=2
+    )
+    record = result.record()
+    assert record["scope"].startswith("The profiles of one group, which record no cell")
+    assert "pseudobulk" not in " ".join(record["rule_set"]["departures"])
+    statement = _items(record)["4.1.4.2"]["report"]["statement"]
+    assert statement.startswith("Samples processed or housed together")
+    assert "min_cells did not apply" in record["pseudobulk"]["cells"]
+    text = result.methods_text()
+    assert "summed into one pseudobulk profile" not in text and "cells" not in text
+    assert text.startswith("Dose response was analysed in each group with CytePool")
+    assert "A check of the design found 1 of 1 group fit for tests." in text
+
+
+def test_the_record_s_points_of_departure_are_its_cell_type_s(runs: dict) -> None:
+    pods = runs["etap_points"]
+    for group in ("hep", "endo"):
+        rows = runs["etap"].record(group, points_of_departure=pods)["results"][
+            "points_of_departure"
+        ]
+        table = pods.summary.filter(group_id=group)
+        assert [row["rule"] for row in rows] == table["rule"].tolist()
+        assert [row["point_of_departure"] for row in rows] == [
+            _number_or_none(value) for value in table["point_of_departure"].tolist()
+        ]
+
+
+def test_each_work_s_citation_matches_its_reference() -> None:
+    corporate = {
+        "NTP": "National Toxicology Program",
+        "US EPA": "US Environmental Protection Agency",
+    }
+    for key, (citation, reference) in _WORKS.items():
+        names, year = citation.rsplit(" ", 1)
+        first = names.split(" and ")[0].split(",")[0].removesuffix(" et al.")
+        assert f"({year})" in reference, key
+        assert reference.startswith(corporate.get(first, first + " ")), key
+
+
+def test_the_wide_rate_bound_of_bmds_2_is_named() -> None:
+    for model_set, limit, divided_by in (
+        ("bmdexpress", BMDS2_RATE_MAX, "lowest positive dose"),
+        ("epa", RATE_MAX, "top dose"),
+    ):
+        names = [m.name for m in SETS[model_set] if m.kind in (EXP4, EXP5)]
+        assert len(names) == 2, model_set
+        for name in names:
+            texts = bound_texts(model_set, name)
+            assert f"b from 0 to {limit:g} divided by the {divided_by}" in texts
+
+
+def test_a_dose_group_without_samples_says_why(cube: Cube) -> None:
+    n_cells = np.array(cube.n_cells)
+    n_cells[np.asarray(cube.samples["dose"]) == 0.1, 1] = 5  # endo keeps none at 0.1
+    sparse = _with_cells(cube, n_cells)
+    result = dose_response(
+        sparse, Design(sparse.samples, "~ 1"), dose=AXIS, groups="endo"
+    )
+    levels = {
+        level["dose"]: level
+        for level in _items(result.record())["4.3.3.1"]["report"]["levels"]
+    }
+    assert levels[0.1]["n_samples"] == 0 and not levels[0.1]["analysed"]
+    assert levels[0.1]["reason"] == (
+        "no sample of the cell type kept (min_cells, min_counts)"
+    )
+    assert all(levels[d]["analysed"] for d in DOSES if d != 0.1)
+
+
+def test_record_names_the_cell_types_it_has(runs: dict) -> None:
+    with pytest.raises(ValueError, match="name one with group"):
+        runs["plain"].record()
+    with pytest.raises(KeyError, match="no cell type 'liver'"):
+        runs["plain"].record("liver")

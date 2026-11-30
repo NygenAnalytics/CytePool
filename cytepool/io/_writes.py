@@ -4,22 +4,25 @@
   is portable across file systems and unique without case, else a name by position.
 - ``staging_directory`` and ``rename_into_place``: a directory written beside its
   target and renamed onto it when complete, so that a reader never meets a partial
-  one.
+  one, and removed when the write fails.
 """
 
 import os
 import re
 import secrets
+import shutil
 from collections import Counter
-from collections.abc import Sequence
+from collections.abc import Iterator, Sequence
+from contextlib import contextmanager
 from pathlib import Path
+
+from .zarr import METADATA_FILE
 
 _PORTABLE_NAME = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_.-]{0,63}")
 _WINDOWS_DEVICE_NAMES = frozenset(
     {"CON", "PRN", "AUX", "NUL"}
     | {f"{prefix}{digit}" for prefix in ("COM", "LPT") for digit in range(10)}
 )
-_ZARR_METADATA_FILE = "zarr.json"
 
 
 def portable_names(names: Sequence[str], prefix: str, start: int) -> list[str]:
@@ -37,7 +40,7 @@ def portable_names(names: Sequence[str], prefix: str, start: int) -> list[str]:
         _PORTABLE_NAME.fullmatch(name) is not None
         and not name.startswith("__")
         and not name.endswith(".")
-        and name.lower() != _ZARR_METADATA_FILE
+        and name.lower() != METADATA_FILE
         and name.split(".")[0].upper() not in _WINDOWS_DEVICE_NAMES
         and positional.fullmatch(name) is None
         for name in names
@@ -53,16 +56,23 @@ def portable_names(names: Sequence[str], prefix: str, start: int) -> list[str]:
     ]
 
 
-def staging_directory(target: Path) -> Path:
+@contextmanager
+def staging_directory(target: Path) -> Iterator[Path]:
     """A new, empty directory beside ``target``, hidden, with a random suffix, to
-    write into before ``rename_into_place``."""
+    write into before ``rename_into_place``; removed with what it holds when the
+    block raises."""
     while True:
         staging = target.with_name(f".{target.name}.partial-{secrets.token_hex(4)}")
         try:
             staging.mkdir()
-            return staging
+            break
         except FileExistsError:
             continue
+    try:
+        yield staging
+    except BaseException:
+        shutil.rmtree(staging, ignore_errors=True)
+        raise
 
 
 def rename_into_place(staging: Path, target: Path, what: str) -> None:

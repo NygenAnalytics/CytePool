@@ -2353,6 +2353,8 @@ def test_the_chapter_s_examples_run(
     assert statements["stellate"]["relevance"]["status"] == "met"
     assert statements["stellate"]["third quartile"]["status"] == "met"
     departures = " ".join(namespace["record"]["rule_set"]["departures"])
-    assert "animals_per_sex_and_dose (Sec. 3.4.2): 4 in each dose group" in departures
+    assert (
+        "animals_per_sex_and_dose (Sec. 3.4.2): required: 4 in each dose group"
+    ) in departures
     assert "3 animals per dose group where ETAP asks for 4" in records_prose
     assert (tmp_path / "records" / "manifest.json").is_file()

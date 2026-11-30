@@ -136,13 +136,9 @@ def write_cube(
     if not target.parent.is_dir():
         raise FileNotFoundError(f"the directory {target.parent} does not exist")
     _check_target(target, overwrite)
-    staging = staging_directory(target)
-    try:
+    with staging_directory(target) as staging:
         _write_store(cube, staging, compression, level)
         _move_into_place(staging, target, overwrite)
-    except BaseException:
-        shutil.rmtree(staging, ignore_errors=True)
-        raise
 
 
 def read_cube(path: str | os.PathLike[str]) -> Cube:

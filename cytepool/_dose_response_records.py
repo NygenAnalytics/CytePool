@@ -18,9 +18,9 @@ https://docs.nygen.io/CytePool/reference/dose-response-records lists its keys an
 https://docs.nygen.io/CytePool/statistics/potency#dose-response-records explains how
 to use it. ``methods_text`` writes the methods paragraph of a run, with the works it
 cites. :func:`~cytepool.write_dose_response_records` writes the records of every cell
-type with the tables behind them. ``relevant``, ``spiked``, ``separated`` and
-``first_failed_rule`` compute R-ODAF's three filters of genes on arrays (Verheijen et
-al. 2022, Sec. 4.2), which a record checks on the genes its run selected.
+type with the tables behind them. A record checks R-ODAF's three filters of genes
+(Verheijen et al. 2022, Sec. 4.2), which :mod:`cytepool.normalization` computes on
+arrays, on the genes its run selected.
 
 References:
     ICH (1998). Statistical Principles for Clinical Trials. ICH guideline E9, Step 4
@@ -53,7 +53,6 @@ from collections.abc import Mapping
 from typing import Any
 
 import numpy as np
-import numpy.typing as npt
 
 from ._messages import close_matches, listing
 from ._reruns import recorded_arguments
@@ -63,6 +62,7 @@ from ._rule_sets import (
     ETAP_2024,
     ETAP_PASSING_SAMPLES,
     FOLD_CHANGE,
+    MEAN_COUNT,
     MODELS,
     N_PERMUTATIONS,
     NTP_COVERAGE,
@@ -70,28 +70,38 @@ from ._rule_sets import (
     WILLIAMS_P,
 )
 from .benchmark_responses import SD, BenchmarkResponse
+from .cube import Cube
 from .dose_designs import INFERENTIAL
 from .dose_responses import (
     BENCHMARK_DOSES,
+    DOSE_GROUPS,
     GATE,
     RULE_SET,
+    SPLINE,
     DoseResponseResult,
     axis_text,
     gate_text,
+    used_samples,
 )
-from .normalization import _row_quantiles, cpm, median_ratio_size_factors
-from .permutation_checks import PermutationCheck
+from .normalization import (
+    RELEVANCE,
+    SPURIOUS_SPIKE,
+    THIRD_QUARTILE,
+    cpm,
+    first_failed_rule,
+    median_ratio_size_factors,
+    relevant,
+    separated,
+    spiked,
+)
+from .permutation_checks import PermutationCheck, checked_result
 from .stats._benchmark_dose_flags import check_texts
-from .stats._dose_curve_models import bound_texts
+from .stats._dose_curve_models import SETS, bound_texts
 from .stats._points_of_departure import MIN_GENES
 from .stats.dose_curves import CONSTANT
 from .stats.potency import BOUNDS, STATUSES
 from .table import Table
 from .transcriptomic_points_of_departure import PointsOfDeparture
-
-FloatArray = npt.NDArray[np.float64]
-BoolArray = npt.NDArray[np.bool_]
-IntArray = npt.NDArray[np.intp]
 
 FORMAT = "cytepool.dose_response_record"
 """The ``format`` of a record."""
@@ -176,28 +186,23 @@ _SCOPE = (
     "a value for the study comes only from the study rule of points_of_departure, "
     "across the cell types."
 )
-_COVARIANCE_STATEMENT = (
+_SCOPE_WITHOUT_CELLS = (
+    "The profiles of one group, which record no cell numbers, such as bulk RNA of a "
+    "tissue, analysed as one data set by the methods named."
+)
+_POOLED = (
     "Each sample's cells of the cell type are summed into one profile, so cells "
-    "never enter as replicates. Samples processed or housed together (the same day, "
-    "lane, chip or cage, littermates) may covary in ways the data do not record; "
-    "stating them is the analyst's part."
+    "never enter as replicates."
+)
+_UNRECORDED = (
+    "Samples processed or housed together (the same day, lane, chip or cage, "
+    "littermates) may covary in ways the data do not record; stating them is the "
+    "analyst's part."
 )
 _VERSION = re.compile(r"\d+(\.\d+)*((a|b|rc)\d+)?(\.post\d+)?")
 _LOCAL = re.compile(r"\+g(?P<commit>[0-9a-f]+)(?P<changed>\.d\d{8})?")
 
 # Verheijen et al. (2022), Fig. 2 and Sec. 4.2: R-ODAF's rules for RNA-seq data.
-RELEVANT_CPM = 1.0
-"""The CPM that a replicate reaches to count as expressed."""
-RELEVANT_SHARE = 0.75
-"""The share of a condition's replicates that are expressed for relevance."""
-SPIKE_FACTOR = 1.4
-SPIKE_EXPONENT = -0.66
-"""A spike is a replicate holding more than ``1.4 n^-0.66`` of the condition's total."""
-
-MEETS, RELEVANCE, SPURIOUS_SPIKE, THIRD_QUARTILE = 0, 1, 2, 3
-"""The codes of :func:`first_failed_rule`: the rules in the order R-ODAF applies
-them."""
-
 _R_ODAF_SOURCE = (
     "the Regulatory Omics Data Analysis Framework (R-ODAF; Verheijen et al. 2022, "
     "Fig. 2 and Sec. 4.2)"
@@ -236,6 +241,46 @@ _R_ODAF_GENE_RULES = {
     ),
 }
 _R_ODAF_FDR = 0.01
+
+# The words of the runs' settings, which the items, the manifest and the methods
+# paragraph share.
+_SIDES = {
+    "up": "one-sided, for a rise with dose",
+    "down": "one-sided, for a fall with dose",
+}
+_GATE_F_TESTS = {
+    SPLINE: "a moderated F-test of a natural cubic spline of {axis}",
+    DOSE_GROUPS: "a moderated F-test of every treated dose against the vehicle",
+}
+_MODEL_SETS = {
+    "epa": "the eight models of NTP and ETAP in BMDS's forms",
+    "bmdexpress": "the eight models of NTP and ETAP with the bounds of BMDS 2's "
+    "programs, as BMDExpress fits them",
+    "ll4": "the four-parameter log-logistic model (drc's LL.4)",
+    "dromics": "DRomics' models",
+}
+_POINT_RULES = {
+    "ntp_2018": "NTP's gene-set rule",
+    "etap_2024": "ETAP's gene-set rule",
+    "5th_percentile": "the 5th percentile of the genes' BMDs",
+    "25th_gene": "the 25th lowest gene BMD",
+    "first_mode": "the first mode of the genes' BMDs",
+    "lowest_consistent_response_dose": "the lowest consistent response dose",
+}
+# Each type of scores: what they are, and what one row of their tests is.
+_SCORES = {
+    "PathwayScores": ("gene-set scores", "gene set"),
+    "Activities": ("activities of a network's sources", "source"),
+}
+_SCORE_METHODS = {
+    "gsva": "GSVA",
+    "ssgsea": "ssGSEA",
+    "combined_z_scores": "combined z-scores",
+    "plage": "PLAGE",
+    "ulm": "a univariate linear model",
+    "mlm": "a multivariate linear model",
+    "weighted_aggregate": "a weighted aggregate",
+}
 
 
 # ---------------------------------------------------------------------------------
@@ -281,7 +326,7 @@ def checked_extras(
                 "permutation_check must be a PermutationCheck, from "
                 f"permutation_check(result), got {type(permutation_check).__name__}"
             )
-        if permutation_check.provenance["result"] != _checked_run(result):
+        if permutation_check.provenance["result"] != checked_result(result):
             raise ValueError(
                 "permutation_check checked another run of dose_response; pass the "
                 "check of this result, permutation_check(result)"
@@ -308,18 +353,6 @@ def checked_extras(
     return stated
 
 
-def _checked_run(result: DoseResponseResult) -> dict[str, Any]:
-    """What a permutation check records of the result it checked."""
-    provenance = result.provenance
-    return {
-        "cube": provenance["cube"]["fingerprint"],
-        "gate": result.gate,
-        "seed": result.settings["seed"],
-        "settings": result.settings,
-        "analysis_settings": provenance["analysis_settings"],
-    }
-
-
 # ---------------------------------------------------------------------------------
 # The record.
 # ---------------------------------------------------------------------------------
@@ -334,10 +367,8 @@ def dose_response_record(
     study_conditions: Mapping[str, str] | None = None,
 ) -> dict[str, Any]:
     """The record of one cell type of a result, as a new dict that JSON writes
-    without NaN or infinities; ``DoseResponseResult.record`` documents it."""
-    stated = checked_extras(
-        result, points_of_departure, permutation_check, study_conditions
-    )
+    without NaN or infinities, from extras that ``checked_extras`` checked;
+    ``DoseResponseResult.record`` documents it."""
     run = _Run(result, group, points_of_departure, permutation_check)
     return {
         "format": FORMAT,
@@ -346,7 +377,7 @@ def dose_response_record(
         "status": run.entry["status"],
         "tested": run.entry["tested"],
         "reason": run.entry["reason"],
-        "scope": _SCOPE,
+        "scope": _SCOPE if run.has_cells else _SCOPE_WITHOUT_CELLS,
         "oecd_2023": {
             "framework": "OECD Omics Reporting Framework (OORF), OECD Series on "
             "Testing and Assessment No. 390, ENV/CBC/MONO(2023)41, "
@@ -355,12 +386,14 @@ def dose_response_record(
         },
         "pseudobulk": _pseudobulk(run),
         "r_odaf": _r_odaf_statement(run),
-        "rule_set": _rule_set_section(run, stated),
+        "rule_set": _rule_set_section(run, study_conditions),
         "permutation_check": _permutation_section(run),
         "results": _results(run),
         "run_time": _run_time(run),
         "rerun": _rerun(run),
-        "study_conditions": stated,
+        "study_conditions": None
+        if study_conditions is None
+        else dict(study_conditions),
     }
 
 
@@ -393,6 +426,18 @@ class _Run:
     @property
     def tested(self) -> bool:
         return bool(self.entry["tested"])
+
+    @property
+    def has_cells(self) -> bool:
+        return _has_cells(self.provenance)
+
+    @property
+    def row(self) -> str:
+        return _row_word(self.provenance)
+
+    @property
+    def random_effects(self) -> list[str]:
+        return _random_effects(self.result)
 
     @property
     def has_curves(self) -> bool:
@@ -431,6 +476,83 @@ class _Run:
             return self.result.table(self.group, name)
         except KeyError:
             return None
+
+
+def _has_cells(provenance: Mapping[str, Any]) -> bool:
+    """Whether the cube analysed records cell numbers, so that each profile pools a
+    sample's cells."""
+    cube = provenance["cube"]
+    return cube is not None and cube["digests"]["n_cells"] is not None
+
+
+def _row_word(provenance: Mapping[str, Any]) -> str:
+    """What a row of the tests is: a gene, or for scores a gene set or a source."""
+    scores = provenance["scores"]
+    return "gene" if scores is None else _SCORES[scores["type"]][1]
+
+
+def _random_effects(result: DoseResponseResult) -> list[str]:
+    """The design's random effects as written; none for a result without a design."""
+    design = result.design
+    return [] if design is None else [str(effect) for effect in design.random]
+
+
+def _scores_text(scores: Mapping[str, Any]) -> str:
+    """Scores tested in place of genes, in words."""
+    what = _SCORES[scores["type"]][0]
+    return (
+        f"the {what} of one cell type's samples, by {_SCORE_METHODS[scores['method']]}"
+    )
+
+
+def _sentence_case(text: str) -> str:
+    return text[:1].upper() + text[1:]
+
+
+def gate_words(settings: Mapping[str, Any]) -> str:
+    """The gate of a run's settings in words, as printouts give it, and its direction
+    when it is one-sided; the items and the manifest describe the gate so."""
+    side = _SIDES.get(settings["direction"])
+    text = gate_text(settings["gate"])
+    return text if side is None else f"{text}; {side}"
+
+
+def _direction_text(direction: str | None) -> str:
+    """Which tests the direction makes one-sided."""
+    if direction is None:
+        return "two-sided"
+    return (
+        f"{_SIDES[direction]}: the gate's test and the other tests with a sign; the "
+        "F-tests and each dose against the vehicle stay two-sided"
+    )
+
+
+def _normalization(options: Mapping[str, Any]) -> str:
+    """The normalization factors of the moderated fit, in words."""
+    if options.get("normalization") == "tmm":
+        return "TMM normalization factors"
+    return "no normalization factors"
+
+
+def _model_choice(selection: str | None) -> str:
+    """How each gene's model is chosen for its BMDs, in words."""
+    if selection is None:
+        return "the model of lowest AICc"
+    return "BMDS's recommended model, as pybmds 25.2 chooses it"
+
+
+def _variance_text(variance: str, row: str) -> str:
+    """How the curves weigh a row's values under a variance mode."""
+    if variance == CONSTANT:
+        return (
+            f"each {row}'s values under constant variance, by maximum likelihood, as "
+            "BMDS fits a gene's samples"
+        )
+    which = "residual" if variance == "weighted" else "moderated"
+    return (
+        "the dose-group means of the moderated fit, by generalized least squares with "
+        f"their covariance and the {row}'s {which} variance"
+    )
 
 
 def _item(report: Any) -> dict[str, Any]:
@@ -502,7 +624,7 @@ def _metadata_input(run: _Run) -> dict[str, Any]:
     }
     if design is not None:
         report["design_variables"] = list(design.model_matrix.variables)
-        report["random_effects"] = [str(effect) for effect in design.random]
+        report["random_effects"] = run.random_effects
     report["batch"] = run.settings["batch"]
     return _item(report)
 
@@ -583,7 +705,7 @@ def _availability(version: str) -> dict[str, Any]:
     }
 
 
-def _used_samples(run: _Run) -> Table:
+def _samples_used(run: _Run) -> Table:
     samples = run.result.design_report.samples.filter(group_id=run.group)
     return samples.filter(np.asarray(samples["used"], dtype=bool))
 
@@ -597,7 +719,7 @@ def _dose_levels(run: _Run) -> dict[str, Any]:
     """Each dose group of the design with the samples the cell type kept, and
     whether the analysis read it, with the reason when not."""
     axis = run.settings["dose"]
-    used = _used_samples(run)
+    used = _samples_used(run)
     compared = set(run.entry["doses"])
     left_out = set(_left_out_by_rules(run))
     levels = []
@@ -611,7 +733,7 @@ def _dose_levels(run: _Run) -> dict[str, Any]:
             )
             if level == dose
         ]
-        entry: dict[str, Any] = {"dose": dose, "n": len(ids), "samples": ids}
+        entry: dict[str, Any] = {"dose": dose, "n_samples": len(ids), "samples": ids}
         if not run.tested:
             entry["reason"] = f"the cell type was not tested: {run.entry['reason']}"
         elif dose in left_out:
@@ -639,7 +761,7 @@ def _values(run: _Run) -> dict[str, Any]:
     if run.result.cube is not None and "symbol" in run.result.cube.features:
         features.append("symbol")
     if run.scores is not None:
-        values = f"the {run.scores['type']} of each gene set or source, by {run.scores['method']}"
+        values = _scores_text(run.scores)
         features = ["gene_set" if run.scores["type"] == "PathwayScores" else "source"]
     elif run.rules is not None:
         values = (
@@ -665,14 +787,9 @@ def _values(run: _Run) -> dict[str, Any]:
 def _log_cpm_text(run: _Run) -> str:
     """The values of the moderated tests, in words."""
     name = "voom's" if run.provenance["method"] != "limma_trend" else "the"
-    factors = (
-        "TMM normalization factors"
-        if run.options.get("normalization") == "tmm"
-        else "no normalization factors"
-    )
     return (
         f"{name} log2 counts per million of the genes that pass the expression "
-        f"filter, with {factors}"
+        f"filter, with {_normalization(run.options)}"
     )
 
 
@@ -692,28 +809,29 @@ def _prefilter_items(run: _Run) -> dict[str, dict[str, Any]]:
             for number in ("4.3.4.1", "4.3.4.2", "4.3.4.3", "4.3.4.4")
         } | {"4.3.4.5": _item(_filtering(run))}
     gate = run.settings["gate"]
-    others = [test for test in run.entry["tests"]] + list(run.entry["contrast_tests"])
+    direction = run.settings["direction"]
+    side = "" if direction is None else f", {_SIDES[direction]}"
+    test: dict[str, Any] = {
+        "gate": gate_words(run.settings),
+        "direction": _direction_text(direction),
+        "other_tests": [*run.entry["tests"], *run.entry["contrast_tests"]],
+    }
     if run.rules is not None:
         texts = run.rule_texts()
         steps = ("ANOVA pre-modelling test", "Williams' trend test", "fold change")
-        test = {
-            "rule_set": {step: texts[step] for step in steps},
-            "gate": gate_text(gate),
-            "other_tests": others,
-        }
+        test = {"rule_set": {step: texts[step] for step in steps}} | test
         threshold = (
             f"Williams' trend test p < {WILLIAMS_P:g}, not adjusted, and a change of "
             f"at least {FOLD_CHANGE:g}-fold; the cell type is analysed when a gene's "
             f"adjusted ANOVA p-value is below {ANOVA_FDR:g}; the gate beside them at "
-            f"{100.0 * gate['fdr']:g}% FDR"
+            f"{100.0 * gate['fdr']:g}% FDR{side}"
         )
         correction = (
             "Benjamini-Hochberg for the ANOVA pre-modelling test; none for Williams' "
             f"trend test; the gate: {run.provenance['gate_adjustment']}"
         )
     else:
-        test = {"gate": gate_text(gate), "other_tests": others}
-        threshold = f"adjusted p-value at most {gate['fdr']:g} (the gate's FDR)"
+        threshold = f"adjusted p-value at most {gate['fdr']:g} (the gate's FDR){side}"
         correction = run.provenance["gate_adjustment"]
     return {
         "4.3.4.1": _item(test),
@@ -734,27 +852,32 @@ def _number(value: float) -> float | str | None:
 
 
 def _test_parameters(run: _Run) -> dict[str, Any]:
-    fit = run.entry["fit"] or {}
     d0 = float(run.summary["df_prior"])
     d = float(run.summary["df_residual"])
     share = 1.0 if math.isinf(d0) else d0 / (d0 + d)
     medians = run.provenance["method"] == "dream_voom" or bool(
         run.options.get("robust")
     )
+    row = run.row
+    note = (
+        f"df_prior and df_residual are medians over the {row}s, and so the prior's "
+        "share d0 / (d0 + d)"
+        if medians
+        else "the prior's share of each moderated variance is d0 / (d0 + d)"
+    )
+    if run.scores is None:
+        note += "; result.fit(group).moderated.prior_variance gives the prior variance"
     moderation = {
-        "method": "empirical Bayes moderation of each gene's variance across the "
-        "cell type's genes (limma)",
+        "method": f"none: limma does not moderate one or two {row}s, so each keeps its "
+        "own variance"
+        if d0 == 0.0
+        else f"empirical Bayes moderation of each {row}'s variance across the {row}s "
+        "tested (limma)",
         "robust": run.options.get("robust", False),
         "df_prior": _number(d0),
         "df_residual": _number(d),
         "prior_share": _number(share),
-        "note": (
-            "df_prior and df_residual are medians over the genes, and so the prior's "
-            "share d0 / (d0 + d)"
-            if medians
-            else "the prior's share of each moderated variance is d0 / (d0 + d)"
-        )
-        + "; result.fit(group).moderated.prior_variance gives the prior variance",
+        "note": note,
     }
     if run.provenance["method"] == "limma_trend":
         moderation["trend"] = True
@@ -762,7 +885,7 @@ def _test_parameters(run: _Run) -> dict[str, Any]:
     if run.provenance["method"] in ("limma_voom", "dream_voom"):
         weights["voom"] = {
             "precision_weights": True,
-            "span": _number(float(fit.get("voom_span", math.nan))),
+            "span": _number(float(run.entry["fit"]["voom_span"])),
         }
     weights["quality_weights"] = run.options.get("quality_weights")
     weights["prior_weights"] = run.options.get("prior_weights")
@@ -770,9 +893,7 @@ def _test_parameters(run: _Run) -> dict[str, Any]:
         "spline": axis_text(run.result.dose, run.settings["spline_basis"]),
         "moderation": moderation,
         "weights": weights,
-        "random_effects": [str(e) for e in run.result.design.random]
-        if run.result.design is not None
-        else [],
+        "random_effects": run.random_effects,
         "contrast_standard_errors": run.options.get("contrast_standard_errors"),
     }
     if run.entry["contrast_tests"]:
@@ -782,10 +903,9 @@ def _test_parameters(run: _Run) -> dict[str, Any]:
             "p-value's standard error in the table",
         }
     if run.rules is not None:
-        record = run.entry["rule_set"] or {}
         report["williams_permutations"] = {
             "n": N_PERMUTATIONS,
-            "seed": record.get("seed"),
+            "seed": run.entry["rule_set"]["seed"],
         }
     return report
 
@@ -796,9 +916,7 @@ def _filtering(run: _Run) -> Any:
         "min_counts": run.settings["min_counts"],
     }
     if run.scores is None:
-        report["expression_filter"] = (
-            run.options.get("expression_filter") if run.options else None
-        )
+        report["expression_filter"] = run.options.get("expression_filter")
     fold = run.settings["gate"]["fold_change"]
     if fold is not None:
         report["fold_change"] = f"TREAT beyond {fold:g}-fold at one dose or more"
@@ -824,24 +942,19 @@ def _curve_items(run: _Run) -> dict[str, dict[str, Any]]:
         curves = run.entry["curves"]
         model_set, variance = run.settings["models"], curves["variance"]
         fitted, not_fitted = curves["models"], curves["models_not_fitted"]
-        choice = (
-            "the model of lowest AICc"
-            if run.settings["selection"] is None
-            else "BMDS's recommended model, as pybmds 25.2 chooses it "
-            f"(selection={run.settings['selection']!r})"
-        )
+        choice = _model_choice(run.settings["selection"])
         given = [BenchmarkResponse(**bmr) for bmr in run.settings["bmr"] or []]
-    fit = (
-        "by maximum likelihood under constant variance"
-        if variance == CONSTANT
-        else "by generalized least squares on the cell type's dose-group means"
-    )
+    one_model = len(SETS[model_set]) == 1
+    fit = _variance_text(variance, run.row)
     items = {
         "4.3.5.1": _item(
-            "parametric: each gene's values fitted with the models of the set "
-            f"{model_set!r}, {fit}"
+            f"parametric: {_MODEL_SETS[model_set]}, the set {model_set!r}, fitted to "
+            f"{fit}"
         ),
-        "4.3.5.2": _item(f"one model per gene: {choice}"),
+        "4.3.5.2": _item(
+            f"one model per {run.row}: "
+            + ("the set's only model" if one_model else choice)
+        ),
         "4.3.5.3": _item(
             {
                 "models": {name: fitter["models"][name]["mean"] for name in fitted},
@@ -856,8 +969,10 @@ def _curve_items(run: _Run) -> dict[str, dict[str, Any]]:
             }
         ),
         "4.3.5.9": _item({name: bound_texts(model_set, name) for name in fitted}),
-        "4.3.5.10": _item(_VARIANCE_TEXTS[variance]),
-        "4.3.5.11": _item(choice),
+        "4.3.5.10": _item(f"{variance}: {fit}"),
+        "4.3.5.11": _na(f"the set {model_set!r} has one model, so none is chosen")
+        if one_model
+        else _item(choice),
     }
     benchmark = run.entry["benchmark_doses"]
     if benchmark is None:
@@ -869,7 +984,7 @@ def _curve_items(run: _Run) -> dict[str, dict[str, Any]]:
         [
             {
                 "bmr": bmr.label,
-                "type": _BMR_TYPES[bmr.kind],
+                "type": _bmr_type(bmr.kind, run.scores is None),
                 "bounds": benchmark["thresholds"][bmr.label],
             }
             for bmr in responses
@@ -894,20 +1009,17 @@ def _curve_items(run: _Run) -> dict[str, dict[str, Any]]:
 
 # The fitter's settings that 4.3.5.7 reports.
 _FIT_SETTINGS = ("grid_sizes", "refinement_starts", "max_iterations", "stop_decrease")
-_VARIANCE_TEXTS = {
-    "constant": "constant variance: each gene's values in the cell type, as BMDS fits "
-    "a gene's samples",
-    "weighted": "the dose-group means of the moderated fit, weighted by their "
-    "covariance with the gene's residual variance",
-    "moderated": "the dose-group means of the moderated fit, weighted by their "
-    "covariance with the gene's moderated variance",
-}
-_BMR_TYPES = {
-    "sd": "a multiple of the SD of a vehicle replicate, the SD of the fitted curve's "
-    "likelihood",
-    "absolute": "a change in the values' units, log2 expression, from the curve's "
-    "level at dose 0",
-}
+
+
+def _bmr_type(kind: str, genes: bool) -> str:
+    """What a kind of BMR measures, in words."""
+    if kind == SD:
+        return (
+            "a multiple of the SD of a vehicle replicate, the SD of the fitted curve's "
+            "likelihood"
+        )
+    units = "log2 expression" if genes else "the scores' units"
+    return f"a change in {units} from the curve's level at dose 0"
 
 
 def _extrapolation(run: _Run, benchmark: Mapping[str, Any]) -> dict[str, Any]:
@@ -951,8 +1063,7 @@ def _gene_set_items(run: _Run) -> dict[str, dict[str, Any]]:
 
 
 def _covariance(run: _Run) -> dict[str, Any]:
-    design = run.result.design
-    random = [] if design is None else [str(e) for e in design.random]
+    random = run.random_effects
     if random:
         model = (
             f"the samples of one level of {listing(random)} covary through a random "
@@ -960,7 +1071,8 @@ def _covariance(run: _Run) -> dict[str, Any]:
         )
     else:
         model = "profiles independent given the design's terms"
-    report: dict[str, Any] = {"model": model, "statement": _COVARIANCE_STATEMENT}
+    statement = f"{_POOLED} {_UNRECORDED}" if run.has_cells else _UNRECORDED
+    report: dict[str, Any] = {"model": model, "statement": statement}
     batch = run.settings["batch"]
     if batch is not None:
         report["batch"] = {
@@ -976,15 +1088,14 @@ def _effects_model(run: _Run) -> dict[str, Any]:
         "formula": None if design is None else design.formula,
         "dose": "one indicator per treated dose group, the vehicle as reference "
         "(the dose groups' model); the tests are contrasts of it",
-        "random_effects": [] if design is None else [str(e) for e in design.random],
-        "model_formula": (run.provenance["design"] or {}).get("formula"),
+        "random_effects": run.random_effects,
+        "dose_group_model": (run.provenance["design"] or {}).get("formula"),
     }
 
 
 def _pseudobulk(run: _Run) -> dict[str, Any]:
-    used = _used_samples(run)
+    used = _samples_used(run)
     groups = []
-    has_cells = "n_cells" in used
     for dose in sorted(set(used["dose"].tolist())):
         rows = used.filter(dose=dose)
         entry: dict[str, Any] = {"dose": dose, "n_samples": len(rows)}
@@ -1001,128 +1112,17 @@ def _pseudobulk(run: _Run) -> dict[str, Any]:
         "dose_groups": groups,
         "min_cells": run.settings["min_cells"],
         "min_counts": run.settings["min_counts"],
-        "cells": "each profile sums the counts of the sample's cells of the cell type"
-        if has_cells
-        else "the cube records no cell numbers",
+        "cells": _cells_text(run, "n_cells" in used),
     }
 
 
-# ---------------------------------------------------------------------------------
-# R-ODAF's three filters on arrays (Verheijen et al. 2022, Sec. 4.2), each read on a
-# treatment and its control: relevance, 75% or more of a condition's replicates at
-# 1 CPM or more; spurious spike, one replicate holding more than 1.4 n^-0.66 of the
-# condition's total count of the gene, n its replicates, on DESeq2's normalized
-# counts; third quartile, the median of one condition above the third quartile of
-# the other (R's type 7). A dose series compares each treated dose with the vehicle,
-# group 0.
-# ---------------------------------------------------------------------------------
-
-
-def spike_threshold(n: int) -> float:
-    """The largest share of a condition's total count that one of its ``n``
-    replicates may hold: ``1.4 n^-0.66``, above 1 (no spike possible) at one
-    replicate."""
-    return float(SPIKE_FACTOR * float(n) ** SPIKE_EXPONENT)
-
-
-def relevant(cpm_values: FloatArray, groups: IntArray, n_groups: int) -> BoolArray:
-    """Whether each group's replicates are expressed in each gene: 75% or more of them
-    at 1 CPM or more.
-
-    Args:
-        cpm_values: Counts per million, samples x genes.
-        groups: Each sample's group, 0 (the vehicle) to ``n_groups - 1``.
-        n_groups: The groups; each holds a sample.
-
-    Returns:
-        Array of shape ``(n_groups, n_genes)``.
-    """
-    found = np.empty((n_groups, cpm_values.shape[1]), dtype=bool)
-    for group in range(n_groups):
-        rows = groups == group
-        expressed = np.count_nonzero(cpm_values[rows] >= RELEVANT_CPM, axis=0)
-        found[group] = expressed >= RELEVANT_SHARE * np.count_nonzero(rows)
-    return found
-
-
-def spiked(normalized: FloatArray, groups: IntArray, n_groups: int) -> BoolArray:
-    """Whether one replicate holds more than ``1.4 n^-0.66`` of its group's total
-    count of each gene; never in a group whose counts of the gene are all 0.
-
-    Args:
-        normalized: DESeq2's normalized counts, samples x genes.
-        groups: Each sample's group, 0 (the vehicle) to ``n_groups - 1``.
-        n_groups: The groups; each holds a sample.
-
-    Returns:
-        Array of shape ``(n_groups, n_genes)``.
-    """
-    found = np.empty((n_groups, normalized.shape[1]), dtype=bool)
-    for group in range(n_groups):
-        values = normalized[groups == group]
-        total = values.sum(axis=0)
-        largest = values.max(axis=0)
-        threshold = spike_threshold(values.shape[0])
-        with np.errstate(invalid="ignore", divide="ignore"):
-            found[group] = (total > 0) & (largest / total > threshold)
-    return found
-
-
-def separated(normalized: FloatArray, groups: IntArray, n_groups: int) -> BoolArray:
-    """Whether each treated group and the vehicle are apart in each gene: the median
-    of one higher than the third quartile of the other, R's type 7 quantiles.
-
-    Args:
-        normalized: DESeq2's normalized counts, samples x genes.
-        groups: Each sample's group, 0 (the vehicle) to ``n_groups - 1``.
-        n_groups: The groups, at least two; each holds a sample.
-
-    Returns:
-        Array of shape ``(n_groups - 1, n_genes)``, row k - 1 for group k.
-    """
-    by_group = [
-        np.ascontiguousarray(normalized[groups == group].T) for group in range(n_groups)
-    ]
-    medians = [_row_quantiles(values, 0.5) for values in by_group]
-    quartiles = [_row_quantiles(values, 0.75) for values in by_group]
-    return np.array(
-        [
-            (medians[group] > quartiles[0]) | (medians[0] > quartiles[group])
-            for group in range(1, n_groups)
-        ],
-        dtype=bool,
-    ).reshape(n_groups - 1, normalized.shape[1])
-
-
-def first_failed_rule(
-    relevance: BoolArray, spikes: BoolArray, separation: BoolArray
-) -> IntArray:
-    """The first rule each gene fails, in R-ODAF's order, or :data:`MEETS`.
-
-    A gene meets the filters at a treated dose when the vehicle or the dose is
-    relevant, neither spikes and the two are apart; it meets them when it does so at
-    one dose or more, as the union of R-ODAF's genes over the comparisons with the
-    vehicle. Otherwise it fails relevance when no group is relevant, the spike rule
-    when each dose with relevance spikes in the vehicle or the dose, and the third
-    quartile rule otherwise.
-
-    Args:
-        relevance, spikes: From :func:`relevant` and :func:`spiked`,
-            ``(n_groups, n_genes)``.
-        separation: From :func:`separated`, ``(n_groups - 1, n_genes)``.
-
-    Returns:
-        One code per gene: :data:`MEETS`, :data:`RELEVANCE`,
-        :data:`SPURIOUS_SPIKE` or :data:`THIRD_QUARTILE`.
-    """
-    relevant_at = relevance[0] | relevance[1:]
-    clean_at = relevant_at & ~(spikes[0] | spikes[1:])
-    meets_at = clean_at & separation
-    return np.select(
-        [meets_at.any(axis=0), ~relevant_at.any(axis=0), ~clean_at.any(axis=0)],
-        [MEETS, RELEVANCE, SPURIOUS_SPIKE],
-        THIRD_QUARTILE,
-    ).astype(np.intp)
+def _cells_text(run: _Run, counted: bool) -> str:
+    """How the profiles were formed, from the cells the samples record."""
+    if run.scores is not None:
+        return "the scores hold no cell numbers"
+    if counted:
+        return "each profile sums the counts of the sample's cells of the cell type"
+    return "the cube records no cell numbers, so min_cells did not apply"
 
 
 # ---------------------------------------------------------------------------------
@@ -1212,19 +1212,12 @@ def _r_odaf_genes(
         )
     if not selected.any():
         return _not_assessed("no gene was selected")
-    samples = _r_odaf_samples(run)
-    index = {s: i for i, s in enumerate(cube.samples["sample_id"].tolist())}
-    rows = [index[s] for s in samples["sample_id"].tolist()]
-    counts = np.asarray(cube.layer("counts", run.group), dtype=np.float64)[rows]
-    levels = sorted(set(samples["dose"].tolist()))
-    groups = np.array(
-        [levels.index(d) for d in samples["dose"].tolist()], dtype=np.intp
-    )
+    counts, groups, levels = _r_odaf_counts(run, cube)
     features = {f: i for i, f in enumerate(cube.features["feature_id"].tolist())}
     tested = np.array(
         [features[f] for f in table["feature_id"].tolist()], dtype=np.intp
     )
-    relevance = relevant(cpm(counts), groups, len(levels))[:, tested]
+    relevance = relevant(cpm(counts), groups, levels.size)[:, tested]
     ids = np.array(table["feature_id"].tolist(), dtype=object)
     fails_tested = ~(relevance[0] | relevance[1:]).any(axis=0)
     picked = np.flatnonzero(selected)
@@ -1233,17 +1226,14 @@ def _r_odaf_genes(
     except ValueError:
         reason = "every feature has a zero count in some sample, so DESeq2's size factors are undefined"
         failing = ids[picked][fails_tested[picked]]
-        found = {
-            code: {"status": "not assessed", "reason": reason}
-            for code in (SPURIOUS_SPIKE, THIRD_QUARTILE)
-        }
+        found = _not_assessed(reason)
         found[RELEVANCE] = _gene_row(failing, int(fails_tested.sum()))
         return found
     normalized = (counts / factors[:, None])[:, tested[picked]]
     codes = first_failed_rule(
         relevance[:, picked],
-        spiked(normalized, groups, len(levels)),
-        separated(normalized, groups, len(levels)),
+        spiked(normalized, groups, levels.size),
+        separated(normalized, groups, levels.size),
     )
     found = {}
     for code in _R_ODAF_GENE_RULES:
@@ -1265,15 +1255,15 @@ def _gene_row(failing: np.ndarray, failing_tested: int | None) -> dict[str, Any]
     return row
 
 
-def _r_odaf_samples(run: _Run) -> Table:
-    """The samples the selection read: the cell type's used samples, without the
-    dose levels a rule set left out."""
-    used = _used_samples(run)
-    left_out = set(_left_out_by_rules(run))
-    if not left_out:
-        return used
-    keep = np.array([d not in left_out for d in used["dose"].tolist()], dtype=bool)
-    return used.filter(keep)
+def _r_odaf_counts(run: _Run, cube: Cube) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """The counts of every feature, samples x features, of the samples the selection
+    read: the cell type's used samples, without the dose levels a rule set left out;
+    each sample's dose group, 0 for the vehicle; and the groups' doses."""
+    samples = run.result.design_report.samples.filter(group_id=run.group)
+    _, doses, counts = used_samples(cube, samples, run.group)
+    keep = ~np.isin(doses, _left_out_by_rules(run))
+    levels, groups = np.unique(doses[keep], return_inverse=True)
+    return counts[keep], groups.astype(np.intp), levels
 
 
 def _fdr_row(run: _Run) -> dict[str, Any]:
@@ -1306,9 +1296,10 @@ def _rule_set_section(
     rule_set = BY_NAME[run.rules]
     settings = _rows(run.result.rules(run.group))
     departures = [f"{row.setting}: {row.value}" for row in rule_set.not_applied]
-    departures.append(
-        "the pseudobulk profiles of one cell type in place of bulk RNA of the tissue"
-    )
+    if run.has_cells:
+        departures.append(
+            "the pseudobulk profiles of one cell type in place of bulk RNA of the tissue"
+        )
     section: dict[str, Any] = {
         "name": rule_set.name,
         "document": rule_set.document,
@@ -1330,8 +1321,8 @@ def _rule_set_section(
         ]
         unmet = [m for m in section["minimums"] if not m["met"]]
         departures = [
-            f"{m['minimum']} (Sec. {m['section']}): {m['required']} required, "
-            f"{m['observed']} observed; {m['when_unmet']}"
+            f"{m['minimum']} (Sec. {m['section']}): required: {m['required']}; "
+            f"observed: {m['observed']}; {m['when_unmet']}"
             for m in unmet
         ] + departures
         section["study_conditions"] = [
@@ -1392,11 +1383,7 @@ def _json_value(value: Any) -> Any:
 
 
 def _results(run: _Run) -> dict[str, Any]:
-    summary = {
-        name: _json_value(value)
-        for name, value in run.summary.items()
-        if name != "group_id"
-    }
+    summary = {name: value for name, value in run.summary.items() if name != "group_id"}
     report: dict[str, Any] = {"summary": summary}
     doses = run.table(BENCHMARK_DOSES) if run.has_benchmark_doses else None
     if doses is not None:
@@ -1416,15 +1403,17 @@ def _results(run: _Run) -> dict[str, Any]:
 
 def _run_time(run: _Run) -> dict[str, Any]:
     report: dict[str, Any] = {
-        "dose_response": run.entry["run_time"],
-        "whole_run": run.provenance["run_time"],
+        "dose_response": {
+            "cell_type": run.entry["run_time"],
+            "whole_run": run.provenance["run_time"],
+        }
     }
     if run.pods is not None:
         record = run.pods.provenance
-        entry = next((g for g in record["groups"] if g["group_id"] == run.group), None)
+        entry = next(g for g in record["groups"] if g["group_id"] == run.group)
         report["points_of_departure"] = {
-            "cell_type": None if entry is None else entry.get("run_time"),
-            "whole_run": record.get("run_time"),
+            "cell_type": entry["run_time"],
+            "whole_run": record["run_time"],
         }
     return report
 
@@ -1445,7 +1434,7 @@ def _rerun(run: _Run) -> dict[str, Any]:
     else:
         report["design"] = {
             "formula": design.formula,
-            "random": [str(e) for e in design.random] or None,
+            "random": run.random_effects or None,
             "levels": {name: list(values) for name, values in design.levels.items()}
             or None,
             "samples": _design_columns(run),
@@ -1624,18 +1613,24 @@ def methods_text(
     points_of_departure: PointsOfDeparture | None = None,
     permutation_check: PermutationCheck | None = None,
 ) -> str:
-    """The methods paragraph of a run and its references;
-    ``DoseResponseResult.methods_text`` documents it."""
-    checked_extras(result, points_of_departure, permutation_check, None)
+    """The methods paragraph of a run and its references, from extras that
+    ``checked_extras`` checked; ``DoseResponseResult.methods_text`` documents it."""
     paragraph = _Paragraph()
     provenance = result.provenance
     settings = provenance["settings"]
+    pooled = _has_cells(provenance)
+    noun = "cell type" if pooled else "group"
+    row = _row_word(provenance)
     paragraph.add(
-        "Dose response was analysed in each cell type with CytePool "
+        f"Dose response was analysed in each {noun} with CytePool "
         f"{provenance['versions']['cytepool']} ({REPOSITORY})."
     )
     scores = provenance["scores"]
-    if scores is None:
+    if scores is not None:
+        paragraph.add(
+            f"{_sentence_case(_scores_text(scores))}, were tested in place of genes."
+        )
+    elif pooled:
         counts = (
             f" or {settings['min_counts']:g} counts" if settings["min_counts"] else ""
         )
@@ -1644,75 +1639,54 @@ def methods_text(
             f"pseudobulk profile; profiles of fewer than {settings['min_cells']} "
             f"cells{counts} were left out."
         )
-    else:
+    elif settings["min_counts"]:
         paragraph.add(
-            f"The {scores['type']} of one cell type's samples ({scores['method']}) "
-            "were tested in place of genes."
+            f"Profiles of fewer than {settings['min_counts']:g} counts were left out."
         )
-    paragraph.add(_design_sentence(result))
+    paragraph.add(_design_sentence(result, noun))
     if any(entry["tested"] for entry in provenance["groups"]):
-        paragraph.add(_model_sentence(result, paragraph))
-        paragraph.add(_gate_sentence(settings["gate"], paragraph))
+        if settings["rules"] is not None:
+            paragraph.add(_rule_set_sentence(settings["rules"], noun, paragraph))
+        paragraph.add(_model_sentence(result, noun, paragraph))
+        paragraph.add(_gate_sentence(result, noun, paragraph))
         named = [t for t in _CONTRAST_TEST_WORKS if t in provenance["tests"]]
         if named:
             tests = [
                 f"{_CONTRAST_TEST_WORKS[t][0]} ({paragraph.cite(*_CONTRAST_TEST_WORKS[t][1])})"
                 for t in named
             ]
+            side = _SIDES.get(settings["direction"])
             paragraph.add(
-                f"Multiple contrast tests: {_all(tests)}, each gene's contrasts "
-                "together by the single-step max-t test."
+                f"Multiple contrast tests: {_all(tests)}, each {row}'s contrasts "
+                "together by the single-step max-t test"
+                + ("." if side is None else f", {side}.")
             )
     if settings["models"] is not None:
-        choice = (
-            "BMDS's recommended model, as pybmds 25.2 chooses it"
-            if settings["selection"] is not None
-            else f"the model of lowest AICc ({paragraph.cite('hurvich1989')})"
-        )
-        paragraph.add(
-            f"Curves of the models of the set {settings['models']!r} were fitted to "
-            f"each gene ({_variance_words(settings['variance'])}), and {choice} kept."
-        )
+        paragraph.add(_curves_sentence(result, noun, paragraph))
     if settings["bmr"] is not None:
-        given = [BenchmarkResponse(**bmr) for bmr in settings["bmr"]]
-        beside = (
-            ""
-            if BenchmarkResponse.sd(1.0) in given
-            else ", with the BMD at 1 SD beside"
-        )
-        levels = _all([_bmr_words(bmr) for bmr in given])
-        paragraph.add(
-            f"Benchmark doses ({paragraph.cite('crump1984')}) at {levels} came with "
-            f"{BOUNDS}, BMDL and BMDU, in the cell types that support tests{beside}."
-        )
-    if settings["rules"] is not None:
-        rule_set = BY_NAME[settings["rules"]]
-        paragraph.add(
-            f"{_RULE_SET_NAMES[rule_set.name]} workflow "
-            f"({paragraph.cite(_RULE_SET_WORKS[rule_set.name])}) ran in each cell "
-            "type as BMDExpress 2.30.520 runs it "
-            f"({paragraph.cite('phillips2019')}): log2(CPM + 1) of the genes with a "
-            "mean count of at least 5, the ANOVA pre-modelling test, Williams' trend "
-            "test with a 1.5-fold change, BMDS 2's models, the document's benchmark "
-            f"response of {rule_set.bmr_sd:g} SD, model choice and acceptance."
-        )
+        paragraph.add(_benchmark_sentence(result, noun, paragraph))
     if points_of_departure is not None:
-        paragraph.add(_points_sentence(points_of_departure, paragraph))
+        paragraph.add(
+            _points_sentence(points_of_departure, settings["rules"], noun, paragraph)
+        )
     if permutation_check is not None:
         check = permutation_check.settings
-        what = "the genes it passes"
+        what = f"the {row}s it passes"
         if permutation_check.points_of_departure is not None:
-            what += " and of the cell type's points of departure"
+            what += f" and of the {noun}'s points of departure"
         paragraph.add(
             f"The gate was run again on up to {check['n_permutations']:,} "
-            "permutations of the doses in each cell type, for a permutation p-value "
+            f"permutations of the doses in each {noun}, for a permutation p-value "
             f"of {what} ({paragraph.cite('phipson2010')})."
         )
     seeds = _seeds(result, points_of_departure, permutation_check)
     if seeds:
-        paragraph.add(f"Random numbers came from the seeds {_all(seeds)}.")
+        paragraph.add(
+            f"Random numbers came from the seed{'s' if len(seeds) > 1 else ''} "
+            f"{_all(seeds)}."
+        )
     paragraph.add(
-        "Each cell type's analysis is recorded in the shape of OECD's reporting "
+        f"Each {noun}'s analysis is recorded in the shape of OECD's reporting "
         "module for benchmark-dose analyses of omics data "
         f"({paragraph.cite('oecd2023')})."
     )
@@ -1740,15 +1714,15 @@ class _Paragraph:
         return " ".join(self._sentences) + "\n\nReferences\n" + "\n".join(references)
 
 
-def _design_sentence(result: DoseResponseResult) -> str:
+def _design_sentence(result: DoseResponseResult, noun: str) -> str:
     summary = result.summary
     statuses = summary["status"].tolist()
     groups = summary["group_id"].tolist()
     n = len(groups)
     tested = [g for g, t in zip(groups, summary["tested"].tolist(), strict=True) if t]
     sentence = (
-        f"A check of the design found {len(tested)} of {n} cell "
-        f"type{'' if n == 1 else 's'} fit for tests"
+        f"A check of the design found {len(tested)} of {n} {noun}"
+        f"{'' if n == 1 else 's'} fit for tests"
     )
     for status, words in (
         ("descriptive", "supported only description"),
@@ -1770,23 +1744,36 @@ def _all(items: list[str]) -> str:
     return listing(items, limit=len(items))
 
 
-def _model_sentence(result: DoseResponseResult, paragraph: _Paragraph) -> str:
+def _rule_set_sentence(name: str, noun: str, paragraph: _Paragraph) -> str:
+    rule_set = BY_NAME[name]
+    return (
+        f"{_RULE_SET_NAMES[name]} workflow ({paragraph.cite(_RULE_SET_WORKS[name])}) "
+        "ran as BMDExpress 2.30.520 runs it "
+        f"({paragraph.cite('phillips2019')}) in each {noun} that supports tests: "
+        f"log2(CPM + 1) of the genes with a mean count of at least {MEAN_COUNT:g}, "
+        "the ANOVA pre-modelling test, Williams' trend test with a "
+        f"{FOLD_CHANGE:g}-fold change, BMDS 2's models, the document's benchmark "
+        f"response of {rule_set.bmr_sd:g} SD, model choice and acceptance."
+    )
+
+
+def _model_sentence(
+    result: DoseResponseResult, noun: str, paragraph: _Paragraph
+) -> str:
     provenance = result.provenance
     method = provenance["method"]
     options = provenance["analysis_settings"] or {}
-    counts = (
-        f"TMM-normalized counts ({paragraph.cite('robinson2010a')})"
-        if options.get("normalization") == "tmm"
-        else "counts without normalization factors"
-    )
+    counts = f"counts with {_normalization(options)}"
+    if options.get("normalization") == "tmm":
+        counts += f" ({paragraph.cite('robinson2010a')})"
+    groups = "the dose groups" if noun == "group" else f"the dose groups of each {noun}"
     if method == "limma":
         works = paragraph.cite("smyth2004", "ritchie2015")
-        text = f"Each cell type's scores were fitted with limma ({works})"
+        text = f"the scores of each {noun} were fitted with limma ({works})"
     elif method == "limma_trend":
         works = paragraph.cite("law2014", "ritchie2015")
         text = (
-            f"Each cell type's dose groups were fitted with limma-trend ({works}) on "
-            f"log2-CPM of {counts}"
+            f"{groups} were fitted with limma-trend ({works}) on log2-CPM of {counts}"
         )
     else:
         name = "dream" if method == "dream_voom" else "limma-voom"
@@ -1798,12 +1785,13 @@ def _model_sentence(result: DoseResponseResult, paragraph: _Paragraph) -> str:
             )
         )
         text = (
-            "Each cell type's dose groups, the vehicle and each treated dose, were "
-            f"fitted with {name} ({works}) on {counts}"
+            f"{groups}, the vehicle and each treated dose, were fitted with {name} "
+            f"({works}) on {counts}"
         )
+    random = _random_effects(result)
+    if random:
+        text += f", with random intercepts {listing(random)}"
     design = result.design
-    if design is not None and design.random:
-        text += f", with random intercepts {listing([str(e) for e in design.random])}"
     if design is not None and design.formula.replace(" ", "") not in ("~1", "~0+1"):
         text += f", beside the terms of {design.formula}"
     if options.get("quality_weights"):
@@ -1814,25 +1802,108 @@ def _model_sentence(result: DoseResponseResult, paragraph: _Paragraph) -> str:
         )
     if options.get("expression_filter") is not None and method != "limma":
         text += f", after edgeR's expression filter ({paragraph.cite('chen2016')})"
-    text += f"; each gene's variance was moderated by empirical Bayes ({paragraph.cite('smyth2004')})"
-    if options.get("robust"):
-        text += f", robust to outlying genes ({paragraph.cite('phipson2016')})"
-    return text + "."
+    row = _row_word(provenance)
+    summary = result.summary
+    tested = np.asarray(summary["tested"], dtype=bool)
+    if np.all(np.asarray(summary["df_prior"], dtype=np.float64)[tested] == 0.0):
+        text += (
+            f"; limma does not moderate the variances of one or two {row}s, so each "
+            f"{row} kept its own"
+        )
+    else:
+        text += (
+            f"; each {row}'s variance was moderated by empirical Bayes "
+            f"({paragraph.cite('smyth2004')})"
+        )
+        if options.get("robust"):
+            text += f", robust to outlying {row}s ({paragraph.cite('phipson2016')})"
+    if provenance["settings"]["rules"] is not None:
+        return f"Beside the workflow, {text}."
+    return f"{_sentence_case(text)}."
 
 
-def _gate_sentence(gate: Mapping[str, Any], paragraph: _Paragraph) -> str:
+def _gate_sentence(result: DoseResponseResult, noun: str, paragraph: _Paragraph) -> str:
+    settings = result.settings
+    gate = settings["gate"]
+    rows = f"{_row_word(result.provenance)}s"
     level = f"{100.0 * gate['fdr']:g}% FDR"
     within = (
-        f"Benjamini-Hochberg within each cell type ({paragraph.cite('benjamini1995')})"
+        f"Benjamini-Hochberg within each {noun} ({paragraph.cite('benjamini1995')})"
     )
     if gate["fold_change"] is None:
-        return f"Genes were called responsive by the {gate['test']} test at {level}, {within}."
+        side = _SIDES.get(settings["direction"])
+        test = f"by {_gate_test(gate['test'], result, paragraph)}"
+        called = f"{test}{'' if side is None else f', {side},'} at {level}, {within}"
+    else:
+        called = (
+            f"when their change from the vehicle exceeded {gate['fold_change']:g}-fold "
+            f"at one dose or more, by TREAT ({paragraph.cite('mccarthy2009')}), "
+            f"Bonferroni over the doses and {within}, at {level}"
+        )
+    if settings["rules"] is None:
+        return f"{_sentence_case(rows)} were called responsive {called}."
     return (
-        f"Genes were called responsive when their change from the vehicle exceeded "
-        f"{gate['fold_change']:g}-fold at one dose or more, by TREAT "
-        f"({paragraph.cite('mccarthy2009')}), Bonferroni over the doses and {within}, "
-        f"at {level}."
+        f"{_sentence_case(rows)} were also called responsive {called}; the workflow "
+        "does not read these calls."
     )
+
+
+def _gate_test(test: str, result: DoseResponseResult, paragraph: _Paragraph) -> str:
+    """The gate's test in words, with the works that describe it."""
+    if test in _GATE_F_TESTS:
+        axis = "log10 dose" if result.dose.scale == "log10" else "dose"
+        return _GATE_F_TESTS[test].format(axis=axis)
+    words, works = _CONTRAST_TEST_WORKS[test]
+    return f"{words} ({paragraph.cite(*works)})"
+
+
+def _curves_sentence(
+    result: DoseResponseResult, noun: str, paragraph: _Paragraph
+) -> str:
+    settings = result.settings
+    model_set = settings["models"]
+    row = _row_word(result.provenance)
+    fitted = _variance_text(settings["variance"], row)
+    if len(SETS[model_set]) == 1:
+        sentence = f"{_sentence_case(_MODEL_SETS[model_set])} was fitted to {fitted}."
+    else:
+        choice = _model_choice(settings["selection"])
+        if settings["selection"] is None:
+            choice += f" ({paragraph.cite('hurvich1989')})"
+        sentence = (
+            f"Curves of {_MODEL_SETS[model_set]} were fitted to {fitted}; each {row} "
+            f"kept {choice}."
+        )
+    variances = {
+        entry["curves"]["variance"]
+        for entry in result.provenance["groups"]
+        if entry["curves"]["n_genes"]
+    }
+    if settings["variance"] != CONSTANT and CONSTANT in variances:
+        sentence += (
+            f" In the {noun}s that support only description, the curves were fitted "
+            f"to {_variance_text(CONSTANT, row)}."
+        )
+    return sentence
+
+
+def _benchmark_sentence(
+    result: DoseResponseResult, noun: str, paragraph: _Paragraph
+) -> str:
+    given = [BenchmarkResponse(**bmr) for bmr in result.settings["bmr"]]
+    beside = (
+        "" if BenchmarkResponse.sd(1.0) in given else ", with the BMD at 1 SD beside"
+    )
+    text = (
+        f"Benchmark doses ({paragraph.cite('crump1984')}) at "
+        f"{_all([_bmr_words(bmr) for bmr in given])}"
+    )
+    if INFERENTIAL in result.summary["status"].tolist():
+        return (
+            f"{text} came with {BOUNDS}, BMDL and BMDU, in the {noun}s that support "
+            f"tests{beside}."
+        )
+    return f"{text} were read without bounds, since no {noun} supports tests{beside}."
 
 
 def _bmr_words(bmr: BenchmarkResponse) -> str:
@@ -1840,24 +1911,23 @@ def _bmr_words(bmr: BenchmarkResponse) -> str:
     return bmr.label if bmr.kind == SD else f"a {bmr.label}"
 
 
-def _variance_words(variance: str) -> str:
-    return {
-        "constant": "its values under constant variance",
-        "weighted": "its dose-group means, weighted by their covariance",
-        "moderated": "its dose-group means, weighted with its moderated variance",
-    }[variance]
-
-
-def _points_sentence(pods: PointsOfDeparture, paragraph: _Paragraph) -> str:
+def _points_sentence(
+    pods: PointsOfDeparture, rules: str | None, noun: str, paragraph: _Paragraph
+) -> str:
     settings = pods.settings
     works = []
     for rule in settings["rules"]:
         key = _RULE_SET_WORKS.get(rule, "reardon2023")
         if key not in works:
             works.append(key)
+    genes = (
+        settings["genes"]
+        if rules is None
+        else f"accepted by {_RULE_SET_NAMES[rules]} workflow"
+    )
     sentence = (
         "Transcriptomic points of departure were read from the benchmark doses of "
-        f"the genes {settings['genes']}, under the rules {_all(settings['rules'])} "
+        f"the genes {genes}, by {_all([_POINT_RULES[r] for r in settings['rules']])} "
         f"({paragraph.cite(*works)})"
     )
     if settings["n_random_collections"] and pods.gene_sets is not None:
@@ -1867,7 +1937,7 @@ def _points_sentence(pods: PointsOfDeparture, paragraph: _Paragraph) -> str:
         )
     if settings["study_rule"] is not None:
         sentence += (
-            f"; the study's value was the {settings['study_rule']} of the cell types'"
+            f"; the study's value was the {settings['study_rule']} of the {noun}s'"
         )
     return sentence + "."
 

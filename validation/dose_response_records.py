@@ -4,8 +4,9 @@ function, the result's tables, R's and pandas' readers, and reruns.
 
 Data: dose series simulated by ``simulate_dose_series`` from seed 20261601, the
 vehicle and 8 half-log doses x 3, 300 genes (30% responsive), in cell types of 500,
-100, 12 and 5 cells per profile, so that one cell type supports only description and
-one is refused; three donors crossed with dose (seed 20261602); 60 gene sets of 8
+100, 12 and 5 cells per profile, the last refused, and a fifth cell type with the
+counts of the first that keeps one sample at each treated dose, so that it supports
+only description; three donors crossed with dose (seed 20261602); 60 gene sets of 8
 genes, 20 of neighbouring responsive genes and 40 at random. Runs: (A) the gate with
 the spline, dose-group and Williams-type tests, ``models="epa"``, ``bmr`` 1.349 SD and
 ETAP's flags, then ``points_of_departure`` with the gene sets, the study rule and a run
@@ -32,12 +33,14 @@ Checks, each ``identical`` unless stated:
 - The values of each record against the inputs: the samples kept per dose and their
   cells, from the cube; the genes tested and selected, from the gate's table; the
   benchmark-dose statuses, counted from the table's rows; the rule sets' counts and
-  each point of departure, from their tables.
+  each point of departure, from their tables; and for the cell type that supports
+  only description, the record's bounds and variance and its BMDs' missing bounds.
 - The files: each table written read back by Python's csv module, by R's
   ``read.delim`` and by pandas' ``read_csv``, with the column types the manifest
-  gives, against the result's tables; the manifest against the files (SHA-256,
-  rows, columns); each record file against ``record()``; and ``dose_response`` run
-  again from each record file's ``rerun`` alone and the cube, every table compared.
+  gives, as the reference page maps them, against the result's tables; the manifest
+  against the files (SHA-256, rows, columns); each record file against ``record()``;
+  and ``dose_response`` run again from each record file's ``rerun`` alone and the cube
+  that its fingerprint names, every table compared.
 - Information: the run time of each stage.
 
 Requirements:
@@ -82,9 +85,10 @@ from cytepool import (
     simulate_dose_series,
     write_dose_response_records,
 )
-from cytepool.normalization import cpm, median_ratio_size_factors
-from cytepool._dose_response_records import (
+from cytepool.normalization import (
+    cpm,
     first_failed_rule,
+    median_ratio_size_factors,
     relevant,
     separated,
     spiked,
@@ -96,6 +100,8 @@ FIXTURE_DIRECTORY = (
 SEED = 20261601
 DOSES = [0.0, 0.01, 0.03, 0.1, 0.3, 1.0, 3.0, 10.0, 30.0]
 CELLS = {"cells_500": 500.0, "cells_100": 100.0, "cells_12": 12.0, "cells_5": 5.0}
+# A cell type with the counts of cells_500 that keeps one sample at each treated dose.
+DESCRIPTIVE = "one_sample_per_dose"
 GENES = 300
 AXIS = DoseAxis("dose", unit="ug/kg", metric="administered")
 ANALYSES = {
@@ -251,7 +257,7 @@ class Rows:
 
 def series() -> tuple[Cube, Cube, GeneSets]:
     """The series, the series with donors, and the gene sets."""
-    cube, truth = simulate_dose_series(
+    simulated, truth = simulate_dose_series(
         DOSES,
         replicates=3,
         cell_types=list(CELLS),
@@ -259,6 +265,19 @@ def series() -> tuple[Cube, Cube, GeneSets]:
         n_genes=GENES,
         responsive=0.3,
         rng=SEED,
+    )
+    # The fifth cell type: below min_cells (10) in 2 of the 3 samples of each treated
+    # dose, so that no treated dose has a replicate.
+    counts = np.asarray(simulated.layer("counts"))
+    n_cells = np.asarray(simulated.n_cells)
+    doses = np.asarray(simulated.samples["dose"])
+    sparse = np.where((doses > 0) & (np.arange(doses.size) % 3 > 0), 5, n_cells[:, 0])
+    cube = Cube(
+        {"counts": np.concatenate([counts, counts[:1]])},
+        samples=simulated.samples,
+        groups={"group_id": [*CELLS, DESCRIPTIVE]},
+        features=simulated.features,
+        n_cells=np.column_stack([n_cells, sparse]),
     )
     donors, _ = simulate_dose_series(
         DOSES,
@@ -336,7 +355,9 @@ def runs(cube: Cube, donors: Cube, sets: GeneSets) -> dict[str, dict[str, Any]]:
     odd = Cube(
         {"counts": cube.layer("counts")},
         samples=cube.samples,
-        groups={"group_id": ['B "naive"\tcells', "TRUE", "cells_12", "cells_5"]},
+        groups={
+            "group_id": ['B "naive"\tcells', "TRUE", "cells_12", "cells_5", DESCRIPTIVE]
+        },
         features=cube.features,
         n_cells=cube.n_cells,
     )
@@ -564,16 +585,17 @@ def compare_r_odaf(
 def compare_values(cube: Cube, found: dict[str, dict[str, Any]], rows: Rows) -> None:
     n_cells = np.asarray(cube.n_cells)
     doses = np.asarray(cube.samples["dose"])
+    columns = cube.groups["group_id"].tolist()
     for name in ("A", "B", "C"):
         run = found[name]
         result = run["result"]
         wrong = []
         for position, group in enumerate(result.groups):
             record = result.record(group, **extras(run))
-            cells = n_cells[:, list(CELLS).index(group)]
+            cells = n_cells[:, columns.index(group)]
             kept = cells >= 10  # min_cells, and every profile has counts here
             levels = record["oecd_2023"]["items"]["4.3.3.1"]["report"]["levels"]
-            if [(lv["dose"], lv["n"]) for lv in levels] != [
+            if [(lv["dose"], lv["n_samples"]) for lv in levels] != [
                 (d, int(np.count_nonzero(kept & (doses == d)))) for d in DOSES
             ]:
                 wrong.append(f"{group} doses")
@@ -626,6 +648,28 @@ def compare_values(cube: Cube, found: dict[str, dict[str, Any]], rows: Rows) -> 
             "; ".join(wrong) or f"{len(result.groups)} cell types",
             not wrong,
         )
+    # The cell type that supports only description: its curves under constant
+    # variance and its BMDs without bounds, as the design check's status says.
+    result = found["A"]["result"]
+    record = result.record(DESCRIPTIVE, **extras(found["A"]))
+    items = record["oecd_2023"]["items"]
+    table = result.table(DESCRIPTIVE, "benchmark_doses")
+    same = (
+        record["status"] == "descriptive"
+        and not record["tested"]
+        and items["4.3.5.8"]["report"]
+        == "none: the cell type supports only description"
+        and items["4.3.5.10"]["report"].startswith("constant: ")
+        and bool(np.all(np.isnan(np.asarray(table["bmdl"], dtype=float))))
+        and bool(np.all(np.isnan(np.asarray(table["bmdu"], dtype=float))))
+        and "passes_gate" not in table.columns
+    )
+    rows.identical(
+        f"A, {DESCRIPTIVE}: bounds, variance and gate of a cell type that supports only description",
+        "the design check's status",
+        f"{len(table)} BMDs",
+        same,
+    )
 
 
 def entry_tested(result: Any, group: str) -> bool:
@@ -795,19 +839,22 @@ def compare_readers(
             if body
             else []
         )
-        dtypes = {
-            name: str
-            for name, kind in zip(header, types, strict=True)
-            if kind == "text"
+        # The types of the reference page, which hold missing values.
+        pandas_types = {
+            "text": "str",
+            "number": "float64",
+            "integer": "Int64",
+            "logical": "boolean",
         }
         frame = pandas.read_csv(
             table["path"],
             sep="\t",
             keep_default_na=False,
             na_values=["NA"],
-            dtype=dtypes,
-            true_values=["TRUE"],
-            false_values=["FALSE"],
+            dtype={
+                name: pandas_types[kind]
+                for name, kind in zip(header, types, strict=True)
+            },
         )
         pandas_values = [
             [
@@ -825,7 +872,9 @@ def compare_readers(
 
 
 def _pandas_value(value: Any, kind: str) -> Any:
-    if value is None or (isinstance(value, float) and math.isnan(value)):
+    import pandas
+
+    if pandas.isna(value):
         return None
     if kind == "number":
         return float(value)
@@ -850,8 +899,10 @@ def compare_reruns(
         manifest = json.loads((target / "manifest.json").read_text("utf-8"))
         file = next(e["file"] for e in manifest["files"] if e["group_id"] == group)
         record = json.loads((target / file).read_text("utf-8"))
-        again = rerun(record, result.cube)
-        same = all(
+        cube = result.cube
+        again = rerun(record, cube)
+        same = cube.fingerprint() == record["rerun"]["cube"]
+        same &= all(
             again.tables[key].equals(table) for key, table in result.tables.items()
         )
         for other in result.groups:

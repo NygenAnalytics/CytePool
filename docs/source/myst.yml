@@ -132,7 +132,7 @@ project:
       - file: reference/cube_files.md
         title: Cube files and provenance records
       - file: reference/dose_response_records.md
-        title: Dose-response records
+        title: Dose-response record files
       - file: reference/datasets.md
         title: Datasets
     - title: Citing and related software

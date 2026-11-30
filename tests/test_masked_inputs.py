@@ -3721,6 +3721,10 @@ RECORDS = {
 }
 
 # Callables that modules with __all__ define but do not export.
+_R_ODAF = (
+    "R-ODAF's filters on arrays that a run already checked, which the dose-response "
+    "records read on the genes the run selected"
+)
 NOT_EXPORTED = {
     "cytepool.design.checks.check_design": "takes a Design; Design.check is public",
     "cytepool.dose_responses.gate_text": (
@@ -3731,6 +3735,19 @@ NOT_EXPORTED = {
         "words a recorded dose axis and its knots for the printout of "
         "DoseResponseResult and the dose-response records"
     ),
+    "cytepool.dose_responses.used_samples": (
+        "reads the counts of the samples that a checked design report kept, for the "
+        "rule sets and the dose-response records"
+    ),
+    "cytepool.permutation_checks.checked_result": (
+        "what a permutation check records of the result it checked, by which the "
+        "dose-response records pair the two"
+    ),
+    "cytepool.normalization.spike_threshold": _R_ODAF,
+    "cytepool.normalization.relevant": _R_ODAF,
+    "cytepool.normalization.spiked": _R_ODAF,
+    "cytepool.normalization.separated": _R_ODAF,
+    "cytepool.normalization.first_failed_rule": _R_ODAF,
 }
 COMPILED_SCALAR = "_scalar"  # the compiled routine behind each distribution function
 

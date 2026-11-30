@@ -369,6 +369,20 @@ def _row_text(summary: Table, row: int, entry: Mapping[str, Any]) -> str:
     return text
 
 
+def checked_result(result: DoseResponseResult) -> dict[str, Any]:
+    """What a check records of the result it checks: its cube's fingerprint, its
+    gate, its seed, its settings and the analysis's settings, which pair the check
+    with its run."""
+    provenance = result.provenance
+    return {
+        "cube": provenance["cube"]["fingerprint"],
+        "gate": result.gate,
+        "seed": result.settings["seed"],
+        "settings": result.settings,
+        "analysis_settings": provenance["analysis_settings"],
+    }
+
+
 def permutation_check(
     result: DoseResponseResult | PointsOfDeparture,
     *,
@@ -488,13 +502,7 @@ def permutation_check(
             "groups": None if groups is None else list(asked),
             "seed": seed,
         },
-        "result": {
-            "cube": result.provenance["cube"]["fingerprint"],
-            "gate": result.gate,
-            "seed": rerun.seed,
-            "settings": result.settings,
-            "analysis_settings": result.provenance["analysis_settings"],
-        },
+        "result": checked_result(result),
         "groups": records,
     }
     if stage is None:

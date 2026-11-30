@@ -7,7 +7,9 @@ the library sizes (:func:`library_sizes`) into effective library sizes;
 the library sizes; :func:`cpm` and :func:`log2_cpm` give counts per million and log2
 counts per million as edgeR's ``cpm`` computes them; and :func:`filter_by_expression`
 says which features edgeR's ``filterByExpr`` keeps (Robinson and Oshlack 2010; Bullard
-et al. 2010; Anders and Huber 2010; Chen, Lun and Smyth 2016).
+et al. 2010; Anders and Huber 2010; Chen, Lun and Smyth 2016). The dose-response
+records check R-ODAF's three filters of genes on these counts per million and size
+factors (Verheijen et al. 2022).
 https://docs.nygen.io/CytePool/statistics/normalization-and-filtering#normalization-and-size-factors
 explains each and when to choose it, and
 https://docs.nygen.io/CytePool/statistics/normalization-and-filtering#normalization-limits
@@ -51,6 +53,10 @@ References:
     Chen Y, Lun ATL, Smyth GK (2016). From reads to genes to pathways: differential
     expression analysis of RNA-Seq experiments using Rsubread and the edgeR
     quasi-likelihood pipeline. F1000Research 5, 1438. doi:10.12688/f1000research.8987.2
+
+    Verheijen MCT, Meier MJ, Asensio JO, Gant TW, Tong W, Yauk CL, Caiment F (2022).
+    R-ODAF: omics data analysis framework for regulatory application. Regulatory
+    Toxicology and Pharmacology 131, 105143. doi:10.1016/j.yrtph.2022.105143
 """
 
 import math
@@ -86,6 +92,8 @@ __all__ = [
 ]
 
 FloatArray = npt.NDArray[np.float64]
+BoolArray = npt.NDArray[np.bool_]
+IntArray = npt.NDArray[np.intp]
 
 # TMM gives factor 1 when every log ratio is smaller than this in absolute
 # value (found by probing: edgeR treats the two samples as identical).
@@ -96,6 +104,18 @@ _FILTER_SLACK = 1e-14
 # Below this median upper quartile, edgeR picks the TMM reference sample by
 # its square-root counts instead (found by probing).
 _TINY_UPPER_QUARTILE = 1e-20
+
+# Verheijen et al. (2022), Fig. 2 and Sec. 4.2: R-ODAF's rules for RNA-seq data.
+RELEVANT_CPM = 1.0
+"""The CPM that a replicate reaches to count as expressed."""
+RELEVANT_SHARE = 0.75
+"""The share of a condition's replicates that are expressed for relevance."""
+SPIKE_FACTOR = 1.4
+SPIKE_EXPONENT = -0.66
+"""A spike is a replicate holding more than ``1.4 n^-0.66`` of the condition's total."""
+MEETS, RELEVANCE, SPURIOUS_SPIKE, THIRD_QUARTILE = 0, 1, 2, 3
+"""The codes of :func:`first_failed_rule`: the rules in the order R-ODAF applies
+them."""
 
 
 def library_sizes(counts: npt.ArrayLike) -> FloatArray:
@@ -519,6 +539,123 @@ def filter_by_expression(
 
 
 # Argument checks
+
+
+# R-ODAF's three filters of genes on arrays (Verheijen et al. 2022, Sec. 4.2), which the
+# dose-response records check on the genes a run selected, each read on a treatment
+# and its control: relevance, 75% or more of a condition's replicates at 1 CPM or
+# more; spurious spike, one replicate holding more than 1.4 n^-0.66 of the condition's
+# total count of the gene, n its replicates, on DESeq2's normalized counts; third
+# quartile, the median of one condition above the third quartile of the other (R's
+# type 7). A dose series compares each treated dose with the vehicle, group 0. They
+# take checked arrays and are not exported.
+
+
+def spike_threshold(n: int) -> float:
+    """The largest share of a condition's total count that one of its ``n``
+    replicates may hold: ``1.4 n^-0.66``, above 1 (no spike possible) at one
+    replicate."""
+    return float(SPIKE_FACTOR * float(n) ** SPIKE_EXPONENT)
+
+
+def relevant(cpm_values: FloatArray, groups: IntArray, n_groups: int) -> BoolArray:
+    """Whether each group's replicates are expressed in each gene: 75% or more of them
+    at 1 CPM or more.
+
+    Args:
+        cpm_values: Counts per million, samples x genes.
+        groups: Each sample's group, 0 (the vehicle) to ``n_groups - 1``.
+        n_groups: The groups; each holds a sample.
+
+    Returns:
+        Array of shape ``(n_groups, n_genes)``.
+    """
+    found = np.empty((n_groups, cpm_values.shape[1]), dtype=bool)
+    for group in range(n_groups):
+        rows = groups == group
+        expressed = np.count_nonzero(cpm_values[rows] >= RELEVANT_CPM, axis=0)
+        found[group] = expressed >= RELEVANT_SHARE * np.count_nonzero(rows)
+    return found
+
+
+def spiked(normalized: FloatArray, groups: IntArray, n_groups: int) -> BoolArray:
+    """Whether one replicate holds more than ``1.4 n^-0.66`` of its group's total
+    count of each gene; never in a group whose counts of the gene are all 0.
+
+    Args:
+        normalized: DESeq2's normalized counts, samples x genes.
+        groups: Each sample's group, 0 (the vehicle) to ``n_groups - 1``.
+        n_groups: The groups; each holds a sample.
+
+    Returns:
+        Array of shape ``(n_groups, n_genes)``.
+    """
+    found = np.empty((n_groups, normalized.shape[1]), dtype=bool)
+    for group in range(n_groups):
+        values = normalized[groups == group]
+        total = values.sum(axis=0)
+        largest = values.max(axis=0)
+        threshold = spike_threshold(values.shape[0])
+        with np.errstate(invalid="ignore", divide="ignore"):
+            found[group] = (total > 0) & (largest / total > threshold)
+    return found
+
+
+def separated(normalized: FloatArray, groups: IntArray, n_groups: int) -> BoolArray:
+    """Whether each treated group and the vehicle are apart in each gene: the median
+    of one higher than the third quartile of the other, R's type 7 quantiles.
+
+    Args:
+        normalized: DESeq2's normalized counts, samples x genes.
+        groups: Each sample's group, 0 (the vehicle) to ``n_groups - 1``.
+        n_groups: The groups, at least two; each holds a sample.
+
+    Returns:
+        Array of shape ``(n_groups - 1, n_genes)``, row k - 1 for group k.
+    """
+    by_group = [
+        np.ascontiguousarray(normalized[groups == group].T) for group in range(n_groups)
+    ]
+    medians = [_row_quantiles(values, 0.5) for values in by_group]
+    quartiles = [_row_quantiles(values, 0.75) for values in by_group]
+    return np.array(
+        [
+            (medians[group] > quartiles[0]) | (medians[0] > quartiles[group])
+            for group in range(1, n_groups)
+        ],
+        dtype=bool,
+    ).reshape(n_groups - 1, normalized.shape[1])
+
+
+def first_failed_rule(
+    relevance: BoolArray, spikes: BoolArray, separation: BoolArray
+) -> IntArray:
+    """The first rule each gene fails, in R-ODAF's order, or :data:`MEETS`.
+
+    A gene meets the filters at a treated dose when the vehicle or the dose is
+    relevant, neither spikes and the two are apart; it meets them when it does so at
+    one dose or more, as the union of R-ODAF's genes over the comparisons with the
+    vehicle. Otherwise it fails relevance when no group is relevant, the spike rule
+    when each dose with relevance spikes in the vehicle or the dose, and the third
+    quartile rule otherwise.
+
+    Args:
+        relevance, spikes: From :func:`relevant` and :func:`spiked`,
+            ``(n_groups, n_genes)``.
+        separation: From :func:`separated`, ``(n_groups - 1, n_genes)``.
+
+    Returns:
+        One code per gene: :data:`MEETS`, :data:`RELEVANCE`,
+        :data:`SPURIOUS_SPIKE` or :data:`THIRD_QUARTILE`.
+    """
+    relevant_at = relevance[0] | relevance[1:]
+    clean_at = relevant_at & ~(spikes[0] | spikes[1:])
+    meets_at = clean_at & separation
+    return np.select(
+        [meets_at.any(axis=0), ~relevant_at.any(axis=0), ~clean_at.any(axis=0)],
+        [MEETS, RELEVANCE, SPURIOUS_SPIKE],
+        THIRD_QUARTILE,
+    ).astype(np.intp)
 
 
 def _fraction(value: object, name: str) -> float:
