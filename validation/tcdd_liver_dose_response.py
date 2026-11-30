@@ -1653,15 +1653,18 @@ def compare_bulk(cube: Cube, bulk: Cube, sets: GeneSets, rows: Rows) -> None:
                     rules=rules,
                     n_random_collections=0,
                 )
-                points.append(own_points(pods, rules)[part.groups["group_id"][0]])
-            ratio = (
-                math.log10(points[0][1] / points[1][1])
-                if all(np.isfinite(p[1]) for p in points)
-                else math.nan
-            )
-            values.append(
-                f"{rules} {points[0][0]} and {points[1][0]} ug/kg, log10 ratio {ratio:+.2f}"
-            )
+                text, value = own_points(pods, rules)[part.groups["group_id"][0]]
+                # Without a value, the rule set's status says why.
+                status = str(result.summary["rule_set_status"][0])
+                points.append((text if np.isfinite(value) else status, value))
+            if all(np.isfinite(value) for _, value in points):
+                ratio = math.log10(points[0][1] / points[1][1])
+                values.append(
+                    f"{rules} {points[0][0]} and {points[1][0]} ug/kg, log10 ratio "
+                    f"{ratio:+.2f}"
+                )
+            else:
+                values.append(f"{rules} nuclei: {points[0][0]}; bulk: {points[1][0]}")
         rows.information(
             f"All cell types pooled per mouse against bulk RNA, {label}: each rule set's "
             "point of departure",
