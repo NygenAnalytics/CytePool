@@ -10,7 +10,8 @@ question they answer, the default first:
 - Which genes change in each cell type: :func:`limma_voom`; for repeated measures,
   :func:`dream_voom`; :func:`limma_trend`; :class:`DifferentialExpressionResult`,
   :class:`GroupFit`.
-- Which cell types expand or contract: :func:`propeller`, :class:`CompositionResult`.
+- Which cell types expand or contract: :func:`propeller`, :class:`CompositionResult`;
+  along a dose, :func:`composition_dose_response`.
 - What drives the variation between samples: :func:`variance_partitioning`,
   :class:`VariancePartitioningResult`, :func:`principal_components`,
   :class:`PrincipalComponents`.
@@ -38,7 +39,8 @@ question they answer, the default first:
   :class:`BenchmarkResponse`; at what dose each cell type responds, from the
   benchmark doses of its genes, :func:`points_of_departure`,
   :class:`PointsOfDeparture`, and gene sets' benchmark doses,
-  :func:`gene_set_benchmark_doses`; whether its true doses pass more genes through
+  :func:`gene_set_benchmark_doses`; which benchmark doses lie where a cell type is
+  lost, :func:`cell_loss_flags`; whether its true doses pass more genes through
   its gate, or give lower points of departure, than permuted doses,
   :func:`permutation_check`, :class:`PermutationCheck`; each cell type's analysis
   recorded for a reviewer, in the shape of OECD's reporting module for benchmark-dose
@@ -76,6 +78,10 @@ __version__: str = _installed_version()
 from .activity import Activities, mlm, ulm, weighted_aggregate  # noqa: E402
 from .benchmark_responses import BenchmarkResponse  # noqa: E402
 from .composition import CompositionResult, propeller  # noqa: E402
+from .composition_dose_responses import (  # noqa: E402
+    cell_loss_flags,
+    composition_dose_response,
+)
 from .candidate_shapes import CandidateShapes  # noqa: E402
 from .cube import Cube, CubeCollection, from_bulk, from_cells  # noqa: E402
 from .design import Design  # noqa: E402
@@ -152,6 +158,7 @@ __all__ = [
     # Which cell types expand or contract?
     "propeller",
     "CompositionResult",
+    "composition_dose_response",
     # What drives the variation between samples?
     "variance_partitioning",
     "VariancePartitioningResult",
@@ -208,6 +215,7 @@ __all__ = [
     "points_of_departure",
     "PointsOfDeparture",
     "gene_set_benchmark_doses",
+    "cell_loss_flags",
     "permutation_check",
     "PermutationCheck",
     "write_dose_response_records",
