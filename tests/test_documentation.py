@@ -2446,6 +2446,9 @@ def test_go_sets_keep_direct_biological_process_annotations(tmp_path: Path) -> N
         )
         with pytest.raises(SystemExit, match=f"{problem}, which the ontology"):
             datasets.go_biological_process_mouse(downloads, output)
+    (downloads / "MOUSE-mod.gaf.gz").write_bytes(_gzipped("Mgp\tGO:0000004\n"))
+    with pytest.raises(SystemExit, match="has 15 columns or more"):
+        datasets.go_biological_process_mouse(downloads, output)
     (downloads / "go-basic.obo").write_text("format-version: 1.2\n")
     with pytest.raises(SystemExit, match="go-basic.obo lists terms with names"):
         datasets.go_biological_process_mouse(downloads, output)

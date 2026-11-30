@@ -184,6 +184,8 @@ Use {api}`points_of_departure` on a result of {api}`dose_response` with benchmar
 - `without_top_dose=True` to see how far each value moves without the top dose, and {api}`permutation_check` on the points of departure to test them against permuted doses ([Check a point of departure against the top dose and against noise](potency.md#point-of-departure-checks));
 - {api}`dose_response` on pathway scores to ask whether a set responds as a whole ([Signatures along dose](dose_response.md#dose-response-signatures)).
 
+Read the value as an order of magnitude, and read [How a cell type's point of departure is checked](potency.md#point-of-departure-evidence) before comparing cell types: no lesion is measured per cell type, so the evidence for a cell type's value is simulation, null data and public series, with the pooled cell types against bulk RNA of the same tissue in place of an apical comparison.
+
 (report-each-cell-type)=
 ## How do I report each cell type's analysis to a reviewer?
 
