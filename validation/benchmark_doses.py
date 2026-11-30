@@ -109,7 +109,7 @@ roi <- num(rows$residual_near_bmd)
 vehicle_residual <- num(rows$residual_at_vehicle)
 sd_ratio <- num(rows$vehicle_sd_ratio)
 test2 <- num(rows$constant_variance_p_value)
-bounds <- isTRUE(input$bounds)
+bounds <- rep_len(as.logical(unlist(input$bounds)), length(num(rows$bmd)))
 lowest <- input$lowest_dose
 top <- input$top_dose
 n <- length(bmd)
@@ -134,7 +134,7 @@ bmdl_usable <- known(bmdl) & bmdl > 0
 checks <- list(
   bmds_2026 = list(
     list("BMD not computed (unusable)", !known(bmd)),
-    list("BMDL not computed (unusable)", rep(bounds, n) & !bmdl_usable),
+    list("BMDL not computed (unusable)", bounds & !bmdl_usable),
     list("fit p-value < 0.1 (questionable)", known(p) & p < 0.1),
     list("|scaled residual near the BMD| > 2 (questionable)", gt(abs(roi), 2)),
     list("lowest dose / BMD > 10 (questionable)", gt(lowest_over(bmd), 10)),
@@ -156,30 +156,30 @@ checks <- list(
     list("BMD more than 10-fold below the lowest dose (NTP keeps the gene)",
          known(bmd) & bmd < lowest / 10),
     list("BMD, BMDL or BMDU not computed, or beyond the search",
-         !known(bmd) | (rep(bounds, n) & !(bmdl_usable & known(bmdu)))),
+         !known(bmd) | (bounds & !(bmdl_usable & known(bmdu)))),
     list("BMD not below the highest dose", known(bmd) & bmd >= top),
     list("fit p-value <= 0.1", known(p) & p <= 0.1),
     list("BMDU / BMDL >= 40", {
-      r <- if (bounds) ratio(bmdu, bmdl) else rep(NA_real_, n)
+      r <- ifelse(bounds, ratio(bmdu, bmdl), NA_real_)
       !is.na(r) & r >= 40
     })
   ),
   etap_2024 = list(
-    list("BMD or BMDL not computed", !known(bmd) | (rep(bounds, n) & is.na(bmdl))),
+    list("BMD or BMDL not computed", !known(bmd) | (bounds & is.na(bmdl))),
     list("BMD not below the highest dose", known(bmd) & bmd >= top),
     list("fit p-value <= 0.1", known(p) & p <= 0.1),
     list("BMD / BMDL >= 20", {
-      r <- if (bounds) ratio(bmd, bmdl) else rep(NA_real_, n)
+      r <- ifelse(bounds, ratio(bmd, bmdl), NA_real_)
       !is.na(r) & r >= 20
     })
   ),
   efsa_2022 = list(
     list("BMD / BMDL > 20", {
-      r <- if (bounds) ratio(bmd, bmdl) else rep(NA_real_, n)
+      r <- ifelse(bounds, ratio(bmd, bmdl), NA_real_)
       !is.na(r) & r > 20
     }),
     list("BMDU / BMDL > 50", {
-      r <- if (bounds) ratio(bmdu, bmdl) else rep(NA_real_, n)
+      r <- ifelse(bounds, ratio(bmdu, bmdl), NA_real_)
       !is.na(r) & r > 50
     }),
     list("BMD more than 10 times below the lowest dose", known(bmd) & bmd < lowest / 10)
@@ -2249,7 +2249,11 @@ def flag_rows(results: list[Any]) -> dict[str, Any]:
         inputs = result._flag_inputs()
         tables.append(
             {
-                "bounds": bool(inputs.bounds),
+                # Whether bounds were computed: one value, or one per row where
+                # bootstrap bounds were computed for the genes that pass the gate.
+                "bounds": np.broadcast_to(
+                    np.asarray(inputs.bounds, dtype=bool), inputs.bmd.shape
+                ).tolist(),
                 "lowest_dose": inputs.lowest_dose,
                 "top_dose": inputs.top_dose,
                 "rows": {
