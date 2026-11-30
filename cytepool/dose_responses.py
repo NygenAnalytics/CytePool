@@ -2256,7 +2256,8 @@ def dose_response(
             5th and 95th percentiles of the BMDs of ``n_resamples`` resamples of the
             dose-group means, each refitted with every model and averaged again,
             computed for the genes that pass the gate in cell types that support
-            tests (https://docs.nygen.io/CytePool/statistics/potency#averaged-curves).
+            tests, none where the gate's test did not run
+            (https://docs.nygen.io/CytePool/statistics/potency#averaged-curves).
             An averaged curve is read within the doses: one that has not reached
             the BMR by the top dose has the status "not reached". The table
             ``"ec50s"`` still reads each gene's Hill curve, a model's parameter that
@@ -2311,7 +2312,8 @@ def dose_response(
             gene's row in its curves, so that the potency functions given ``rng=s``
             draw the same resamples: the ``seed`` of ``target_doses(group, ...)``
             records s, and under ``averaging="akaike"`` so does the ``seed`` of
-            ``benchmark_doses(group)``. Tests of two contrasts or fewer use no random numbers.
+            ``benchmark_doses(group)``. Tests of two contrasts or fewer use no random
+            numbers.
         **options: The analysis's other options, such as ``prior_weights``,
             ``quality_weights``, ``robust``, ``expression_filter``,
             ``contrast_standard_errors``, ``n_threads`` (which the multiple contrast
@@ -3994,8 +3996,8 @@ def _cell_type_benchmark_doses(
 ) -> BenchmarkDoses:
     """A cell type's BMDs, with the genes' ids: of each gene's best curve or BMDS's
     choice with profile bounds, or of its averaged curve with bootstrap bounds for
-    the genes that pass the gate; without bounds where the cell type supports only
-    description."""
+    the genes that pass the gate, none where the gate's test did not run; without
+    bounds where the cell type supports only description."""
     genes, curve_fits = found
     inferential = fit.status == INFERENTIAL
     bootstrap = averaging is not None and inferential
@@ -4003,6 +4005,14 @@ def _cell_type_benchmark_doses(
         model = AVERAGE
     else:
         model = BEST if selection is None else selection
+    bounded = None
+    if bootstrap:
+        gate = fit.tables.get(GATE)
+        bounded = (
+            np.zeros(0, dtype=np.int64)
+            if gate is None
+            else np.flatnonzero(_gate_calls(genes, gate))
+        )
     doses = _benchmark_doses(
         curve_fits,
         responses,
@@ -4010,7 +4020,7 @@ def _cell_type_benchmark_doses(
         inferential,
         n_resamples if bootstrap else None,
         _cell_type_seed(seed, fit.group) if bootstrap else None,
-        np.flatnonzero(_gate_calls(genes, fit.tables[GATE])) if bootstrap else None,
+        bounded,
         n_threads,
     )
     ids = np.asarray(genes[genes.columns[0]].tolist(), dtype=object)

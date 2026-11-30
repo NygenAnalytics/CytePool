@@ -334,13 +334,12 @@ class BenchmarkDoses:
             (K - p) F / df) on a chi-square of K - p degrees of freedom, F the curves'
             F-test of lack of fit; for an averaged curve, its best model's, which says
             whether one of the models it averages fits. Outside a document's choice
-            every parameter counts
-            in p, as in the curves' AIC, so that where a parameter is at a bound the
-            p-value differs from the fit p-value of BMDS 2 and pybmds, which leave
-            such parameters out; under a document's choice, p counts the mean
-            parameters as that document's program does: those not at a bound of BMDS
-            2's programs for NTP and ETAP, those pybmds does not flag as bounded for
-            BMDS. NaN without replicates.
+            every parameter counts in p, as in the curves' AIC, so that where a
+            parameter is at a bound the p-value differs from the fit p-value of BMDS 2
+            and pybmds, which leave such parameters out; under a document's choice, p
+            counts the mean parameters as that document's program does: those not at
+            a bound of BMDS 2's programs for NTP and ETAP, those pybmds does not flag
+            as bounded for BMDS. NaN without replicates.
         scaled_residual_near_bmd: The scaled residual of the dose group nearest the
             BMD on the dose scale, the lower dose on a tie (BMDS's residual of
             interest); an averaged curve's residuals are those of its means about the

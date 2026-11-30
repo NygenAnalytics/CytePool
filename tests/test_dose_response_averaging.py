@@ -264,27 +264,64 @@ def test_target_doses_are_refused_without_their_inputs() -> None:
         ruled.target_doses("many", change=0.5)
 
 
-def test_target_doses_name_genes_where_the_gate_did_not_run() -> None:
-    """A cell type of the vehicle and the two lowest doses cannot estimate the spline
-    the design asks for, so its gate does not run: its curves' target doses need the
-    genes named, and then come with intervals."""
+@cache
+def low_keeps_three_dose_groups() -> Cube:
+    """A series whose cell type "low" keeps the vehicle and the two lowest doses, too
+    few dose groups for the spline the design asks for, so its gate does not run."""
     cube, _ = simulate_dose_series(
         [0.0, 0.1, 0.3, 1.0, 3.0, 10.0],
         replicates=3,
         cell_types=["all", "low"],
         cells=300.0,
         n_genes=40,
+        responsive=0.5,
         rng=11,
     )
     n_cells = np.array(cube.n_cells, copy=True)
     n_cells[:, 1] = [300] * 9 + [5] * 9
-    cube = Cube(
+    return Cube(
         {"counts": np.stack([cube.layer("counts", g) for g in range(cube.n_groups)])},
         samples=cube.samples,
         groups=cube.groups,
         features=cube.features,
         n_cells=n_cells,
     )
+
+
+def test_averaged_bmds_have_no_bounds_where_the_gate_did_not_run() -> None:
+    """No gene passes a gate that did not run: that cell type's averaged BMDs come
+    without bounds, its resamples and seed recorded, while the other cell type bounds
+    the genes that pass its gate."""
+    cube = low_keeps_three_dose_groups()
+    result = dose_response(
+        cube,
+        Design(cube.samples, "~ 1"),
+        dose=AXIS,
+        models="epa",
+        bmr=BMR,
+        averaging="akaike",
+        n_resamples=20,
+        rng=2,
+    )
+    assert ("low", "gate") not in result.tables
+    low = result.benchmark_doses("low")
+    assert low.n_resamples == 20
+    assert low.seed == _cell_type_seed(result.settings["seed"], "low")
+    assert not low.bounded.any() and np.isfinite(low.bmd).any()
+    assert np.isnan(low.bmdl).all() and np.isnan(low.bmdu).all()
+    full = result.benchmark_doses("all")
+    assert_array_equal(full.bounded, gate_calls(result, "all"))
+    assert full.bounded.any()
+    assert np.isfinite(full.bmdl[:, full.bounded]).any()
+    printout = " ".join(str(result).split())
+    assert "bootstrap bounds for 0 genes that pass the gate" in printout
+
+
+def test_target_doses_name_genes_where_the_gate_did_not_run() -> None:
+    """A cell type of the vehicle and the two lowest doses cannot estimate the spline
+    the design asks for, so its gate does not run: its curves' target doses need the
+    genes named, and then come with intervals."""
+    cube = low_keeps_three_dose_groups()
     result = dose_response(
         cube,
         Design(cube.samples, "~ 1"),
