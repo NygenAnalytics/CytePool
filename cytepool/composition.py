@@ -48,7 +48,6 @@ References:
 """
 
 import json
-from collections import Counter
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, replace
 from types import MappingProxyType
@@ -63,8 +62,10 @@ from ._analysis_records import (
     only_key,
     software_versions,
 )
-from ._columns import is_data_frame, text_column
-from ._masked_arrays import reject_masked, unmasked_array
+from ._cell_numbers import OFFSET, SAMPLE_ID, cell_number_cube, exact_totals
+from ._cell_numbers import ratio_to_others
+from ._columns import text_column
+from ._masked_arrays import reject_masked
 from ._messages import fitted_lines, listing, quoted
 from ._options import checked_choice, checked_flag
 from ._summation import accurate_mean
@@ -80,20 +81,15 @@ from .table import Table
 __all__ = ["CompositionResult", "propeller"]
 
 _METHOD = "propeller"
-_SAMPLE_ID = "sample_id"
-_LOGIT_OFFSET = 0.5  # cells added to every count before the logit transform
 # limma's defaults that speckle keeps, recorded in the provenance.
 _FIXED_SETTINGS = {
-    "logit_offset": _LOGIT_OFFSET,
+    "logit_offset": OFFSET,
     "winsor_tail_p": [0.05, 0.1],
     "p_value_adjustment": "BH",
 }
 # A weight of a contrast, or the sum of the weights of its levels, below this fraction
 # of its largest weight counts as zero (it is rounding in weights such as 1/3).
 _ZERO_WEIGHT = 1e-12
-# Cell numbers are summed in float64, which is exact up to 2**53.
-_EXACT_TOTAL = 2.0**53
-_INT64_MAX = 2**63 - 1  # the most cells a cube holds in an entry
 # A residual standard deviation at most this fraction of the largest transformed
 # proportion of a group (or of 1) is rounding: the design fits the group exactly.
 _ROUNDING = 1e-12
@@ -441,7 +437,9 @@ def propeller(
             on the samples used; or it fits the transformed proportions of every group
             exactly.
     """
-    cube, given = _as_cube(data)
+    cube, given = cell_number_cube(
+        data, "propeller tests the proportions of each sample's cells in each group"
+    )
     if not isinstance(design, Design):
         raise TypeError(
             "design must be a Design whose sample table has a sample_id column with "
@@ -486,8 +484,8 @@ def propeller(
             f"columns are: {', '.join(design.columns)}"
         )
 
-    assert cube.n_cells is not None  # _as_cube refuses a cube without them
-    sample_ids = cube.samples[_SAMPLE_ID][cube_rows]
+    assert cube.n_cells is not None  # cell_number_cube refuses a cube without them
+    sample_ids = cube.samples[SAMPLE_ID][cube_rows]
     group_ids = cube.groups["group_id"]
     fit = _fit(
         cube.n_cells[cube_rows],  # the design's samples, in the data's order
@@ -563,143 +561,6 @@ def propeller(
     )
 
 
-# The data.
-
-
-def _as_cube(data: Any) -> tuple[Cube, str]:
-    """The cube that holds the cell numbers of ``data``, and what ``data`` was.
-
-    A table of cell numbers becomes a cube without features, which checks its ids
-    and gives it a fingerprint.
-    """
-    if isinstance(data, Cube):
-        if data.n_cells is None:
-            raise ValueError(
-                "the cube records no cell numbers (its n_cells is None, as for bulk "
-                "data), and propeller tests the proportions of each sample's cells "
-                "in each group; build the cube from cells with from_cells, or pass "
-                "a table of cell numbers"
-            )
-        return data, "cube"
-    reject_masked(data, "data")
-    sample_ids, group_ids, columns = _read_table(data)
-    n_cells = np.empty((len(sample_ids), len(group_ids)), dtype=np.int64)
-    for g, (group, values) in enumerate(zip(group_ids, columns, strict=True)):
-        n_cells[:, g] = _cell_numbers(values, group, sample_ids)
-    cube = Cube(
-        {"counts": np.zeros((len(group_ids), len(sample_ids), 0), dtype=np.uint32)},
-        samples={_SAMPLE_ID: text_column(sample_ids)},
-        groups={"group_id": text_column(group_ids)},
-        features={"feature_id": text_column([])},
-        n_cells=n_cells,
-    )
-    return cube, "table"
-
-
-def _read_table(data: Any) -> tuple[list[Any], list[Any], list[Any]]:
-    """The sample ids, group ids and cell-number columns of a table."""
-    if is_data_frame(data):
-        if _SAMPLE_ID in data.columns:
-            ids = data[_SAMPLE_ID].tolist()
-            names = [name for name in data.columns if name != _SAMPLE_ID]
-            where = "its column 'sample_id'"
-        else:
-            ids, names, where = list(data.index), list(data.columns), "its index"
-        columns = [data[name].to_numpy() for name in names]
-    elif isinstance(data, Table | Mapping):
-        table = data if isinstance(data, Table) else Table(data)
-        if _SAMPLE_ID not in table:
-            raise ValueError(
-                "the table of cell numbers has no 'sample_id' column; give one row "
-                "per sample, with the sample ids in a column 'sample_id' and the "
-                "cell numbers of each group in a column named by its group id"
-            )
-        ids = table[_SAMPLE_ID].tolist()
-        names = [name for name in table.columns if name != _SAMPLE_ID]
-        columns = [table[name] for name in names]
-        where = "its column 'sample_id'"
-    else:
-        raise TypeError(
-            "data must be a Cube with cell numbers, or a table of cell numbers (a "
-            "Table, a mapping of columns or a pandas DataFrame) with a 'sample_id' "
-            "column and one column of cell numbers per group, got "
-            f"{type(data).__name__}"
-        )
-    if not ids:
-        raise ValueError(
-            "the table of cell numbers has no rows; give one row per sample"
-        )
-    for kind, values, place in (
-        ("sample", ids, where),
-        ("group", names, "its column names"),
-    ):
-        _check_ids(kind, values, place)
-    if not names:
-        raise ValueError(
-            "the table of cell numbers has no group columns; give one column of cell "
-            "numbers per group, named by its group id"
-        )
-    return ids, names, columns
-
-
-def _check_ids(kind: str, values: list[Any], place: str) -> None:
-    """Refuse ids of data that are missing, not text, empty or repeated."""
-    for row, value in enumerate(values):
-        if value is None or (isinstance(value, float) and value != value):
-            raise ValueError(
-                f"data has no {kind} id in position {row} of {place}; every {kind} "
-                "needs an id"
-            )
-        if not isinstance(value, str):
-            raise TypeError(
-                f"the {kind} ids of data, in {place}, must be text, got {value!r} "
-                f"({type(value).__name__})"
-            )
-        if not value:
-            raise ValueError(
-                f"data has an empty {kind} id in position {row} of {place}"
-            )
-    repeated = sorted(value for value, count in Counter(values).items() if count > 1)
-    if repeated:
-        raise ValueError(
-            f"data has the {kind} id(s) {quoted(repeated)} more than once, in "
-            f"{place}; each {kind} must appear once"
-        )
-
-
-def _cell_numbers(values: Any, group: str, sample_ids: list[str]) -> np.ndarray:
-    """One column of cell numbers, as int64."""
-    where = f"data[{group!r}]"
-    array = unmasked_array(values, where)
-    items = array.tolist()
-    if array.dtype == object:  # a pandas column of nullable integers, for example
-        if not all(
-            isinstance(item, int | np.integer) and not isinstance(item, bool)
-            for item in items
-        ):
-            raise TypeError(
-                f"{where} must hold whole numbers of cells, as integers, and holds a "
-                "missing or non-integer value"
-            )
-    elif array.dtype.kind not in "iu":
-        raise TypeError(
-            f"{where} must hold whole numbers of cells, as integers, got dtype "
-            f"{array.dtype}"
-        )
-    if array.shape != (len(sample_ids),):
-        raise ValueError(
-            f"{where} must hold one cell number per sample ({len(sample_ids)}), got "
-            f"shape {array.shape}"
-        )
-    for row, value in enumerate(items):
-        if not 0 <= int(value) <= _INT64_MAX:
-            raise ValueError(
-                f"{where} has {value} cells for sample {sample_ids[row]!r}; cell "
-                "numbers must be from 0 to 2**63 - 1"
-            )
-    return np.array(items, dtype=np.int64)
-
-
 # The fit.
 
 
@@ -720,12 +581,7 @@ class _Fit:
 
 def _fit(cells: np.ndarray, matrix: np.ndarray, design: Design, transform: str) -> _Fit:
     """Leave out the samples and groups without cells, transform, and fit."""
-    totals = cells.sum(axis=1, dtype=np.float64)
-    if np.any(totals >= _EXACT_TOTAL):
-        raise ValueError(
-            "a sample has 2**53 cells or more, more than float64 counts exactly; "
-            "propeller needs exact proportions"
-        )
+    totals = exact_totals(cells, "propeller needs exact proportions")
     # Samples and groups without cells are left out. speckle keeps an unused level of
     # a factor of labels: it tests an unused group, whose half cells change the logits
     # of the others, and gives an unused sample the logit of 1 / (number of groups)
@@ -747,8 +603,7 @@ def _fit(cells: np.ndarray, matrix: np.ndarray, design: Design, transform: str) 
     n = totals[used][:, np.newaxis]
     if transform == "logit":
         # log(q / (1 - q)) for q = (x + 1/2) / (n + I/2), without forming 1 - q.
-        others = (n - x) + _LOGIT_OFFSET * (n_tested - 1)
-        transformed = np.log((x + _LOGIT_OFFSET) / others)
+        transformed = np.log(ratio_to_others(counts, totals[used]))
     else:
         # arcsin(sqrt(x / n)), without the loss of digits of arcsin near 1.
         transformed = np.arctan2(np.sqrt(x), np.sqrt(n - x))
@@ -1012,7 +867,7 @@ def _summary_table(group_ids: np.ndarray, fit: _Fit, df_prior: np.ndarray) -> Ta
 def _sample_table(sample_ids: np.ndarray, fit: _Fit) -> Table:
     return Table(
         {
-            _SAMPLE_ID: sample_ids,
+            SAMPLE_ID: sample_ids,
             "n_cells": fit.sample_cells,
             "used": fit.used,
             "reason": text_column(
@@ -1030,7 +885,7 @@ def _proportion_table(
     return Table(
         {
             "group_id": np.repeat(group_ids, n_samples),
-            _SAMPLE_ID: np.tile(sample_ids, n_groups),
+            SAMPLE_ID: np.tile(sample_ids, n_groups),
             "n_cells": fit.cells.T.reshape(-1),
             "proportion": fit.proportions.T.reshape(-1),
             "transformed_proportion": fit.transformed.T.reshape(-1),
