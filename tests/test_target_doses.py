@@ -175,9 +175,9 @@ def test_a_target_dose_is_the_bmd_of_its_change(fits: DoseCurveFits) -> None:
 
 
 def test_statuses_at_their_edges() -> None:
-    """An Emax curve's target dose x = change ED50 / (emax - change) placed on each
-    side of each edge: below a hundredth of the lowest dose, below the lowest dose,
-    within the doses, above the top dose up to 50 times it, and not reached."""
+    """An Emax curve's target dose x = change ED50 / (emax - change) placed 1% on each
+    side of each edge: a hundredth of the lowest dose, the lowest dose, the top dose
+    and 50 times it."""
     x = np.repeat(HALF_LOG, 3)
     curve = 6.0 + 2.0 * x / (1.0 + x)
     fits = fit_dose_curves(
@@ -188,40 +188,67 @@ def test_statuses_at_their_edges() -> None:
     def change_at(dose: float) -> float:
         return emax * dose / (ed50 + dose)
 
-    targets = [5e-5, 0.005, 3.0, 200.0, 2000.0]
+    edges = (0.01 / 100.0, 0.01, 30.0, 1500.0)
+    targets = [edge * side for edge in edges for side in (0.99, 1.01)]
     found = target_doses(
         fits, [change_at(d) for d in targets], model="emax", intervals=False
     )
     assert found.status[:, 0].tolist() == [
         "below a hundredth of the lowest dose",
         "below the lowest dose",
+        "below the lowest dose",
         "within the doses",
+        "within the doses",
+        "above the top dose",
         "above the top dose",
         "not reached",
     ]
     assert found.target_dose[0, 0] == 0.01 / 100.0
-    assert_allclose(found.target_dose[1:4, 0], targets[1:4], rtol=1e-10)
-    assert math.isnan(found.target_dose[4, 0])
+    assert_allclose(found.target_dose[1:7, 0], targets[1:7], rtol=1e-10)
+    assert math.isnan(found.target_dose[7, 0])
     # Beyond the change the curve can reach, and the other way, it is not reached.
     beyond = target_doses(fits, [emax * 1.01, -0.5], model="emax", intervals=False)
     assert beyond.status[:, 0].tolist() == ["not reached", "not reached"]
 
 
+def averaged_change(fits: DoseCurveFits, g: int, dose: float) -> float:
+    """The averaged curve's change from dose 0 at a dose, from the documented means of
+    the reported parameters and the Akaike weights."""
+    from cytepool.stats._dose_curve_models import curve_values, model_of
+
+    weights = np.nan_to_num(fits.akaike_weight[g])
+    total = 0.0
+    for m, name in enumerate(fits.models):
+        if weights[m] > 0:
+            spec = model_of(fits.model_set, name)
+            columns = [fits.parameter_names.index(p) for p in spec.parameters]
+            values = curve_values(
+                spec, fits.parameters[g, m][None, columns], np.array([0.0, dose])
+            )[0]
+            total += weights[m] * (values[1] - values[0])
+    return total
+
+
 def test_averaged_curves_are_read_within_the_doses(fits: DoseCurveFits) -> None:
-    """An averaged curve's target dose above the top dose is not given, where one
-    model's is."""
+    """An averaged curve that has not reached the change by the top dose has not
+    reached it, where one model is read beyond; a change met exactly at the top dose
+    is within the doses, and a change a little larger is not reached."""
     exponential = target_doses(fits, 0.4, model="exponential", intervals=False)
     averaged = target_doses(fits, 0.4, model="average", intervals=False)
     g = 2  # the exponential rise, 0.3 (exp(x / 10) - 1), reaches 0.4 at 8.5
     assert exponential.status[0, g] == "within the doses"
     # 0.3 (exp(x / 10) - 1) reaches 12 at 37, beyond the top dose of 30.
     far = target_doses(fits, 12.0, model="average", intervals=False)
-    assert far.status[0, g] == "above the top dose" and math.isnan(
-        far.target_dose[0, g]
-    )
+    assert far.status[0, g] == "not reached" and math.isnan(far.target_dose[0, g])
     assert averaged.gene_models[g] == "average"
     one = target_doses(fits, 12.0, model="exponential", intervals=False)
     assert one.status[0, g] == "above the top dose" and one.target_dose[0, g] > 30.0
+    at_top = averaged_change(fits, g, 30.0)
+    edge = target_doses(
+        fits, [at_top, at_top * (1.0 + 1e-6)], model="average", intervals=False
+    )
+    assert edge.status[:, g].tolist() == ["within the doses", "not reached"]
+    assert_allclose(edge.target_dose[0, g], 30.0, rtol=1e-9)
 
 
 # ---------------------------------------------------------------------------------------
@@ -230,23 +257,28 @@ def test_averaged_curves_are_read_within_the_doses(fits: DoseCurveFits) -> None:
 
 
 def test_intervals_match_bfitmod() -> None:
-    record = load("bootstrap.json")["case"]
-    fits = fixture_fits(record)
-    for item in record["bootstrap"]:
-        draws = np.array(item["draws"], dtype=float)
-        draws[draws == -1.0] = math.inf
-        found = target_doses(
-            fits,
-            item["change"],
-            model=item["model"],
-            n_resamples=item["n"],
-            rng=item["seed"],
-        )
-        se = math.sqrt(0.025 * 0.975 * 2.0 / item["n"])
-        lower, upper = found.target_dose_lower[0, 0], found.target_dose_upper[0, 0]
-        assert math.isfinite(lower) and math.isfinite(upper)
-        assert abs(np.mean(draws < lower) - 0.025) < 4.0 * se
-        assert abs(np.mean(draws > upper) - 0.025) < 4.0 * se
+    """A fall and a rise under weighted variance and a rise under constant variance,
+    each of the Emax and sigmoid Emax models."""
+    signs = set()
+    for record in load("bootstrap.json")["cases"]:
+        fits = fixture_fits(record)
+        for item in record["bootstrap"]:
+            draws = np.array(item["draws"], dtype=float)
+            draws[draws == -1.0] = math.inf
+            found = target_doses(
+                fits,
+                item["change"],
+                model=item["model"],
+                n_resamples=item["n"],
+                rng=item["seed"],
+            )
+            se = math.sqrt(0.025 * 0.975 * 2.0 / item["n"])
+            lower, upper = found.target_dose_lower[0, 0], found.target_dose_upper[0, 0]
+            assert math.isfinite(lower) and math.isfinite(upper)
+            assert abs(np.mean(draws < lower) - 0.025) < 4.0 * se
+            assert abs(np.mean(draws > upper) - 0.025) < 4.0 * se
+            signs.add((record["variance"], item["change"] > 0))
+    assert signs == {("weighted", False), ("weighted", True), ("constant", True)}
 
 
 def test_intervals_hold_the_target_dose_and_follow_the_direction(
@@ -316,7 +348,9 @@ def test_intervals_are_reproducible(fits: DoseCurveFits) -> None:
 
 def test_weighted_and_moderated_means() -> None:
     """Fits of dose-group means with their covariance: s^2 is drawn on its df, and
-    held at infinite df."""
+    held at infinite df, and each interval holds its target dose."""
+    from cytepool.stats.dose_curves import _resampled_means
+
     k = 7
     doses = HALF_LOG[:k]
     covariance = np.diag(np.full(k, 1.0 / 3.0)) + 0.02
@@ -333,6 +367,11 @@ def test_weighted_and_moderated_means() -> None:
             None,
         )
         fits = _fit_means(data, "dosefinding")
+        s2 = _resampled_means(fits, 0, 60, 2)[2]
+        if math.isinf(df):
+            assert_array_equal(s2, np.full(60, 0.04))
+        else:
+            assert np.unique(s2).size == 60 and abs(np.mean(s2) - 0.04) < 0.01
         found = target_doses(fits, 0.6, n_resamples=60, rng=2)
         assert (
             found.target_dose_lower[0, 0]
@@ -390,7 +429,9 @@ def test_arguments_are_refused(fits: DoseCurveFits) -> None:
     with pytest.raises(TypeError, match="model must be a str, got int"):
         target_doses(fits, 0.5, model=1, intervals=False)
     with pytest.raises(
-        ValueError, match="n_resamples sets the resamples of bootstrap intervals"
+        ValueError,
+        match="n_resamples sets the resamples of bootstrap intervals, and no "
+        "bootstrap runs here: intervals=False computes none, so pass intervals=True",
     ):
         target_doses(fits, 0.5, intervals=False, n_resamples=10)
     with pytest.raises(ValueError, match="rng sets"):

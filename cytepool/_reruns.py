@@ -131,6 +131,8 @@ _SETTINGS = (
     "bmr",
     "flags",
     "selection",
+    "averaging",
+    "n_resamples",
     "rules",
     "analysis",
     "batch",

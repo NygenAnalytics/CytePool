@@ -334,8 +334,8 @@ def test_status_edges() -> None:
     bmd = np.array([0.01, 30.0, 0.0001, 30.000000000000004, 0.009999999999999998])
     how = np.full(bmd.size, search.CROSSED)
 
-    chosen = np.zeros(bmd.size, dtype=np.int64)
-    got = _statuses(chosen, np.ones(bmd.size, bool), how, bmd, scale)
+    curve = np.ones(bmd.size, dtype=bool)
+    got = _statuses(curve, np.ones(bmd.size, bool), how, bmd, scale)
     assert got.tolist() == [
         "within the doses",
         "within the doses",

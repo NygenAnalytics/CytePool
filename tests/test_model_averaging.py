@@ -41,10 +41,15 @@ from cytepool.stats.dose_curves import (
     fit_dose_curves,
 )
 from cytepool.stats.potency import (
+    _averaged_values,
     _benchmark_doses,
+    _GeneResampleCurves,
+    _landmarks,
+    _mixture,
     _percentiles,
     _sum_crossings,
     benchmark_doses,
+    target_doses,
 )
 
 DATA = Path(__file__).parent / "data" / "model_averaging"
@@ -144,17 +149,14 @@ def test_aicc_of_the_line_and_the_quadratic_match_mumin() -> None:
 STATUS = {"never": "not reached", "below": "below a hundredth of the lowest dose"}
 
 
-def r_status(found: dict[str, Any], lowest: float, top: float) -> tuple[str, float]:
+def r_status(found: dict[str, Any], lowest: float) -> tuple[str, float]:
+    """R's crossing within the doses, where averaged curves are read."""
     if found["how"] in STATUS:
         return STATUS[found["how"]], (
             lowest / 100.0 if found["how"] == "below" else math.nan
         )
     dose = float(decoded([found["dose"]])[0])
-    if dose < lowest:
-        return "below the lowest dose", dose
-    if dose <= top:
-        return "within the doses", dose
-    return "above the top dose", math.nan
+    return ("below the lowest dose" if dose < lowest else "within the doses"), dose
 
 
 @pytest.mark.parametrize("case", range(len(load("curves.json")["cases"])))
@@ -164,10 +166,9 @@ def test_averaged_bmds_match_r(case: int) -> None:
     found = benchmark_doses(
         fits, BenchmarkResponse.absolute(LOG2_15), model="average", bounds=False
     )
-    lowest, top = found.lowest_dose, found.top_dose
     for i, g in enumerate(range(fits.means.shape[0])):
         for row, theirs in enumerate(record["bmds"][i]):
-            status, dose = r_status(theirs, lowest, top)
+            status, dose = r_status(theirs, found.lowest_dose)
             assert found.status[row, g] == status, (record["name"], g, row)
             assert_allclose(found.bmr_change[row, g], theirs["size"], rtol=1e-10)
             if math.isfinite(dose):
@@ -186,27 +187,22 @@ def test_averaged_bmds_match_r(case: int) -> None:
     ],
 )
 def test_averaged_curves_match_r(case: int) -> None:
-    from cytepool.stats._dose_curve_models import curve_values, model_of
-
+    """The averaged curve as the averaging code reads it, the models' internal
+    parameters weighted and summed, against R's weighted sum of the documented means
+    with the reported parameters."""
     record = load("curves.json")["cases"][case]
     fits = fixture_fits(record)
+    kinds, theta, weights = _mixture(fits)
     for g, curve in enumerate(record["curves"]):
         if curve is None:
             continue
         at, theirs = np.array(curve[0]), np.array(curve[1])
-        weights = np.nan_to_num(fits.akaike_weight[g])
-        total = np.zeros(at.size)
-        for m, name in enumerate(fits.models):
-            if weights[m] > 0:
-                spec = model_of(fits.model_set, name)
-                columns = [fits.parameter_names.index(p) for p in spec.parameters]
-                total += (
-                    weights[m]
-                    * curve_values(spec, fits.parameters[g, m][None, columns], at)[0]
-                )
-        ours = total - fits.means[g, 0]
+        ours = _averaged_values(kinds, theta[[g]], weights[[g]], at)[0]
         assert_allclose(
-            ours, theirs, rtol=0, atol=1e-10 * max(np.abs(theirs).max(), 1e-8)
+            ours - fits.means[g, 0],
+            theirs,
+            rtol=0,
+            atol=1e-10 * max(np.abs(theirs).max(), 1e-8),
         )
 
 
@@ -334,9 +330,11 @@ def test_averaged_bmds_over_dromics_curves_match_a_dense_scan() -> None:
     assert np.isfinite(found.bmd[0, :4]).all()
 
 
-def test_an_averaged_bmd_above_the_top_dose_is_not_given() -> None:
-    """A flat gene whose best model never reaches the BMR, while its averaged curve
-    does beyond the top dose, carried by members that keep changing there."""
+def test_an_averaged_curve_is_read_within_the_doses() -> None:
+    """Flat genes whose averaged curves reach the BMR only beyond the top dose,
+    carried by members that keep changing there: not reached, as an averaged curve
+    is read within the doses, while some best models, read up to 50 times the top
+    dose, do not reach it at all."""
     rng = np.random.default_rng(20261261)
     x = np.repeat(HALF_LOG, 3)
     values = 6.0 + rng.normal(0.0, 0.25, (x.size, 40))
@@ -344,15 +342,17 @@ def test_an_averaged_bmd_above_the_top_dose_is_not_given() -> None:
     bmr = BenchmarkResponse.absolute(LOG2_15)
     averaged = benchmark_doses(fits, bmr, model="average", bounds=False)
     best = benchmark_doses(fits, bmr, bounds=False)
-    above = np.flatnonzero(averaged.status[0] == "above the top dose")
-    assert above.size > 0
-    for g in above:
+    assert "above the top dose" not in set(averaged.status.ravel())
+    beyond = [
+        g
+        for g in np.flatnonzero(averaged.status[0] == "not reached")
+        if abs(_averaged_change(fits, g, np.array([1500.0]))[0]) >= LOG2_15
+    ]
+    assert beyond
+    for g in beyond:
         assert math.isnan(averaged.bmd[0, g]) and averaged.direction[0, g] == ""
-        # The averaged change reaches the BMR beyond the top dose, not within it.
-        for dose, reached in ((30.0, False), (1500.0, True)):
-            change = _averaged_change(fits, g, np.array([dose]))[0]
-            assert (abs(change) >= LOG2_15) == reached
-    assert np.any(best.status[0, above] == "not reached")
+        assert abs(_averaged_change(fits, g, np.array([30.0]))[0]) < LOG2_15
+    assert np.any(best.status[0, beyond] == "not reached")
 
 
 def _averaged_change(fits: DoseCurveFits, g: int, x: np.ndarray) -> np.ndarray:
@@ -591,35 +591,62 @@ def test_one_curve_of_weight_one_crosses_at_its_bmd(emax_fits: DoseCurveFits) ->
 # ---------------------------------------------------------------------------------------
 
 
+# The search's lowest dose of the ladder, a hundredth of 0.01: draws below it are 0.
+FLOOR = 1e-4
+
+
 def test_percentiles_match_r_type_7() -> None:
     for item in load("percentiles.json")["items"]:
         draws = np.array(item["draws"])
         draws[np.array(item["infinite"], dtype=bool)] = math.inf
-        ours = _percentiles(draws, tuple(item["probs"]))
+        ours = _percentiles(draws, tuple(item["probs"]), FLOOR)
         assert_allclose(np.array(ours), decoded(item["quantiles"]), rtol=1e-12)
 
 
 def test_percentiles_by_hand() -> None:
     draws = np.arange(1.0, 101.0)  # 1 to 100
     # type 7: x_(j) + g (x_(j+1) - x_(j)), j + g = 99 p
-    assert _percentiles(draws, (0.05, 0.95)) == pytest.approx((5.95, 95.05))
+    assert _percentiles(draws, (0.05, 0.95), FLOOR) == pytest.approx((5.95, 95.05))
     infinite = draws.copy()
     infinite[-5:] = math.inf  # the 95th percentile reads x_(94) and x_(95)
-    assert _percentiles(infinite, (0.95,))[0] == math.inf
+    assert _percentiles(infinite, (0.95,), FLOOR)[0] == math.inf
     infinite[-5:] = 96.0
     infinite[-4:] = math.inf  # 4 infinite draws: x_(94) = 95 and x_(95) = 96
-    assert _percentiles(infinite, (0.95,))[0] == pytest.approx(95.05)
+    assert _percentiles(infinite, (0.95,), FLOOR)[0] == pytest.approx(95.05)
     exact = np.arange(1.0, 102.0)  # 101 draws: 100 p is whole at 0.05 and 0.95
     exact[-5:] = math.inf
-    assert _percentiles(exact, (0.95,))[0] == 96.0
+    assert _percentiles(exact, (0.95,), FLOOR)[0] == 96.0
     # A lower order statistic below the search's lowest dose reads 0.
     low = np.r_[np.zeros(5), np.arange(1.0, 96.0)]
-    assert _percentiles(low, (0.05,))[0] == 0.0
-    assert _percentiles(low, (0.06,))[0] == pytest.approx(1.94)
+    assert _percentiles(low, (0.05,), FLOOR)[0] == 0.0
+    assert _percentiles(low, (0.06,), FLOOR)[0] == pytest.approx(1.94)
     # Missing draws are left out; more than half missing gives no bounds.
     missing = np.r_[np.full(50, np.nan), np.arange(1.0, 51.0)]
-    assert _percentiles(missing, (0.5,))[0] == pytest.approx(25.5)
-    assert math.isnan(_percentiles(np.r_[np.nan, missing], (0.5,))[0])
+    assert _percentiles(missing, (0.5,), FLOOR)[0] == pytest.approx(25.5)
+    assert math.isnan(_percentiles(np.r_[np.nan, missing], (0.5,), FLOOR)[0])
+
+
+def test_a_percentile_between_a_zero_and_an_infinite_draw() -> None:
+    """Below one half, a percentile between a draw below the search (0) and an
+    unreached draw (infinity) reads 0, a deliberate difference from R's type 7, which
+    gives infinity; at one half and above, infinity."""
+    draws = np.r_[np.zeros(5), np.full(95, np.inf)]
+    assert _percentiles(draws, (0.05, 0.95), FLOOR) == (0.0, math.inf)
+    half = np.r_[np.zeros(50), np.full(50, np.inf)]
+    assert _percentiles(half, (0.25, 0.5), FLOOR) == (0.0, math.inf)
+
+
+def test_an_upper_end_does_not_fall_below_the_search() -> None:
+    """At one half and above, draws below the search read as its lowest dose, where a
+    BMD below it is given: 97 of 100 draws below the search give a 95th percentile at
+    the floor, not 0, and one interpolated from the floor to the next draw; below one
+    half they read 0."""
+    draws = np.r_[np.zeros(97), [0.5, 1.0, 2.0]]
+    assert _percentiles(draws, (0.05, 0.95), FLOOR) == (0.0, FLOOR)
+    mixed = np.r_[np.zeros(95), [0.5, 1.0, 2.0, 3.0, 4.0]]
+    # The 95th percentile: x_(94) + 0.05 (x_(95) - x_(94)), x_(94) the floor.
+    upper = _percentiles(mixed, (0.95,), FLOOR)[0]
+    assert upper == pytest.approx(FLOOR + 0.05 * (0.5 - FLOOR), rel=1e-12)
 
 
 # ---------------------------------------------------------------------------------------
@@ -688,6 +715,13 @@ def test_constant_variance_resamples_draw_each_group_s_sum_of_squares() -> None:
         < 4.0 * s2 * np.sqrt(2.0 * spare / n)
     )
     assert_allclose(pooled, within.sum(axis=1) / df, rtol=1e-14)
+    # The variance of s^2 chi-square(v) is 2 s^4 v, and a sample variance of n
+    # draws of it has an SE of s^4 sqrt((8 v^2 + 48 v) / n), from the chi-square's
+    # fourth central moment, 12 v (v + 4).
+    assert np.all(
+        np.abs(within[:, :-1].var(axis=0) - 2.0 * s2**2 * spare)
+        < 4.0 * s2**2 * np.sqrt((8.0 * spare**2 + 48.0 * spare) / n)
+    )
     se = np.sqrt(s2 / fits.n_samples / n)
     assert np.all(np.abs(means.mean(axis=0) - fits.means[0]) < 4.0 * se)
     assert np.all(
@@ -707,50 +741,110 @@ def test_a_gene_s_resamples_depend_on_its_row_and_the_seed(
     # The first resamples of a larger number are the same draws.
     assert_array_equal(_resampled_means(emax_fits, 2, 60, 5)[0][:30], first)
 
+    # The standard normals behind rows 2 and 3, whitened by each row's own factor,
+    # differ under one seed: each row draws from its own stream.
+    def normals(g: int) -> np.ndarray:
+        drawn = _resampled_means(emax_fits, g, 30, 5)[0]
+        factor = np.linalg.cholesky(
+            emax_fits.covariance_scale[g] * emax_fits.covariance[g]
+        )
+        return np.linalg.solve(factor, (drawn - emax_fits.means[g]).T).T
+
+    assert not np.allclose(normals(2), normals(3))
+
 
 # ---------------------------------------------------------------------------------------
 # Bootstrap bounds
 # ---------------------------------------------------------------------------------------
 
 
-def test_bounds_given_the_resamples_match_r() -> None:
+def read_by(draws: np.ndarray, p: float) -> np.ndarray:
+    """The draws that R's type 7 reads for the percentile p, missing ones left out:
+    x_(j), and x_(j+1) where g > 0, j + g = (n - 1) p."""
+    kept = np.sort(draws[~np.isnan(draws)])
+    h = (kept.size - 1) * p
+    j = int(math.floor(h))
+    return kept[j : j + 2] if h > j else kept[j : j + 1]
+
+
+def test_resamples_are_read_as_r_reads_them() -> None:
+    """Each resample's crossing on the curve of CytePool's resample fits, against R's
+    reading of the same fits, which recomputes each resample's AICc from its means and
+    variance, averages by MuMIn's weights or takes the lowest AICc, and scans: draws
+    not reached, below the search or without a curve identical, the rest within 1e-8.
+    The bounds and intervals equal R's type-7 percentiles of R's draws, but where a
+    draw below the search enters them: a lower end then reads 0 where R interpolates,
+    and an upper end the search's lowest dose, where R reads 0, so that the upper end
+    does not fall below a BMD given there."""
+    kinds: set[str] = set()
     for record in load("resamples.json")["cases"]:
         fits = fixture_fits(record)
-        found = _benchmark_doses(
-            fits,
-            BenchmarkResponse.absolute(LOG2_15),
-            "average",
-            True,
-            record["n"],
-            record["seed"],
-            None,
-            None,
-        )
-        bmdl, bmdu = _percentiles(decoded(record["draws"]), (0.05, 0.95))
-        row = record["row"]
-        assert_allclose(found.bmdl[row, 0], bmdl, rtol=1e-8)
-        assert_allclose(found.bmdu[row, 0], bmdu, rtol=1e-8)
+        model, n, seed = record["model"], record["n"], record["seed"]
+        curves = _GeneResampleCurves.of(fits, 0, model, n, seed)
+        reading = record["reading"]
+        if "change" in reading:
+            change = reading["change"]
+            ours = curves.doses(np.full(n, abs(change)), math.copysign(1.0, change))
+            found = target_doses(fits, change, model=model, n_resamples=n, rng=seed)
+            ends = [found.target_dose_lower[0, 0], found.target_dose_upper[0, 0]]
+            estimate = found.target_dose[0, 0]
+        else:
+            bmr = BenchmarkResponse(**reading)
+            found = benchmark_doses(
+                fits,
+                bmr,
+                model=model,
+                bounds=True if model == "average" else "bootstrap",
+                n_resamples=n,
+                rng=seed,
+            )
+            s = 1.0 if found.direction[0, 0] == "up" else -1.0
+            ours = curves.doses(curves.sizes(bmr), s)
+            ends = [found.bmdl[0, 0], found.bmdu[0, 0]]
+            estimate = found.bmd[0, 0]
+        theirs = decoded(record["draws"])
+        open_draws = ~np.isfinite(theirs) | (theirs == 0.0)
+        assert_array_equal(ours[open_draws], theirs[open_draws])
+        assert_allclose(ours[~open_draws], theirs[~open_draws], rtol=1e-8)
+        for v in theirs[open_draws]:
+            kinds.add("infinite" if np.isinf(v) else "missing" if np.isnan(v) else "0")
+        for p, end, r_end in zip(
+            record["probs"], ends, decoded(record["percentiles"]), strict=True
+        ):
+            read = read_by(theirs, p)
+            if p < 0.5 and read[0] == 0.0 and read[-1] != 0.0:
+                assert end == 0.0 and r_end > 0.0
+            elif p >= 0.5 and np.any(read == 0.0):
+                assert r_end == 0.0 and end >= estimate > 0.0
+            else:
+                assert_allclose(end, r_end, rtol=1e-8)
+    assert kinds == {"infinite", "missing", "0"}
 
 
 def test_bootstrap_bounds_of_the_sigmoid_emax_model_match_bfitmod() -> None:
-    record = load("bootstrap.json")["case"]
-    fits = fixture_fits(record)
-    item = next(b for b in record["bootstrap"] if b["model"] == "sigmoid_emax")
-    draws = np.array(item["draws"], dtype=float)
-    draws[draws == -1.0] = math.inf
-    found = _benchmark_doses(
-        fits,
-        BenchmarkResponse.absolute(abs(item["change"])),
-        "sigmoid_emax",
-        "bootstrap",
-        item["n"],
-        item["seed"],
-        None,
-        None,
-    )
-    se = math.sqrt(0.05 * 0.95 * 2.0 / item["n"])
-    assert abs(np.mean(draws < found.bmdl[0, 0]) - 0.05) < 4.0 * se
-    assert abs(np.mean(draws > found.bmdu[0, 0]) - 0.05) < 4.0 * se
+    """A fall and a rise under weighted variance and a rise under constant variance."""
+    seen = set()
+    for record in load("bootstrap.json")["cases"]:
+        fits = fixture_fits(record)
+        item = next(b for b in record["bootstrap"] if b["model"] == "sigmoid_emax")
+        draws = np.array(item["draws"], dtype=float)
+        draws[draws == -1.0] = math.inf
+        found = _benchmark_doses(
+            fits,
+            BenchmarkResponse.absolute(abs(item["change"])),
+            "sigmoid_emax",
+            "bootstrap",
+            item["n"],
+            item["seed"],
+            None,
+            None,
+        )
+        assert found.direction[0, 0] == ("up" if item["change"] > 0 else "down")
+        se = math.sqrt(0.05 * 0.95 * 2.0 / item["n"])
+        assert abs(np.mean(draws < found.bmdl[0, 0]) - 0.05) < 4.0 * se
+        assert abs(np.mean(draws > found.bmdu[0, 0]) - 0.05) < 4.0 * se
+        seen.add((record["variance"], found.direction[0, 0]))
+    assert seen == {("weighted", "down"), ("weighted", "up"), ("constant", "up")}
 
 
 def test_unreached_resamples_count_as_infinity(emax_fits: DoseCurveFits) -> None:
@@ -835,6 +929,19 @@ def test_arguments_are_refused(emax_fits: DoseCurveFits) -> None:
         benchmark_doses(emax_fits, bmr, n_resamples=10)
     with pytest.raises(ValueError, match="rng sets the resamples"):
         benchmark_doses(emax_fits, bmr, rng=1)
+    # The advice follows the cause: profile bounds by default, or no bounds asked.
+    with pytest.raises(ValueError, match="profile-likelihood bounds by default"):
+        benchmark_doses(emax_fits, bmr, n_resamples=10)
+    with pytest.raises(
+        ValueError, match="bounds=False computes no bounds, so pass bounds=True;"
+    ):
+        benchmark_doses(emax_fits, bmr, model="average", bounds=False, n_resamples=10)
+    with pytest.raises(
+        ValueError, match="bounds=False computes no bounds, so pass bounds='bootstrap'"
+    ):
+        benchmark_doses(emax_fits, bmr, bounds=False, rng=1)
+    with pytest.raises(ValueError, match="did you mean 'average'"):
+        benchmark_doses(emax_fits, bmr, model="averaged")
     with pytest.raises(ValueError, match="n_resamples"):
         benchmark_doses(emax_fits, bmr, model="average", n_resamples=0)
     with pytest.raises(ValueError, match="negative"):
@@ -875,3 +982,150 @@ def test_flags_and_acceptance_read_each_gene_s_bounds(emax_fits: DoseCurveFits) 
     none = dataclasses.replace(some, bounded=np.zeros(8, dtype=bool))
     with pytest.raises(ValueError, match="have none"):
         none.accepted("ntp_2018")
+
+
+# ---------------------------------------------------------------------------------------
+# How each resample is read
+# ---------------------------------------------------------------------------------------
+
+
+def test_best_is_chosen_again_in_each_resample(emax_fits: DoseCurveFits) -> None:
+    """Gene 2's best model is emax, and more than a tenth of its resamples choose
+    another: the best model's bootstrap bounds then differ from emax's refitted alone
+    on the same resamples."""
+    from cytepool.stats.dose_curves import _refit_resamples
+
+    bmr = BenchmarkResponse.absolute(LOG2_15)
+    g = 2
+    assert emax_fits.models[emax_fits.best[g]] == "emax"
+    chosen = _refit_resamples(emax_fits, g, 80, 2).best
+    assert np.mean(chosen != emax_fits.best[g]) > 0.1
+    best = benchmark_doses(emax_fits, bmr, bounds="bootstrap", n_resamples=80, rng=2)
+    named = benchmark_doses(
+        emax_fits, bmr, model="emax", bounds="bootstrap", n_resamples=80, rng=2
+    )
+    assert best.bmdl[0, g] != named.bmdl[0, g]
+
+
+def test_bootstrap_bmd_bounds_read_the_bmd_s_direction() -> None:
+    """A J-shaped gene, a dip then a rise: its averaged BMD is up, near 21; resamples
+    whose dip passes the BMR first are still read where they rise past it, so the
+    BMDL lies beyond the dip, which returns to the vehicle's level at 16."""
+    x = np.repeat(np.array([0.0, 2.0, 4.0, 6.0, 8.0, 12.0, 16.0, 22.0, 30.0]), 3)
+    rng = np.random.default_rng(7)
+    values = (6.0 - 0.12 * x + 0.0075 * x * x + rng.normal(0.0, 0.2, x.size))[:, None]
+    fits = fit_dose_curves(x, values, models="dosefinding")
+    found = benchmark_doses(
+        fits,
+        BenchmarkResponse.absolute(LOG2_15),
+        model="average",
+        n_resamples=200,
+        rng=3,
+    )
+    assert found.direction[0, 0] == "up" and 16.0 < found.bmd[0, 0] < 30.0
+    assert 16.0 < found.bmdl[0, 0] < found.bmd[0, 0]
+
+
+def test_the_scan_adds_each_curve_s_turn() -> None:
+    """A narrow Gauss-probit bump on a fall, c - d = -f, between two doses of the
+    scan: its peak, at its turn z* = -0.40, reaches 0.578, its centre 0.5, so a rise
+    of 0.55 is reached only near the turn, which the scan finds there."""
+    from cytepool.stats._benchmark_dose_search import sum_scan_doses
+
+    scan = sum_scan_doses(0.01, 30.0, HALF_LOG)
+    i = int(np.searchsorted(scan, 2.0))
+    a, b = scan[i - 1], scan[i]
+    e = math.sqrt(a * b)
+    width = 2e-4 * e
+    theta = np.array([[[width, -1.0, 0.0, e, 1.0]]])  # b, c, d, e, f
+    kinds = np.array([GAUSS_PROBIT], dtype=np.int64)
+    weights = np.array([[1.0]])
+
+    def change(x: np.ndarray) -> np.ndarray:
+        z, z0 = (x - e) / width, -e / width
+        return (np.exp(-(z**2) / 2) - special.ndtr(z)) - (
+            math.exp(-(z0**2) / 2) - special.ndtr(z0)
+        )
+
+    xs = np.linspace(a, b, 2_000_001)
+    expected = xs[np.flatnonzero(change(xs) >= 0.55)[0]]
+    extras = _landmarks(kinds, theta, weights, 30.0)
+    dose, sign, how = _sum_crossings(
+        kinds, theta, weights, np.array([0.55]), np.ones(1), scan, extras
+    )
+    assert how[0] == 0 and sign[0] == 1.0
+    assert_allclose(dose[0], expected, rtol=1e-7)
+
+
+def test_bootstrap_bounds_are_nan_where_the_bmd_is_not_given(
+    emax_fits: DoseCurveFits,
+) -> None:
+    bmr = BenchmarkResponse.absolute(LOG2_15)
+    found = benchmark_doses(emax_fits, bmr, model="average", n_resamples=40, rng=9)
+    missing = ~np.isfinite(found.bmd)
+    assert (missing & found.bounded[None, :]).any()
+    assert np.isnan(found.bmdl[missing]).all() and np.isnan(found.bmdu[missing]).all()
+    assert np.isfinite(found.bmdl[~missing]).any()
+
+
+def test_resamples_below_the_search_read_as_zero() -> None:
+    """An Emax rise of 2 whose ED50 sits at its lowest bound, a hundredth of the lowest
+    dose: the change at that dose is already 1, above the BMR, so most resamples cross
+    below the search; the BMDL reads 0, and the BMDU does not fall below the BMD,
+    given at the search's lowest dose."""
+    x = np.repeat(HALF_LOG, 3)
+    rng = np.random.default_rng(4)
+    values = (6.0 + 2.0 * x / (1e-5 + x) + rng.normal(0.0, 0.1, x.size))[:, None]
+    fits = fit_dose_curves(x, values, models="dosefinding")
+    found = benchmark_doses(
+        fits,
+        BenchmarkResponse.absolute(LOG2_15),
+        model="emax",
+        bounds="bootstrap",
+        n_resamples=100,
+        rng=1,
+    )
+    assert found.status[0, 0] == "below a hundredth of the lowest dose"
+    assert found.bmd[0, 0] == FLOOR
+    assert found.bmdl[0, 0] == 0.0 and found.bmdu[0, 0] >= FLOOR
+
+
+def test_one_model_s_intervals_read_resamples_beyond_the_top_dose() -> None:
+    """An exponential rise reaching 12 at 37, beyond the top dose of 30: one model's
+    resamples are read up to 50 times the top dose, as its target dose is, so the
+    interval's upper end is a dose, not infinity."""
+    rng = np.random.default_rng(20261262)
+    x = np.repeat(HALF_LOG, 3)
+    values = (6.0 + 0.3 * (np.exp(x / 10.0) - 1.0) + rng.normal(0.0, 0.2, x.size))[
+        :, None
+    ]
+    fits = fit_dose_curves(x, values, models="dosefinding")
+    found = target_doses(fits, 12.0, model="exponential", n_resamples=100, rng=1)
+    assert found.status[0, 0] == "above the top dose"
+    assert 30.0 < found.target_dose_upper[0, 0] < 1500.0
+
+
+def test_replicates_equal_but_for_rounding_have_no_bounds() -> None:
+    """A straight line whose replicates differ by a unit in the last place: its
+    variance, about 1e-31, is rounding, so neither the profile nor the bootstrap
+    bounds it, and its target doses get no interval, as for replicates that agree
+    exactly."""
+    x = np.repeat(HALF_LOG, 3)
+    exact = 6.0 + 0.05 * x
+    values = (exact + np.tile([0.0, 1.0, 0.0], 9) * np.spacing(exact))[:, None]
+    fits = fit_dose_curves(x, values, models="dosefinding")
+    assert 0.0 < fits.covariance_scale[0] < 1e-28
+    bmr = BenchmarkResponse.absolute(0.4)
+    for found in (
+        benchmark_doses(fits, bmr, model="quadratic"),
+        benchmark_doses(
+            fits, bmr, model="quadratic", bounds="bootstrap", n_resamples=20, rng=1
+        ),
+        benchmark_doses(fits, bmr, model="average", n_resamples=20, rng=1),
+    ):
+        assert_allclose(found.bmd[0, 0], 8.0, rtol=1e-6)
+        assert math.isnan(found.bmdl[0, 0]) and math.isnan(found.bmdu[0, 0])
+    td = target_doses(fits, 0.4, model="average", n_resamples=20, rng=1)
+    assert_allclose(td.target_dose[0, 0], 8.0, rtol=1e-6)
+    assert math.isnan(td.target_dose_lower[0, 0])
+    assert math.isnan(td.target_dose_upper[0, 0])

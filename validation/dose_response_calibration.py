@@ -49,11 +49,12 @@ design supports and the spline's default size.
   constant variance, read as curves averaged over the ``"epa"`` models by their Akaike
   weights (``model="average"``): the share with an averaged BMD within the doses, the
   median and interquartile range of log10 of the averaged over the true BMD, and the
-  one-sided coverage of its bootstrap BMDL and BMDU from 100 resamples, beside the
-  bootstrap bounds of the best model chosen again in each resample
-  (``bounds="bootstrap"``) from the same resamples, by whether the best model contains
-  the true shape and by expected counts per profile; the profile bounds are the
-  potency row's.
+  one-sided coverage of its bootstrap BMDL and BMDU from 100 resamples over the potency
+  row's genes, a gene without an averaged BMD or a bound counting as not covered, and
+  among the genes with an averaged BMD, beside the bootstrap bounds of the best model
+  chosen again in each resample (``bounds="bootstrap"``) from the same resamples, by
+  whether the best model contains the true shape and by expected counts per profile;
+  the profile bounds are the potency row's.
 - Target-dose rows: the ``"dosefinding"`` curves under weighted variance on the power
   datasets of K = 9, 25 genes per cell type and dataset whose true shape the set
   holds, Hill curves with an EC50 within the ED50's bounds and a slope from 0.5 to 10,
@@ -1294,10 +1295,14 @@ def averaging_row(
     cell: DesignCell, source: str, datasets: list[dict[str, np.ndarray]]
 ) -> tuple[str, ...]:
     """The averaged curves' BMDs and bootstrap bounds, and the bootstrap bounds of the
-    best model chosen again in each resample, on the potency row's genes."""
+    best model chosen again in each resample, on the potency row's genes: those with
+    a best model's BMD. A gene without an averaged BMD or a bound counts as not
+    holding the truth; the share among the genes with an averaged BMD stands beside."""
     every = {key: np.concatenate([d[key] for d in datasets]) for key in datasets[0]}
 
-    def coverage(prefix: str, bmd: str, select: Any) -> str:
+    def coverage(prefix: str, select: Any, bmd: str = "bmd") -> str:
+        """The share of the genes of ``select`` with a BMD of ``bmd`` whose bounds
+        hold the truth, a missing bound holding nothing."""
         parts = []
         for bound, holds in (
             ("BMDL", lambda d: d[f"{prefix}bmdl"] <= d["true"]),
@@ -1350,7 +1355,6 @@ def averaging_row(
         + ": "
         + coverage(
             "average_",
-            "average_bmd",
             lambda d, low=low, high=high: (d["counts"] >= low) & (d["counts"] < high),
         )
         for low, high in COUNT_STRATA
@@ -1358,15 +1362,17 @@ def averaging_row(
     text = (
         f"averaged BMD found {np.mean(found):.3f}; log10(averaged BMD / true BMD) median "
         f"{median:+.3f}, interquartile range {q1:+.3f} to {q3:+.3f}; averaged bootstrap "
-        f"bounds {coverage('average_', 'average_bmd', every_gene)}, median log10 "
+        f"bounds, a gene without them holding nothing, "
+        f"{coverage('average_', every_gene)}; among the genes with an averaged BMD "
+        f"{coverage('average_', every_gene, 'average_bmd')}, median log10 "
         f"width of closed intervals {np.median(finite):.2f}, BMDU infinite "
         f"{np.mean(np.isinf(every['average_bmdu'][found])):.3f}; best model chosen "
-        f"again in each resample {coverage('again_', 'bmd', every_gene)}, median log10 "
+        f"again in each resample {coverage('again_', every_gene)}, median log10 "
         f"width {np.median(finite_again):.2f}, BMDU infinite "
         f"{np.mean(np.isinf(every['again_bmdu'][np.isfinite(every['bmd'])])):.3f}; "
         f"averaged, best model contains the true shape: "
-        f"{coverage('average_', 'average_bmd', lambda d: d['contains'])}; it does not: "
-        f"{coverage('average_', 'average_bmd', lambda d: ~d['contains'])}; {strata}"
+        f"{coverage('average_', lambda d: d['contains'])}; it does not: "
+        f"{coverage('average_', lambda d: ~d['contains'])}; {strata}"
     )
     return (
         f"{cell.label}: averaged curves of 'epa', constant variance, at a 1.1-fold "

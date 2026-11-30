@@ -239,6 +239,7 @@ from .stats._points_of_departure import CENSORED
 from .stats.distributions import f_cdf, f_sf, norm_isf
 from .stats.empirical_bayes import ModeratedFit, TreatFit
 from .stats.multiple_testing import adjust_p_values
+from .stats.potency import AVERAGE
 from .stats.quasi_likelihood import QuasiLikelihoodFit, QuasiLikelihoodTest
 from .stats.variance_fractions import RESIDUALS, VarianceFractions
 from .stats.voom import VoomResult
@@ -2299,7 +2300,9 @@ def plot_dose_response(
     Draws, for each gene in the order given, its points (gid ``"doses"``), its curve
     (gid ``"curve"``) and its band (gid ``"band"``), or with ``model`` its points and
     its model's curve (gid ``"model_curve"``), named in the legend with the model,
-    such as ``gene_0295 (hill)``, and a line at 0.
+    such as ``gene_0295 (hill)``, dashed for ``"average"``, and a line at 0. Drawn
+    into an Axes with a legend, such as the same gene's figure of another model, the
+    legend keeps its entries and adds these, so that the two curves can be compared.
 
     Args:
         result: The result of ``dose_response`` by ``limma_voom`` or
@@ -2311,8 +2314,8 @@ def plot_dose_response(
             or sources by name.
         model: None for the spline; a model of the cell type's curves, such as
             ``"hill"``; ``"best"`` for each gene's best model; or ``"average"`` for
-            its curve averaged over the models by their Akaike weights, named
-            ``average`` in the legend.
+            its curve averaged over the models by their Akaike weights, for a set
+            of several models, named ``average`` in the legend.
         ax: The Axes to draw into, or None for a new figure.
 
     Returns:
@@ -2410,9 +2413,12 @@ def plot_dose_response(
         vehicle = float(axis.positions(np.zeros(1))[0])
     features = curve[curve.columns[0]].tolist()[::n]
     shapes = _shapes(names, "genes") if len(names) > _SCATTER_HUES else {}
+    linestyle = "--" if model == AVERAGE else "-"
     ax = _axes(ax, (6.5, 4.0))
     ax.axhline(0.0, color=_GREY, linewidth=0.8, zorder=1)
-    handles = []
+    # The entries of a legend the Axes already has, which keep their labels.
+    earlier = ax.get_legend()
+    handles = [] if earlier is None else list(earlier.legend_handles)
     for i, (gene, feature, color) in enumerate(
         zip(names, features, _CATEGORICAL, strict=False)
     ):
@@ -2433,6 +2439,7 @@ def plot_dose_response(
             curve[change][rows],
             color=color,
             linewidth=1.6,
+            linestyle=linestyle,
             gid="curve" if model is None else "model_curve",
         )
         doses, values = points(feature)
@@ -2449,7 +2456,9 @@ def plot_dose_response(
             gid="doses",
         )
         handles.append(
-            _key(str(label_of[feature]), marker=marker, color=color, linestyle="-")
+            _key(
+                str(label_of[feature]), marker=marker, color=color, linestyle=linestyle
+            )
         )
     ax.set_xticks(
         [vehicle, *positions.tolist()],

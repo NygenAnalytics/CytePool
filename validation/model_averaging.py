@@ -1,7 +1,7 @@
 """Check Akaike weights, averaged curves, their benchmark doses and bootstrap bounds,
 DoseFinding's models and target doses against MuMIn, R and DoseFinding.
 
-Data from fixed seeds (20261250 to 20261254): ``ladder``, simulated by
+Data from fixed seeds (20261250 to 20261255): ``ladder``, simulated by
 ``simulate_dose_series``, the vehicle and 8 half-log doses from 0.01 to 30 ug/kg x 3,
 150 genes, half of them responsive, a cell type of 500 cells per profile and one of
 30, whose curves of ``"epa"`` and ``"dosefinding"`` dose_response fits under constant
@@ -9,7 +9,10 @@ variance, and of ``"dosefinding"`` under weighted variance; ``four_groups``, the
 and 0.1, 1 and 10 ug/kg x 3, where the sigmoid Emax model has no spare dose group; and
 ``normal``, genes drawn in this script with normal errors of SD 0.25 around Emax,
 sigmoid Emax, exponential, rising-and-falling quadratic and flat curves at the ladder's
-doses x 3.
+doses x 3; and single genes whose resamples are open, drawn in this script: an Emax
+rise still rising at the top dose, one whose ED50 sits at its lowest bound, a sigmoid
+Emax rise whose best model changes between resamples, and an exponential rise from
+0.12 whose resamples lose the model where a mean falls to 0.
 
 References, each in another program that sees the data and the parameters it is given:
 
@@ -20,8 +23,8 @@ References, each in another program that sees the data and the parameters it is 
   model functions) with CytePool's parameters and weights: the averaged curve at 50
   doses (exact), and its benchmark doses at a change of log2(1.5) and at 1 SD of the
   averaged curve, scanned at 10,000 doses per decade from a hundredth of the lowest
-  dose to 50 times the top dose and refined by ``uniroot`` at 1e-14 on log dose
-  (exact; statuses identical).
+  dose to the top dose, within which averaged curves are read, and refined by
+  ``uniroot`` at 1e-14 on log dose (exact; statuses identical).
 - DoseFinding 1.4-2's ``fitMod`` (``type = "normal"`` on the samples under constant
   variance, ``type = "general"`` with S = s^2 C in the weighted mode), with CytePool's
   bounds as ``bnds``: R's objective at CytePool's parameters may not exceed
@@ -37,14 +40,18 @@ References, each in another program that sees the data and the parameters it is 
 - DoseFinding's ``bFitMod(type = "bootstrap", nSim = 4000)`` with ``TD()`` of every
   draw, NA as infinity, against CytePool's intervals of each named model from 4,000
   resamples, and the bootstrap bounds of the sigmoid Emax model's BMD at the same
-  change: the share of DoseFinding's draws below each lower end and above each upper
+  change, for a fall and a rise under weighted variance and a rise under constant
+  variance: the share of DoseFinding's draws below each lower end and above each upper
   end lies within 4 Monte Carlo SEs of 0.025 (intervals) or 0.05 (bounds)
   (calibrated).
-- R's percentiles of its own averaged crossings of CytePool's resample fits, each
-  resample's AICc and Akaike weights recomputed in R from the resample's means and
-  variance, against CytePool's bootstrap bounds of averaged curves (close, 1e-8);
-  R's ``quantile(type = 7)`` of draws with infinities against CytePool's percentile
-  rule (exact).
+- R's own reading of CytePool's resample fits: each resample's AICc recomputed in R
+  from the resample's means and variance, its curve averaged by MuMIn's weights or its
+  model of lowest AICc, and its first crossing, against CytePool's draws (close, 1e-8;
+  draws not reached, below the search or without a curve identical, and at least one
+  of them compared), and R's ``quantile(type = 7)`` of R's draws against CytePool's
+  bounds and intervals (close, 1e-8), where an end whose order statistics hold a draw
+  below the search is a deliberate difference; R's ``quantile(type = 7)`` of draws with
+  infinities against CytePool's percentile rule (exact).
 - DoseFinding's ``maFitMod`` (the target dose of the median curve of bootstrap fits,
   each draw's model chosen by its gAIC) and ``MCPMod(selModel = "aveAIC")`` beside
   CytePool's averaged target doses (information).
@@ -214,13 +221,14 @@ out$curves <- lapply(input$curves, function(gene) {
   fitted_of(gene, num(gene$at)) - as.numeric(gene$vehicle_mean)
 })
 
-# Averaged BMDs: the SD of the averaged curve, its size and its first crossing.
+# Averaged BMDs: the SD of the averaged curve, its size and its first crossing within
+# the doses, where an averaged curve is read.
 out$bmds <- lapply(input$bmds, function(gene) {
   doses <- num(gene$doses)
   residual <- num(gene$means) - fitted_of(gene, doses)
   q <- q_of(residual, weight_of(gene))
   R <- size_of(gene, q)
-  L <- as.numeric(gene$lowest) / 100; U <- 50 * as.numeric(gene$top)
+  L <- as.numeric(gene$lowest) / 100; U <- as.numeric(gene$top)
   found <- first_crossing(gene, R, 0, L, U)
   list(size = R, q = q, dose = code(found$dose), sign = found$sign, how = found$how)
 })
@@ -290,23 +298,21 @@ out$bootstrap <- lapply(input$bootstrap, function(item) {
   code(as.numeric(TD(bf, Delta = as.numeric(item$delta), direction = item$direction)))
 })
 
-# Averaged bounds given resamples: each resample's AICc, weights, averaged curve and
-# first crossing within the doses, then R's percentiles.
-read_dose <- function(found, top) {
-  if (found$how == "never") return(Inf)
-  if (found$how == "below") return(0)
-  if (found$dose > top) Inf else found$dose
-}
+# Bounds and intervals given resamples: each resample's AICc of the models fitted to
+# it, its curve, averaged by MuMIn's weights or its model of lowest AICc (the first
+# within 1e-8), and the first crossing of the size in the stated direction up to the
+# limit read: below the search as 0, not reached as infinity, no curve as missing.
+# Then R's percentiles of the draws, the missing ones left out.
 out$resamples <- lapply(input$resamples, function(gene) {
   doses <- num(gene$doses); K <- length(doses); n <- sum(num(gene$n_samples))
   C <- matrix(num(gene$covariance), nrow = K)
   logdet <- as.numeric(determinant(C, logarithm = TRUE)$modulus)
   W <- if (gene$variance == "constant") diag(num(gene$n_samples)) else solve(C)
-  L <- as.numeric(gene$lowest) / 100; U <- 50 * as.numeric(gene$top); top <- as.numeric(gene$top)
+  L <- as.numeric(gene$lowest) / 100; U <- as.numeric(gene$limit)
   draws <- sapply(gene$resamples, function(r) {
     means <- num(r$means); s2 <- as.numeric(r$s2); within <- as.numeric(r$within)
     fitted <- !sapply(r$parameters, is.null)
-    aicc <- rep(NA_real_, length(gene$models))
+    aicc <- rep(Inf, length(gene$models))
     for (m in which(fitted)) {
       p <- num(r$parameters[[m]])
       q <- q_of(means - mean_of(gene$models[[m]], p, doses), W)
@@ -315,19 +321,26 @@ out$resamples <- lapply(input$resamples, function(gene) {
       k <- length(p) + 1
       aicc[m] <- -2 * ll + 2 * k + if (n - k - 1 > 0) 2 * k * (k + 1) / (n - k - 1) else Inf
     }
+    if (!any(fitted & is.finite(aicc))) return(NA_real_)
     w <- rep(0, length(gene$models))
-    w[fitted] <- as.numeric(Weights(aicc[fitted]))
+    if (gene$mode == "average") {
+      w[fitted] <- as.numeric(Weights(aicc[fitted]))
+    } else {
+      low <- min(aicc[fitted])
+      w[which(fitted & aicc <= low + 1e-8)[1]] <- 1
+    }
     curve <- list(models = gene$models, parameters = r$parameters, weights = as.list(w))
-    for (m in which(!fitted)) curve$parameters[[m]] <- rep(0, 3)
     R <- if (gene$bmr_kind == "absolute") as.numeric(gene$bmr_value) else {
       residual <- means - fitted_of(curve, doses)
       size_of(c(gene[c("bmr_kind", "bmr_value", "variance", "n_samples", "df", "covariance", "doses")],
                 list(within = within, s2 = s2)), q_of(residual, W))
     }
-    read_dose(first_crossing(curve, R, as.numeric(gene$direction), L, U), top)
+    found <- first_crossing(curve, R, as.numeric(gene$direction), L, U)
+    if (found$how == "never") Inf else if (found$how == "below") 0 else found$dose
   })
   list(draws = code(draws),
-       percentiles = code(as.numeric(quantile(draws, c(0.05, 0.95), type = 7, names = FALSE))))
+       percentiles = code(as.numeric(quantile(draws, num(gene$probs), type = 7,
+                                              names = FALSE, na.rm = TRUE))))
 })
 
 # R's percentiles of draws with infinities, type 7.
@@ -632,16 +645,16 @@ def parameters_of(fits: Any, g: int, m: int) -> list[float]:
 
 
 def curve_record(fits: Any, g: int) -> dict[str, Any]:
-    """A gene's averaged curve as R reads it: each model with its parameters and
-    weight, 0 where not fitted."""
-    weights = np.nan_to_num(fits.akaike_weight[g])
+    """A gene's curves as R reads them: each model with its parameters, None where not
+    fitted, and its weight, 0 where not fitted."""
+    fitted = fits.not_fitted_reason[g] == ""
     return {
         "models": [documented(fits, m)[0] for m in range(len(fits.models))],
         "parameters": [
-            parameters_of(fits, g, m) if weights[m] > 0 else [0.0]
+            parameters_of(fits, g, m) if fitted[m] else None
             for m in range(len(fits.models))
         ],
-        "weights": weights.tolist(),
+        "weights": np.nan_to_num(fits.akaike_weight[g]).tolist(),
     }
 
 
@@ -708,17 +721,14 @@ STATUS = {
 }
 
 
-def r_status(found: dict[str, Any], lowest: float, top: float) -> tuple[str, float]:
-    """The status and BMD of R's crossing, as CytePool's averaged curves name them."""
+def r_status(found: dict[str, Any], lowest: float) -> tuple[str, float]:
+    """The status and BMD of R's crossing within the doses, as CytePool's averaged
+    curves name them."""
     if found["how"] in STATUS:
         dose = lowest / 100.0 if found["how"] == "below" else math.nan
         return STATUS[found["how"]], dose
     dose = float(decoded(found["dose"])[0])
-    if dose < lowest:
-        return "below the lowest dose", dose
-    if dose <= top:
-        return "within the doses", dose
-    return "above the top dose", math.nan
+    return ("below the lowest dose" if dose < lowest else "within the doses"), dose
 
 
 def averaged_payload(cases: list[Case]) -> dict[str, Any]:
@@ -861,7 +871,7 @@ def compare_averaged(
         doses = found[item["case"]]
         row = 0 if item["bmr_kind"] == "absolute" else 1
         g = item["gene"]
-        status, dose = r_status(theirs, item["lowest"], item["top"])
+        status, dose = r_status(theirs, item["lowest"])
         count += 1
         statuses[status] = statuses.get(status, 0) + 1
         worst_size = max(
@@ -894,7 +904,7 @@ def compare_averaged(
         "R 4.4.3: the scan and uniroot at 1e-14 on log dose",
         worst_dose,
         EXACT,
-        count - statuses.get("not reached", 0) - statuses.get("above the top dose", 0),
+        count - statuses.get("not reached", 0),
     )
     rows.note(
         "averaged BMDs by status",
@@ -1131,10 +1141,11 @@ BOOTSTRAP_SEED = 20261253
 
 
 def bootstrap_genes(case: Case) -> list[tuple[int, float]]:
-    """Two genes with a clear change, and a change that most of their resamples
-    reach: half the best curve's change at the top dose, in its direction."""
+    """A gene that falls and one that rises, each with a clear change and a change
+    that most of its resamples reach: half the change of its means from the vehicle
+    to the top dose, in its direction."""
     fits = case.fits
-    found = []
+    found: dict[bool, tuple[int, float]] = {}
     for g in range(fits.means.shape[0]):
         m = int(fits.best[g])
         if m < 0:
@@ -1142,10 +1153,10 @@ def bootstrap_genes(case: Case) -> list[tuple[int, float]]:
         change = float(fits.means[g, -1] - fits.means[g, 0])
         p = fits.lack_of_fit_p_value[g, m]
         if abs(change) > 1.0 and p > 0.2:
-            found.append((g, 0.5 * change))
+            found.setdefault(change > 0.0, (g, 0.5 * change))
         if len(found) == 2:
             break
-    return found
+    return [found[False], found[True]]
 
 
 def bootstrap_payload(genes: list[tuple[Case, float]]) -> list[dict[str, Any]]:
@@ -1276,143 +1287,238 @@ def compare_bootstrap(
     return kept
 
 
-def resample_payload(cases: list[Case]) -> tuple[list[Case], list[dict[str, Any]]]:
-    """CytePool's resample fits of a few genes of the ladder, each a case of its own,
-    which R averages again."""
+def open_resample_cases() -> list[tuple[Case, str, Any]]:
+    """Single genes under constant variance whose resamples are open, each with the
+    curve and the BMR read: an Emax rise still rising at the top dose, at a BMR 3%
+    below its averaged change there, which many resamples do not reach within the
+    doses; an Emax rise of 2 whose ED50 sits at its lowest bound, a hundredth of the
+    lowest dose, so that its resamples cross below the search; a sigmoid Emax rise
+    whose best model changes between resamples; and an exponential rise from 0.12 of
+    the set ``"epa"``, named, whose resamples lose the model where a mean falls to 0.
+    """
     from cytepool.benchmark_responses import BenchmarkResponse
-    from cytepool.stats.dose_curves import _refit_resamples
-    from cytepool.stats.potency import _GeneResampleCurves, benchmark_doses
+    from cytepool.stats.dose_curves import fit_dose_curves
+    from cytepool.stats.potency import _averaged_values, _mixture
 
-    chosen, tasks = [], []
+    rng = np.random.default_rng(20261255)
+    x = np.repeat(HALF_LOG, 3)
+
+    def one(name: str, mean: np.ndarray, sd: float, models: str) -> Case:
+        values = (mean + rng.normal(0.0, sd, x.size))[:, None]
+        return Case(name, fit_dose_curves(x, values, models=models), (x, values))
+
+    bmr = BenchmarkResponse.absolute(math.log2(1.5))
+    rising = one("open, still rising", 6.0 + 1.5 * x / (3.0 + x), 0.25, "dosefinding")
+    ends = _averaged_values(*_mixture(rising.fits), np.array([0.0, HALF_LOG[-1]]))[0]
+    near_top = BenchmarkResponse.absolute(round(0.97 * abs(ends[1] - ends[0]), 6))
+    floored = one(
+        "open, below the search", 6.0 + 2.0 * x / (1e-5 + x), 0.1, "dosefinding"
+    )
+    share = 1.0 / (1.0 + (1.0 / np.where(x > 0, x, 1.0)) ** 1.2) * (x > 0)
+    switching = one("open, best chosen again", 6.0 + 1.5 * share, 0.25, "dosefinding")
+    unfitted = one("open, model not fitted", 0.12 * np.exp(0.08 * x), 0.1, "epa")
+    return [
+        (rising, "average", near_top),
+        (floored, "average", bmr),
+        (switching, "best", bmr),
+        (unfitted, "exponential_2", bmr),
+    ]
+
+
+def resample_payload(cases: list[Case]) -> tuple[list[Case], list[dict[str, Any]]]:
+    """CytePool's resample fits of single genes, each a case of its own, which R reads
+    again: averaged curves of the ladder's falls under constant and weighted variance
+    at a BMR of each kind, a rise at a target change, and the genes of
+    :func:`open_resample_cases`."""
+    from cytepool.benchmark_responses import BenchmarkResponse
+
+    bmrs = [BenchmarkResponse.absolute(math.log2(1.5)), BenchmarkResponse.sd(1.0)]
+    readings: list[tuple[Case, str, Any]] = []
     for case in cases:
-        if not case.name.startswith("ladder, many"):
+        if case.name == "ladder, many, epa, constant":
+            fall = bootstrap_genes(case)[0][0]
+            readings += [(gene_case(case, fall), "average", bmr) for bmr in bmrs]
+        elif case.name == "ladder, many, dosefinding, weighted":
+            (fall, _), (rise, change) = bootstrap_genes(case)
+            readings += [(gene_case(case, fall), "average", bmr) for bmr in bmrs]
+            readings.append((gene_case(case, rise), "average", change))
+    readings += open_resample_cases()
+    chosen, tasks = [], []
+    for one, model, reading in readings:
+        task = resample_task(one.fits, model, reading)
+        if task is None:
             continue
-        fits = case.fits
-        genes = [g for g, _ in bootstrap_genes(case)][:1] + [
-            g for g in curve_genes(fits) if fits.best[g] >= 0
-        ][:1]
-        for g in genes:
-            one = gene_case(case, g)
-            chosen.append(one)
-            sub = one.fits
-            found = _refit_resamples(sub, 0, RESAMPLE_DRAWS, BOOTSTRAP_SEED)
-            doses = benchmark_doses(
-                sub,
-                BenchmarkResponse.absolute(math.log2(1.5)),
-                model="average",
-                n_resamples=RESAMPLE_DRAWS,
-                rng=BOOTSTRAP_SEED,
-            )
-            names = SET_NAMES[sub.model_set]
-            letters = {
-                m.name: documented_letters(sub.model_set, m.name) for m in found.models
-            }
-            curves = _GeneResampleCurves.of(
-                sub, 0, "average", RESAMPLE_DRAWS, BOOTSTRAP_SEED
-            )
-            for row, bmr in enumerate(doses.benchmark_responses):
-                if not math.isfinite(doses.bmd[row, 0]):
-                    continue
-                s = 1.0 if doses.direction[row, 0] == "up" else -1.0
-                ours = curves.doses(curves.sizes(bmr), s)
-                resamples = []
-                for r in range(RESAMPLE_DRAWS):
-                    parameters: list[list[float] | None] = []
-                    for m, model in enumerate(found.models):
-                        theta = found.theta[m][r]
-                        if not np.all(np.isfinite(theta)):
-                            parameters.append(None)
-                            continue
-                        values = reported_parameters(model, theta)
-                        parameters.append([values[p] for p in letters[model.name]])
-                    resamples.append(
-                        {
-                            "means": found.means[r].tolist(),
-                            "within": float(np.nan_to_num(found.within[r])),
-                            "s2": float(found.covariance_scale[r]),
-                            "parameters": parameters,
-                        }
-                    )
-                tasks.append(
-                    {
-                        "case": len(chosen) - 1,
-                        "row": row,
-                        "models": [names[m.name] for m in found.models],
-                        "bmr_kind": bmr.kind,
-                        "bmr_value": bmr.value,
-                        "direction": s,
-                        "resamples": resamples,
-                        "cytepool_draws": [
-                            -1.0
-                            if math.isinf(v)
-                            else -2.0
-                            if math.isnan(v)
-                            else float(v)
-                            for v in ours
-                        ],
-                        "bmdl": float(doses.bmdl[row, 0]),
-                        "bmdu": float(doses.bmdu[row, 0]),
-                    }
-                    | likelihood_record(sub, 0)
-                )
+        chosen.append(one)
+        tasks.append(task | {"case": len(chosen) - 1})
     return chosen, tasks
 
 
-SET_NAMES = {
-    "dosefinding": {name: r for name, (r, _) in DOSEFINDING.items()},
-    "epa": {name: name for name in EPA_PARAMETERS},
-}
+def resample_task(fits: Any, model: str, reading: Any) -> dict[str, Any] | None:
+    """One gene's resamples as R reads them again, with CytePool's draws and ends:
+    at a BMR, the BMD's bounds in its direction; at a change, the target dose's
+    interval; None where the BMD is not given."""
+    from cytepool.benchmark_responses import BenchmarkResponse
+    from cytepool.stats.potency import (
+        AVERAGE,
+        _GeneResampleCurves,
+        benchmark_doses,
+        target_doses,
+    )
+
+    top = float(fits.doses[-1])
+    curves = _GeneResampleCurves.of(fits, 0, model, RESAMPLE_DRAWS, BOOTSTRAP_SEED)
+    if isinstance(reading, BenchmarkResponse):
+        found = benchmark_doses(
+            fits,
+            reading,
+            model=model,
+            bounds=True if model == AVERAGE else "bootstrap",
+            n_resamples=RESAMPLE_DRAWS,
+            rng=BOOTSTRAP_SEED,
+        )
+        if not math.isfinite(found.bmd[0, 0]):
+            return None
+        s = 1.0 if found.direction[0, 0] == "up" else -1.0
+        ours = curves.doses(curves.sizes(reading), s)
+        size = {"bmr_kind": reading.kind, "bmr_value": reading.value}
+        ends, probs = [found.bmdl[0, 0], found.bmdu[0, 0]], [0.05, 0.95]
+    else:
+        found = target_doses(
+            fits, reading, model=model, n_resamples=RESAMPLE_DRAWS, rng=BOOTSTRAP_SEED
+        )
+        s = math.copysign(1.0, reading)
+        ours = curves.doses(np.full(RESAMPLE_DRAWS, abs(reading)), s)
+        size = {"bmr_kind": "absolute", "bmr_value": abs(reading)}
+        ends = [found.target_dose_lower[0, 0], found.target_dose_upper[0, 0]]
+        probs = [0.025, 0.975]
+    resampled = curves.fits
+    resamples = []
+    for r in range(RESAMPLE_DRAWS):
+        likelihood = likelihood_record(resampled, r)
+        resamples.append(
+            {
+                "means": likelihood["means"],
+                "within": likelihood["within"],
+                "s2": likelihood["s2"],
+                "parameters": curve_record(resampled, r)["parameters"],
+            }
+        )
+    return (
+        {
+            "model": model,
+            "mode": "average" if model == AVERAGE else "best",
+            "models": curve_record(resampled, 0)["models"],
+            "reading": reading.to_dict()
+            if isinstance(reading, BenchmarkResponse)
+            else {"change": reading},
+            "direction": s,
+            "limit": top if model == AVERAGE else 50.0 * top,
+            "probs": probs,
+            "resamples": resamples,
+            "cytepool_draws": coded(ours),
+            "ends": coded(np.array(ends)),
+        }
+        | size
+        | likelihood_record(fits, 0)
+    )
 
 
-def documented_letters(model_set: str, name: str) -> tuple[str, ...]:
-    return DOSEFINDING[name][1] if model_set == "dosefinding" else EPA_PARAMETERS[name]
+def coded(values: np.ndarray) -> list[float]:
+    """Doses as R codes them in JSON: -1 for infinity, -2 for a missing value."""
+    return [
+        -1.0 if math.isinf(v) else -2.0 if math.isnan(v) else float(v) for v in values
+    ]
 
 
-def reported_parameters(model: Any, theta: np.ndarray) -> dict[str, float]:
-    from cytepool.stats._dose_curve_models import reported
-
-    values = reported(model.kind, theta[None, :])[0]
-    return {p: float(v) for p, v in zip(model.parameters, values, strict=True)}
+def differs_by_design(draws: np.ndarray, p: float) -> bool:
+    """Whether CytePool's percentile of the draws differs from R's type 7 of the same
+    draws by design: more than half without a curve (no bounds); below one half, a
+    lower order statistic below the search (0), where R interpolates; at one half and
+    above, an order statistic below the search, which CytePool reads as the search's
+    lowest dose."""
+    kept = np.sort(draws[~np.isnan(draws)])
+    if 2 * kept.size < draws.size:
+        return True
+    h = (kept.size - 1) * p
+    j = int(math.floor(h))
+    g = h - j
+    upper = kept[min(j + 1, kept.size - 1)]
+    if p < 0.5:
+        return bool(g > 0.0 and kept[j] == 0.0 and upper != 0.0)
+    return bool(kept[j] == 0.0 or (g > 0.0 and upper == 0.0))
 
 
 def compare_resamples(
     rows: Rows, tasks: list[dict[str, Any]], reference: list[Any]
 ) -> None:
-    from cytepool.stats.potency import _percentiles
-
-    worst_draw, worst, count, n_draws, mismatches = 0.0, 0.0, 0, 0, 0
+    worst_draw, n_draws, mismatches, where = 0.0, 0, 0, ""
+    kinds = {"not reached": 0, "below the search": 0, "without a curve": 0}
+    worst_end, n_ends, by_design = 0.0, 0, 0
     for task, theirs in zip(tasks, reference, strict=True):
         draws = decoded(theirs["draws"])
         ours = decoded(task["cytepool_draws"])
         for a, b in zip(ours, draws, strict=True):
             n_draws += 1
-            if not (math.isfinite(a) and math.isfinite(b)) or a == 0.0 or b == 0.0:
-                mismatches += not (a == b or (math.isnan(a) and math.isnan(b)))
+            if math.isinf(b) or math.isnan(b) or b == 0.0:
+                kind = (
+                    "not reached"
+                    if math.isinf(b)
+                    else "without a curve"
+                    if math.isnan(b)
+                    else "below the search"
+                )
+                kinds[kind] += 1
+                same = a == b or (math.isnan(a) and math.isnan(b))
+                if not same:
+                    mismatches += 1
+                    where = f"{task['model']}: {a} against R's {b}"
+            elif not math.isfinite(a) or a == 0.0:
+                mismatches += 1
+                where = f"{task['model']}: {a} against R's {b}"
             else:
                 worst_draw = max(worst_draw, relative(a, b))
-        expected = _percentiles(draws, (0.05, 0.95))
-        for found, r_value in zip((task["bmdl"], task["bmdu"]), expected, strict=True):
-            count += 1
-            worst = max(worst, relative(found, r_value))
+        expected = decoded(theirs["percentiles"])
+        for p, end, r_end in zip(
+            task["probs"], decoded(task["ends"]), expected, strict=True
+        ):
+            if differs_by_design(draws, p):
+                by_design += 1
+                continue
+            n_ends += 1
+            worst_end = max(worst_end, relative(float(end), float(r_end)))
+    n_open = sum(kinds.values())
     rows.check(
-        "each resample's averaged BMD, given CytePool's resample fits, relative",
-        "R 4.4.3: each resample's AICc, MuMIn's Weights(), a scan and uniroot",
+        "each resample's crossing, given CytePool's resample fits, relative",
+        "R 4.4.3: each resample's AICc, MuMIn's Weights() or the lowest AICc, a scan "
+        "and uniroot",
         worst_draw,
-        1e-8,
-        n_draws,
+        LIKELIHOOD,
+        n_draws - n_open,
     )
     rows.identical(
-        "resamples not reached within the doses, below the search or without a curve",
+        "resamples not reached in the range read, below the search or without a curve",
         "R 4.4.3",
-        mismatches,
-        n_draws,
+        mismatches if n_open else 1,
+        n_open,
+        where if n_open else "no open draw was compared",
+    )
+    rows.note(
+        "open draws compared",
+        "R 4.4.3",
+        ", ".join(f"{n:,} {kind}" for kind, n in kinds.items()),
     )
     rows.check(
-        "bootstrap BMDL and BMDU of averaged curves: percentiles of R's draws, relative",
-        "R 4.4.3 draws, percentiles by type 7",
-        worst,
-        1e-8,
-        count,
+        "bootstrap bounds and intervals of resampled genes, relative",
+        "R 4.4.3 quantile(type = 7) of R's draws, the missing left out",
+        worst_end,
+        LIKELIHOOD,
+        n_ends,
+    )
+    rows.deliberate(
+        "ends whose order statistics hold draws below the search",
+        "R 4.4.3 quantile(type = 7), which interpolates from 0",
+        f"{by_design} of {n_ends + by_design} ends: 0 for a lower end, the search's "
+        "lowest dose for an upper end",
     )
 
 
@@ -1445,7 +1551,8 @@ def compare_percentiles(
     for item, theirs in zip(items, reference, strict=True):
         draws = np.array(item["draws"])
         draws[np.array(item["infinite"])] = math.inf
-        ours = _percentiles(draws, tuple(item["probs"]))
+        # No draw lies below the search here, so the floor is never read.
+        ours = _percentiles(draws, tuple(item["probs"]), float(np.min(draws)))
         for a, b in zip(ours, decoded(theirs), strict=True):
             if math.isinf(a) or math.isinf(b):
                 mismatches += a != b
@@ -1679,32 +1786,37 @@ def fixtures(
         ]
         td_records.append(record)
     write("target_doses.json", {"versions": versions, "cases": td_records})
-    first = genes[0][0]
-    record = case_record(first, [0])
-    record["bootstrap"] = [
-        {
-            "model": item["task"]["name"],
-            "change": item["task"]["change"],
-            "seed": BOOTSTRAP_SEED,
-            "n": BOOTSTRAP_DRAWS,
-            "draws": [
-                round(float(v), 6) if math.isfinite(v) else -1.0
-                for v in r_draws(item["draws"], first.fits)
-            ],
-        }
-        for item in bootstrap
-        if item["task"]["case"] == 0
-        and item["task"]["name"] in ("emax", "sigmoid_emax")
-    ]
-    write("bootstrap.json", {"versions": versions, "case": record})
+    bootstrap_records = []
+    for c, (case, _) in enumerate(genes):
+        record = case_record(case, [0])
+        record["bootstrap"] = [
+            {
+                "model": item["task"]["name"],
+                "change": item["task"]["change"],
+                "seed": BOOTSTRAP_SEED,
+                "n": BOOTSTRAP_DRAWS,
+                "draws": [
+                    round(float(v), 6) if math.isfinite(v) else -1.0
+                    for v in r_draws(item["draws"], case.fits)
+                ],
+            }
+            for item in bootstrap
+            if item["task"]["case"] == c
+            and item["task"]["name"] in ("emax", "sigmoid_emax")
+        ]
+        bootstrap_records.append(record)
+    write("bootstrap.json", {"versions": versions, "cases": bootstrap_records})
     resample_records = []
     for task, theirs in zip(payloads["resamples"], reference["resamples"], strict=True):
         record = case_record(resampled[task["case"]], [0])
         record |= {
-            "row": task["row"],
+            "model": task["model"],
+            "reading": task["reading"],
             "seed": BOOTSTRAP_SEED,
             "n": RESAMPLE_DRAWS,
+            "probs": task["probs"],
             "draws": theirs["draws"],
+            "percentiles": theirs["percentiles"],
         }
         resample_records.append(record)
     write("resamples.json", {"versions": versions, "cases": resample_records})
@@ -1835,12 +1947,15 @@ def main() -> int:
         return 0
     start = time.perf_counter()
     cases = ladder_cases() + four_group_cases() + normal_cases()
-    weighted = next(
-        case for case in cases if case.name == "ladder, many, dosefinding, weighted"
-    )
+    by_name = {case.name: case for case in cases}
+    weighted = by_name["ladder, many, dosefinding, weighted"]
+    constant = by_name["ladder, many, dosefinding, constant"]
+    # A fall and a rise under weighted variance, and a rise under constant variance.
     genes = [
         (gene_case(weighted, g), change) for g, change in bootstrap_genes(weighted)
     ]
+    rise, change = bootstrap_genes(constant)[1]
+    genes.append((gene_case(constant, rise), change))
     resampled, resample_tasks = resample_payload(cases)
     payloads = {
         "averaged": averaged_payload(cases),

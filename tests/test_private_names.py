@@ -132,9 +132,10 @@ SHARED_FROM_THEIR_MODULE = {
     ("cytepool.stats.potency", "_status_counts"): _BENCHMARK_DOSES,
     ("cytepool.stats.potency", "_benchmark_record"): _BENCHMARK_DOSES,
     ("cytepool.stats.potency", "_bmds_at_changes"): _BENCHMARK_DOSES,
+    ("cytepool.stats.potency", "_averaged_values"): _BENCHMARK_DOSES,
+    ("cytepool.stats.potency", "_mixture"): _BENCHMARK_DOSES,
     ("cytepool.stats.potency", "_benchmark_doses"): _GATED_ROWS,
     ("cytepool.stats.potency", "_target_doses"): _GATED_ROWS,
-    ("cytepool.stats.dose_curves", "_GeneResamples"): _RESAMPLES,
     ("cytepool.stats.dose_curves", "_refit_resamples"): _RESAMPLES,
     ("cytepool.stats.smoothing", "_smoothing_spline_fit"): (
         "R's smooth.spline, built from the B-splines of the public "

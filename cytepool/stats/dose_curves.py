@@ -688,6 +688,20 @@ def _fit_means(
         best = _best(statistics["aicc"], raw.not_fitted_reason)
         turn = _turn_doses(raw, data.doses)
         driven = _turn_drivers(data, model_set, best, turn)
+    return _fits_of(data, model_set, raw, statistics, best, turn, driven)
+
+
+def _fits_of(
+    data: _CurveData,
+    model_set: str,
+    raw: _SetFits,
+    statistics: dict[str, FloatArray],
+    best: np.ndarray,
+    turn: FloatArray,
+    driven: FloatArray,
+) -> DoseCurveFits:
+    """The DoseCurveFits of a set's fits to the data, with their statistics, best
+    models, turns and the dose groups that drive them."""
     parameters = _reported(raw, model_set)
     return DoseCurveFits(
         model_set=model_set,
@@ -1047,25 +1061,6 @@ def _turn_drivers(
 # ---------------------------------------------------------------------------------------
 
 
-@dataclass(frozen=True)
-class _GeneResamples:
-    """The refits of one gene's resamples, one row per resample, the model axis in
-    the order of ``models``: the models fitted, each model's internal parameters (NaN
-    where not fitted), its fitted dose-group means, the Akaike weights (NaN where a
-    model was not fitted), the best model's position (-1 for none), and what the
-    resamples' SDs read: their means, the within-group sum of squares under constant
-    variance (NaN otherwise) and the variance that scales their covariance."""
-
-    models: tuple[Model, ...]
-    theta: list[FloatArray]  # per model, (n_resamples, p)
-    fitted: FloatArray  # (n_resamples, n_models, K)
-    weights: FloatArray  # (n_resamples, n_models)
-    best: np.ndarray  # (n_resamples,)
-    means: FloatArray  # (n_resamples, K)
-    within: FloatArray  # (n_resamples,)
-    covariance_scale: FloatArray  # (n_resamples,)
-
-
 def _resampled_means(
     fits: DoseCurveFits, gene: int, n_resamples: int, seed: int
 ) -> tuple[FloatArray, FloatArray | None, FloatArray]:
@@ -1102,11 +1097,12 @@ def _refit_resamples(
     n_resamples: int,
     seed: int,
     only: str | None = None,
-) -> _GeneResamples:
+) -> DoseCurveFits:
     """Draw one gene's resamples and fit the set's models to each, or the model
-    named ``only``, with the search of :func:`fit_dose_curves`: their AICc, Akaike
-    weights and best model. The resamples share the gene's covariance, so the grid's
-    columns are whitened once."""
+    named ``only``, with the search of :func:`fit_dose_curves`: the fits of the
+    resamples, one row per resample, with their AICc, Akaike weights and best models;
+    the dose groups that drive turns are not looked for (NaN). The resamples share
+    the gene's covariance, so the grid's columns are whitened once."""
     means, within, scale = _resampled_means(fits, gene, n_resamples, seed)
     n_groups = fits.doses.size
     data = _CurveData(
@@ -1124,13 +1120,7 @@ def _refit_resamples(
     )[0]
     raw = _fit_set(data, fits.model_set, only=only, root=root)
     statistics = _statistics(data, raw)
-    return _GeneResamples(
-        models=raw.models,
-        theta=raw.theta,
-        fitted=raw.fitted,
-        weights=_akaike_weights(statistics["aicc"], raw.not_fitted_reason),
-        best=_best(statistics["aicc"], raw.not_fitted_reason),
-        means=data.means,
-        within=np.full(n_resamples, np.nan) if within is None else within.sum(axis=1),
-        covariance_scale=data.covariance_scale,
-    )
+    best = _best(statistics["aicc"], raw.not_fitted_reason)
+    turn = _turn_doses(raw, data.doses)
+    driven = np.full(n_resamples, np.nan)
+    return _fits_of(data, fits.model_set, raw, statistics, best, turn, driven)

@@ -2449,9 +2449,10 @@ ENTRY_POINTS: dict[str, Entry] = {
             "group": "cell_type_1",
             "change": [0.5],
             "genes": ["gene_01", "gene_03"],
+            "intervals": True,
         },
         {"change": None, "genes": None},
-        options=("group",),
+        options=("group", "intervals"),
         instance=lambda c: _averaged_dose_result(),
     ),
     "cytepool.dose_responses.DoseResponseResult.curve": Entry(

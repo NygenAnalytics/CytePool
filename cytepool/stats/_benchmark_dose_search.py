@@ -124,11 +124,13 @@ def search_range(lowest: float, top: float) -> tuple[float, float]:
     return lowest / SEARCH_BELOW, SEARCH_ABOVE * top
 
 
-def scan_doses(lowest: float, top: float) -> FloatArray:
+def scan_doses(
+    lowest: float, top: float, per_decade: int = SCAN_PER_DECADE
+) -> FloatArray:
     """The doses at which the bounds' search evaluates the profile: the search range
-    at 8 doses per decade, both ends included."""
+    at 8 doses per decade, or ``per_decade``, both ends included."""
     low, high = search_range(lowest, top)
-    n = int(math.ceil(math.log10(high / low) * SCAN_PER_DECADE)) + 1
+    n = int(math.ceil(math.log10(high / low) * per_decade)) + 1
     doses: FloatArray = np.exp(np.linspace(math.log(low), math.log(high), n))
     doses[0], doses[-1] = low, high
     return doses
@@ -1071,10 +1073,8 @@ def sum_scan_doses(lowest: float, top: float, doses: FloatArray) -> FloatArray:
     the search range at 32 doses per decade, both ends included, with the tested
     doses within it, ascending."""
     low, high = search_range(lowest, top)
-    n = int(math.ceil(math.log10(high / low) * SUM_SCAN_PER_DECADE)) + 1
-    scan = np.exp(np.linspace(math.log(low), math.log(high), n))
-    scan[0], scan[-1] = low, high
     tested = doses[(doses > low) & (doses < high)]
+    scan = scan_doses(lowest, top, SUM_SCAN_PER_DECADE)
     return np.ascontiguousarray(np.unique(np.concatenate([scan, tested])))
 
 
@@ -1092,9 +1092,7 @@ def sum_change(
     total = 0.0
     for m in range(kinds.size):
         if weights[m] > 0.0:
-            change = mean_value(kinds[m], theta[m], x) - levels[m]
-            change = min(max(change, -_LARGEST), _LARGEST)
-            total += weights[m] * change
+            total += weights[m] * _change(kinds[m], theta[m], x, levels[m])
     return total
 
 
