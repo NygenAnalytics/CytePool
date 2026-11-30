@@ -50,11 +50,13 @@ settings, and nothing that CytePool computed from them except where a row says
   identical.
 
 Information rows give, on simulated series: the share of cell types that the default
-gate calls at 5% FDR when no cell type changes; how often the BMDL of a 20% fall, and
-of a 25% rise, lies at or below the dose levels that bracket the true BMD, with the
-spread between replicates constant along dose or growing 5-fold, as it grew for the
-dominant hepatocytes of the TCDD livers; and, on ``flags``, the share of gene BMDs in
-the depleted cell type's loss range.
+gate calls at 5% FDR when no cell type changes; how often the BMDL of a 20% fall, by the
+best model's profile and by averaged curves' bootstrap, lies at or below the true BMD,
+for a Hill curve in dose and for steps along log dose, with a spread between replicates
+as low as the hepatocytes' of the TCDD livers, as high as their other cell types', or
+growing 5-fold along dose, as the central hepatocytes' grew; how often a cell type
+whose own cells do not change gets a BMD of a 25% rise beside that fall; and, on
+``flags``, the share of gene BMDs in the depleted cell type's loss range.
 
 Requirements:
     Python 3.13 with numpy and numba, run from the repository root.
@@ -119,14 +121,18 @@ PYBMDS_CLASSES = {
 # that falls and of a cell type whose ratio rises as it does.
 NULL_SERIES = 1000
 COVERAGE_SERIES = 500
-AVERAGED_SERIES = 200
+AVERAGED_SERIES = 150
 REPLICATES = (2, 3, 4)
 COVERAGE_CELLS = {"dominant": 2000.0, "middle": 600.0, "small": 300.0}
 # The spread between replicates, on the log scale of the cells, at each dose of the
 # ladder: constant, or growing 5-fold from the vehicle to the top dose.
+# The SD of the dominant cell type's log2 ratio is about 1.8 times the spread: 0.18 at
+# 0.1, as the hepatocytes' of the TCDD livers (0.12 to 0.24 at the low doses), and
+# 0.54 at 0.3, as most of their other cell types' (0.34 to 0.81).
 SPREADS = {
-    "constant": [0.3] * len(LADDER),
-    "growing 5-fold": [
+    "constant, low": [0.1] * len(LADDER),
+    "constant, high": [0.3] * len(LADDER),
+    "growing 5-fold from low": [
         0.1 * 5.0 ** (i / (len(LADDER) - 1)) for i in range(len(LADDER))
     ],
 }
@@ -1419,7 +1425,9 @@ def null_rows(checks: Checks, n_series: int) -> None:
         rng = np.random.default_rng([SEED + 7, replicates])
         shares = []
         for _ in range(n_series):
-            case = drawn_cells(rng, replicates, LADDER_CELLS, {}, SPREADS["constant"])
+            case = drawn_cells(
+                rng, replicates, LADDER_CELLS, {}, SPREADS["constant, high"]
+            )
             result = composition_dose_response(case.cube(), case.design(), dose=axis())
             gate = result.table(name="gate")
             shares.append(float(np.mean(gate["passes_gate"])))
@@ -1495,7 +1503,7 @@ def coverage_rows(checks: Checks, n_series: int, n_averaged: int) -> None:
     one falls."""
     runs = [
         (truth, spread, None, n_series) for truth in TRUTHS for spread in SPREADS
-    ] + [(HILL, "constant", "akaike", n_averaged)]
+    ] + [(HILL, spread, "akaike", n_averaged) for spread in list(SPREADS)[:2]]
     for truth, spread, averaging, n in runs:
         held, beside = [], []
         for replicates in REPLICATES:
