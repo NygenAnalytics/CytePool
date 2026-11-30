@@ -1831,8 +1831,7 @@ def write_fixtures(
 def benchmark() -> None:
     """dose_response with each multiple contrast test against the default tests, with
     the weighted fit of 20,000 genes x 200 samples as the baseline, as
-    multiple_contrast_tests.py and dose_gate.py time it, and the ordinary least
-    squares fit beside it."""
+    multiple_contrast_tests.py and dose_gate.py time it."""
     rng = np.random.default_rng(1)
     y = rng.normal(size=(200, 20_000))
     x = np.column_stack([np.ones(200), rng.normal(size=(200, 3))])
@@ -1848,10 +1847,9 @@ def benchmark() -> None:
         return float(np.median(times))
 
     baseline = timed(lambda: fit_linear_model(y, x, weights=weights))
-    ordinary = timed(lambda: fit_linear_model(y, x))
     print(
         f"Baseline: weighted fit_linear_model, 20,000 genes x 200 samples, "
-        f"{baseline:.3f} s (ordinary least squares {ordinary:.3f} s)"
+        f"{baseline:.3f} s"
     )
     print(
         "| design | tests | seconds | ms per gene, beyond the default tests | baselines |"

@@ -75,15 +75,18 @@ import hashlib
 import json
 import math
 import os
+import re
 import shutil
 import subprocess
 import sys
 import tempfile
 import time
 import urllib.request
+import zipfile
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
+from xml.etree import ElementTree
 
 import numpy as np
 
@@ -2253,16 +2256,14 @@ def compare_dromics(run: Run, their: dict[str, Any], rows: Rows) -> None:
 def ntp_published(directory: Path, series: str) -> tuple[float, str]:
     """The lowest median BMD of an active GO biological process in one of NTP's
     category analyses in CEBS, and its sets: the first row of the series in the
-    workbook's one sheet (series, x, y, components), read as Office Open XML."""
-    import re
-    import xml.etree.ElementTree as ElementTree
-    import zipfile
-
+    workbook's one sheet (series, x, y, components), read as Office Open XML, which
+    must hold the series' lowest x."""
     name = "{http://schemas.openxmlformats.org/spreadsheetml/2006/main}"
     with zipfile.ZipFile(directory / "BMDs_for_GO_BPs.xlsx") as book:
         shared = ElementTree.fromstring(book.read("xl/sharedStrings.xml"))
         sheet = ElementTree.fromstring(book.read("xl/worksheets/sheet1.xml"))
     strings = ["".join(t.text or "" for t in item.iter(name + "t")) for item in shared]
+    found = []
     for row in sheet.iter(name + "row"):
         cells = {}
         for cell in row.iter(name + "c"):
@@ -2272,9 +2273,17 @@ def ntp_published(directory: Path, series: str) -> tuple[float, str]:
                 text = value.text
                 cells[column] = strings[int(text)] if cell.get("t") == "s" else text
         if cells.get("A", "").startswith(series + "_williams"):
-            return float(cells["B"]), cells["D"]
-    require(False, f"CEBS's workbook has the series {series}")
-    raise AssertionError
+            found.append((float(cells["B"]), cells["D"]))
+    if not found:
+        sys.exit(
+            "the data do not match what this script expects: CEBS's workbook has the "
+            f"series {series}"
+        )
+    require(
+        found[0][0] == min(x for x, _ in found),
+        f"the first row of {series} in CEBS's workbook holds its lowest median BMD",
+    )
+    return found[0]
 
 
 def own_rows(data: Gse147072, published: tuple[float, str], rows: Rows) -> None:
