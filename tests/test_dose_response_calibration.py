@@ -357,6 +357,30 @@ def test_a_cell_type_without_the_dose_group_test_is_left_out_alone(
         assert set(found.null[gate]) <= {0.0, 1.0}
 
 
+def test_the_fold_change_gate_and_the_vehicle_only_design_print_their_rows(
+    small: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(calibration, "VEHICLE_ONLY_REPLICATES", 2)
+
+    gate = calibration.gate_power_rows(small)
+    vehicle_only = calibration.vehicle_only_rows(2, 30.0, 1)
+
+    # The gate's power by maximal change, its false discovery proportion and the
+    # permutation check, all information.
+    assert [row[3:] for row in gate] == [("n/a", "info")] * 3
+    assert "the 1.5-fold gate, power at 5% FDR by maximal change" in gate[0][0]
+    assert "log2: " in gate[0][2]
+    assert "permutation_check of the default gate" in gate[2][0]
+    # The vehicle-only design of Lee et al. (2024), at the cells per profile given.
+    assert [row[3:] for row in vehicle_only] == [("n/a", "info")] * 2
+    assert "30 cells per profile" in vehicle_only[0][0]
+    assert (
+        f"seed [{calibration.SEED}, {calibration.VEHICLE_ONLY}, 1, dataset]"
+        == (vehicle_only[0][1])
+    )
+    assert "cell types)" in vehicle_only[0][2]
+
+
 def test_the_bootstrap_coverage_reads_only_the_genes_resampled(small: Any) -> None:
     found = calibration.Decisions()
 
