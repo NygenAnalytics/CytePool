@@ -11,7 +11,10 @@ Data:
   Ontology for rat, from the direct annotations of GO release 2026-08-05
   (``RAT-mod.gaf.gz``, CC BY 4.0, SHA-256 checked; qualifiers with NOT left out),
   each term's genes among the probes' genes; each probe maps to the rat symbol its
-  name starts with, compared without case.
+  name starts with, compared without case. NTP's own category analysis of DE-71's
+  livers, the lowest median BMD of an active GO biological process, comes from NTP's
+  data set of the study in CEBS (``BMDs_for_GO_BPs.xlsx``, 1.0 MB, SHA-256 checked),
+  beside CytePool's on the same livers (information).
 - (B) Dose series simulated by ``simulate_dose_series`` from seeds 20261301 and
   20261302: the vehicle and 8 half-log doses x 3 in two cell types of 600 genes, and
   the vehicle and 3 doses x 3 in one of 400 genes, 30% of the genes responsive, with
@@ -72,15 +75,18 @@ import hashlib
 import json
 import math
 import os
+import re
 import shutil
 import subprocess
 import sys
 import tempfile
 import time
 import urllib.request
+import zipfile
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
+from xml.etree import ElementTree
 
 import numpy as np
 
@@ -108,7 +114,15 @@ from cytepool.transcriptomic_points_of_departure import (
 
 SERIES = "https://ftp.ncbi.nlm.nih.gov/geo/series/GSE147nnn/GSE147072/"
 GO_RELEASE = "https://release.geneontology.org/2026-08-05/annotations/gaf/"
-FILES = {  # URL: bytes and SHA-256, as downloaded on 2026-11-21 (GEO), 2026-11-23 (GO)
+# NTP's category analyses of GSE147072 in CEBS (doi:10.22427/NTP-DATA-002-00058-0002-0000-7),
+# which Gwinn et al. 2020 name as holding "all active GO BPs and BMDs".
+CEBS = "https://cebs.niehs.nih.gov/cebs/get_file/accno/14731_19746/file/"
+FILES = {  # URL: bytes and SHA-256, as downloaded on 2026-11-21 (GEO), 2026-11-23 (GO),
+    # 2026-11-30 (CEBS)
+    CEBS + "BMDs_for_GO_BPs.xlsx": (
+        1_014_652,
+        "03478a19425f8c6eef308a66eae367249b00f2ce6619189654507ea30a1817a0",
+    ),
     SERIES + "suppl/GSE147072_SRA_20_Chemical_matrix.txt.gz": (
         5_728_043,
         "9da191f15dd7f56e88345c0a1ccbc3dfb7a9c0fe6396d0d5b955f82b24def594",
@@ -2239,7 +2253,40 @@ def compare_dromics(run: Run, their: dict[str, Any], rows: Rows) -> None:
 # ---- CytePool's own run of DE-71 --------------------------------------------------------
 
 
-def own_rows(data: Gse147072, rows: Rows) -> None:
+def ntp_published(directory: Path, series: str) -> tuple[float, str]:
+    """The lowest median BMD of an active GO biological process in one of NTP's
+    category analyses in CEBS, and its sets: the first row of the series in the
+    workbook's one sheet (series, x, y, components), read as Office Open XML, which
+    must hold the series' lowest x."""
+    name = "{http://schemas.openxmlformats.org/spreadsheetml/2006/main}"
+    with zipfile.ZipFile(directory / "BMDs_for_GO_BPs.xlsx") as book:
+        shared = ElementTree.fromstring(book.read("xl/sharedStrings.xml"))
+        sheet = ElementTree.fromstring(book.read("xl/worksheets/sheet1.xml"))
+    strings = ["".join(t.text or "" for t in item.iter(name + "t")) for item in shared]
+    found = []
+    for row in sheet.iter(name + "row"):
+        cells = {}
+        for cell in row.iter(name + "c"):
+            value = cell.find(name + "v")
+            if value is not None and value.text is not None:
+                column = re.match("[A-Z]+", cell.get("r", "")).group()  # type: ignore[union-attr]
+                text = value.text
+                cells[column] = strings[int(text)] if cell.get("t") == "s" else text
+        if cells.get("A", "").startswith(series + "_williams"):
+            found.append((float(cells["B"]), cells["D"]))
+    if not found:
+        sys.exit(
+            "the data do not match what this script expects: CEBS's workbook has the "
+            f"series {series}"
+        )
+    require(
+        found[0][0] == min(x for x, _ in found),
+        f"the first row of {series} in CEBS's workbook holds its lowest median BMD",
+    )
+    return found[0]
+
+
+def own_rows(data: Gse147072, published: tuple[float, str], rows: Rows) -> None:
     """CytePool's rule sets on DE-71's counts, then its points of departure on GO's
     sets: the probes it accepts among those BMDExpress modelled, against BMDExpress's
     filters on BMDExpress's own fits, and its points of departure (information)."""
@@ -2283,6 +2330,18 @@ def own_rows(data: Gse147072, rows: Rows) -> None:
             f"{alike / len(annotated):.3f}",
         )
         summary = points.summary
+        if rule == "ntp_2018":
+            row = summary["rule"].tolist().index(rule)
+            sets = " and ".join(s.split(" ", 2)[0] for s in published[1].split("///"))
+            rows.information(
+                "DE-71, ntp_2018: NTP's lowest median BMD of an active GO biological "
+                "process, BMDExpress's category analysis of 2020, against CytePool's on "
+                "GO's release of 2026-08-05",
+                "CEBS BMDs_for_GO_BPs.xlsx (Gwinn et al. 2020)",
+                f"{published[0]:.3g} mg/kg ({sets}) against "
+                f"{float(summary['point_of_departure'][row]):.3g} mg/kg "
+                f"({summary['gene_set'][row]})",
+            )
         for i in range(len(summary)):
             value = float(summary["point_of_departure"][i])
             text = "no value" if math.isnan(value) else f"{value:.3g} mg/kg"
@@ -2706,7 +2765,7 @@ def main() -> int:
     for run in found:
         if run.case.name == "four doses" and run.path in ("gate", "etap_2024"):
             compare_permutation_run(run, rows)
-    own_rows(data, rows)
+    own_rows(data, ntp_published(directory, "DE71_Liver"), rows)
     null_rows(rows)
     print("| check | reference | value | tolerance | result |")
     print("| --- | --- | --- | --- | --- |")

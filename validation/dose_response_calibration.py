@@ -35,14 +35,16 @@ design supports and the spline's default size.
   dose group drives.
 - Potency rows: the benchmark doses of the same ``"epa"`` curves under constant,
   weighted and moderated variance at a 1.1-fold change, ``bmr`` of a change of
-  log2(1.1), among the genes whose true shape lies in the set (hill, exponential,
-  linear, power) and whose true benchmark dose at that change (``bmd_fold_change``)
-  lies within the doses: the share with a BMD, the median and interquartile range of
-  log10 of the estimated over the true BMD, and one-sided BMDL and BMDU coverage of the
-  true BMD, also by the gene's expected counts per profile at the vehicle (below 10,
-  10 to 100, 100 or more), since the prior counts of log-CPM values compress the
-  observed changes of genes with few counts, and by whether the best model contains
-  the true shape; and log10 of the 1 SD BMD over the true BMD at one SD of true
+  log2(1.1), among the genes whose true shape a model fitted at the cell type's doses
+  contains (hill, exponential, linear and power curves, at 4 dose groups no Hill curve
+  and at 3 only lines, since a model of p parameters needs K - p of at least 1) and
+  whose true benchmark dose at that change (``bmd_fold_change``) lies within the
+  doses: the share with a BMD, the median and interquartile range of log10 of the
+  estimated over the true BMD, and one-sided BMDL and BMDU coverage of the true BMD,
+  also by the gene's expected counts per profile at the vehicle (below 10, 10 to 100,
+  100 or more), since the prior counts of log-CPM values compress the observed
+  changes of genes with few counts, and by whether the best model contains the true
+  shape; and log10 of the 1 SD BMD over the true BMD at one SD of true
   expression (``bmd_expression_sd``), as bias only, since the observed SD includes
   counting noise.
 - Averaging rows: the same genes, datasets and change as the potency rows, under
@@ -127,19 +129,48 @@ design supports and the spline's default size.
   them; the share of the genes the screen calls that get a lowest effective dose; and
   the lowest effective dose against the gene's true 1.1-fold benchmark dose.
 
+The release grid (``--full``) reads each default against the decision rules of the
+validation plan. It crosses the dose ladders K = 3 (the vehicle with 0.1 and 10
+ug/kg), 4 (0.1, 1 and 10), 6 (0.1 to 10 in half-log steps) and 9 (the ladder above),
+2, 3 and 4 replicates per dose, a median of 30, 100 and 500 cells per profile, one
+animal per profile or donors whose cells take every dose (``donor_sd=0.25``, the design
+``~ donor``), and the composition unchanged or the first cell type halved at the top
+dose: 144 design cells, numbered from 100. Each runs the null rows on 417 null
+datasets, ``permutation_check`` on the first 20 and the one-sided default gate, the
+Williams-type test of a rise (``direction="up"``), on the first 200; and the power,
+gate and shape rows on 10 power datasets, with ``"epa"`` under constant variance in the
+cells of one animal per profile, which has no design with donor terms, under weighted
+and moderated variance everywhere, ``"ll4"`` and ``"dromics"`` under weighted variance
+at 6 and 9 dose groups, and the bootstrap bounds of the averaged curves and of the best
+model chosen again on the first 20 admitted genes of each cell type and dataset. The
+multiple contrast, target-dose, EC50 and other rows of the grid above do not run. The
+twelve design cells of one K and one number of replicates make a design, and the
+decision rows that pool them follow its cells: per gate, the share of null cell types
+with a gene passing, and for the spline and dose-group gates the mean false discovery
+proportion on the power datasets, each the mean of one value per dataset with its
+standard error between datasets (SD / sqrt(N)), met when the one-sided 95% bound, the
+mean plus t(0.95, N - 1) standard errors, is at most 6%; and per variance mode and
+kind of bound, BMDL coverage of the true 1.1-fold benchmark dose over the genes the
+potency rows admit, a gene without a benchmark dose covering nothing, met when the mean
+less t(0.95, N - 1) standard errors is at least 93%, the donor cells' coverage standing
+beside as information. Every other row of the release grid is information, and the
+decision rows print "met" or "not met" without failing the run. The vehicle-only
+design runs after the first design at 30 and 500 cells per profile, 100 datasets each.
+
 Seeds: ``numpy.random.default_rng([20261201, kind, design_cell, dataset])``, with kind 0
 for power, 1 for null, 2 for the band's and 4 for the vehicle-only datasets, the design
-cells numbered in the order of the grid, as each row prints, and the band's and the
-vehicle-only design numbered 0; the multiple contrast tests of a dataset take their
-seed from kind 3, the permutation checks theirs from kind 5, the straight lines from
-kind 6 with the true BMD's case, the named Hill curves from kind 7 with the
-replicates, and the ll4 curves with normal errors from kind 8 with the design and the
-curve. Each estimate comes with its Monte Carlo standard
+cells numbered in the order of the grid, as each row prints (from 100 in the release
+grid, so that no seed meets the grid above), the band's and the vehicle-only design
+numbered 0, and the release grid's vehicle-only designs 1 and 2; the multiple contrast
+tests of a dataset take their seed from kind 3, the permutation checks theirs from
+kind 5, the straight lines from kind 6 with the true BMD's case, the named Hill curves
+from kind 7 with the replicates, and the ll4 curves with normal errors from kind 8
+with the design and the curve. Each estimate comes with its Monte Carlo standard
 error between datasets and, for shares of p-values and coverages, the binomial bound
-of that error, which p-values that a dataset's moderation ties together exceed. Every
-row is information but the spline and fold-change gates' rows at 3 replicates, the
-permutation check's rows, the control rows and the straight lines' exact references,
-which fail the run when they fail.
+of that error, which p-values that a dataset's moderation ties together exceed. In the
+grid above every row is information but the spline and fold-change gates' rows at 3
+replicates, the permutation check's rows, the control rows and the straight lines'
+exact references, which fail the run when they fail.
 
 Requirements:
     Python 3.13 with numpy and numba, and scipy for the straight lines' references,
@@ -150,6 +181,7 @@ Usage:
     PYTHONPATH=. python validation/dose_response_calibration.py --null-datasets 100
     PYTHONPATH=. python validation/dose_response_calibration.py --contrast-datasets 50
     PYTHONPATH=. python validation/dose_response_calibration.py --check-datasets 20
+    PYTHONPATH=. python validation/dose_response_calibration.py --full --designs 9x3
 """
 
 import argparse
@@ -175,9 +207,12 @@ POWER, NULL, BAND, CONTRASTS, VEHICLE_ONLY, CHECKS, LINES, NAMED, EC50_CURVES = 
 FDR = 0.05
 AXIS = DoseAxis("dose", unit="ug/kg", metric="administered")
 DOSES = {
+    3: [0.0, 0.1, 10.0],
     4: [0.0, 0.1, 1.0, 10.0],
+    6: [0.0, 0.1, 0.3, 1.0, 3.0, 10.0],
     9: [0.0, 0.01, 0.03, 0.1, 0.3, 1.0, 3.0, 10.0, 30.0],
 }
+GROUPS = (4, 9)
 REPLICATES = (2, 3)
 CELLS = 100.0
 CELL_TYPES = 2
@@ -202,7 +237,6 @@ POTENCY_CHANGE = float(np.log2(1.1))
 # of the target-dose rows.
 AVERAGING_RESAMPLES = 100
 TARGET_GENES = 25
-IN_EPA_SET = ("hill", "exponential", "linear", "power")
 COUNT_STRATA = ((0.0, 10.0), (10.0, 100.0), (100.0, np.inf))
 LINE_DATASETS = 4000
 LINE_SD = 0.3
@@ -225,6 +259,27 @@ EC50_CURVES_TRUE = (
 )
 EC50_SD = 0.25
 EC50_GENES = 2000
+# The release grid (--full): every dose ladder, 2 to 4 replicates, three cell counts,
+# one animal per profile or donors whose cells take every dose, and the composition
+# unchanged or the first cell type halved at the top dose. Its design cells are
+# numbered from 100, so that no seed meets the grid above.
+FULL_REPLICATES = (2, 3, 4)
+FULL_CELLS = (30.0, 100.0, 500.0)
+FULL_DONOR_SD = 0.25
+DEPLETED = 0.5  # the factor on the first cell type's cells at the top dose
+FULL_NUMBER = 100
+FULL_NULL_DATASETS = 417  # 5,004 per design of one K and one number of replicates
+FULL_CHECK_DATASETS = 20
+FULL_VEHICLE_ONLY_CELLS = (30.0, 500.0)
+FULL_VEHICLE_ONLY_DATASETS = 100
+# The genes per cell type and dataset that the bootstrap bounds of the release grid
+# read, the most costly rows per gene.
+FULL_BOOTSTRAP_GENES = 20
+# The decision rules of the validation plan: the upper one-sided 95% bound of a false
+# discovery rate at a nominal 5% is at most 6%, and the lower one-sided 95% bound of
+# BMDL coverage at a nominal 95% at least 93%.
+DECISION_RATE = 0.06
+DECISION_COVERAGE = 0.93
 
 
 @dataclass(frozen=True)
@@ -232,36 +287,86 @@ class DesignCell:
     number: int
     groups: int  # K, the vehicle included
     replicates: int
+    cells: float = CELLS
+    donors: bool = False  # donors whose cells take every dose, in place of one animal
+    depleted: bool = False  # the first cell type halved at the top dose
+
+    @property
+    def in_release_grid(self) -> bool:
+        """Whether the cell belongs to the release grid (``--full``), whose rows are
+        information and whose designs the decision rows read."""
+        return self.number >= FULL_NUMBER
 
     @property
     def label(self) -> str:
-        return f"K = {self.groups}, {self.replicates} replicates (design cell {self.number})"
+        if not self.in_release_grid:
+            return f"K = {self.groups}, {self.replicates} replicates (design cell {self.number})"
+        return (
+            f"{self.design}, {self.cells:g} cells, "
+            + ("donors crossed with dose" if self.donors else "one animal per profile")
+            + (", the first cell type halved at the top dose" if self.depleted else "")
+            + f" (design cell {self.number})"
+        )
+
+    @property
+    def design(self) -> str:
+        """The design that pools the cells of one K and one number of replicates."""
+        return f"K = {self.groups}, {self.replicates} replicates"
+
+    @property
+    def formula(self) -> str:
+        return "~ donor" if self.donors else "~ 1"
 
 
-def grid() -> list[DesignCell]:
+def grid(full: bool = False) -> list[DesignCell]:
+    if not full:
+        return [
+            DesignCell(number, groups, replicates)
+            for number, (groups, replicates) in enumerate(
+                (k, r) for k in GROUPS for r in REPLICATES
+            )
+        ]
     return [
-        DesignCell(number, groups, replicates)
-        for number, (groups, replicates) in enumerate(
-            (k, r) for k in sorted(DOSES) for r in REPLICATES
+        DesignCell(FULL_NUMBER + number, groups, replicates, cells, donors, depleted)
+        for number, (groups, replicates, cells, donors, depleted) in enumerate(
+            (k, r, c, d, p)
+            for k in sorted(DOSES)
+            for r in FULL_REPLICATES
+            for c in FULL_CELLS
+            for d in (False, True)
+            for p in (False, True)
         )
     ]
 
 
+def designs(cells: list[DesignCell]) -> dict[str, list[DesignCell]]:
+    """The design cells by the design they pool, in the order of the grid."""
+    pooled: dict[str, list[DesignCell]] = {}
+    for cell in cells:
+        pooled.setdefault(cell.design, []).append(cell)
+    return pooled
+
+
 def series(cell: DesignCell, kind: int, dataset: int) -> tuple[Any, Any]:
     rng = np.random.default_rng([SEED, kind, cell.number, dataset])
+    composition = None
+    if cell.depleted:
+        composition = {"cell_type_1": [1.0] * (cell.groups - 1) + [DEPLETED]}
     return simulate_dose_series(
         DOSES[cell.groups],
         replicates=cell.replicates,
         cell_types=CELL_TYPES,
-        cells=CELLS,
+        cells=cell.cells,
         n_genes=GENES,
         responsive=RESPONSIVE if kind == POWER else 0.0,
+        donor_sd=FULL_DONOR_SD if cell.donors else None,
+        composition=composition,
         rng=rng,
     )
 
 
-def analyse(cube: Any, **options: Any) -> Any:
-    return dose_response(cube, Design(cube.samples, "~ 1"), dose=AXIS, **options)
+def analyse(cube: Any, formula: str = "~ 1", **options: Any) -> Any:
+    return dose_response(cube, Design(cube.samples, formula), dose=AXIS, **options)
 
 
 # The curves' shapes: which models of each set contain each true shape.
@@ -294,6 +399,119 @@ CURVE_RUNS = (
 )
 
 
+# The decision rows of the release grid.
+
+
+@dataclass
+class Decisions:
+    """What the decision rows of one design read, the design that pools the design
+    cells of one K and one number of replicates per dose.
+
+    ``null`` holds, per gate, each null dataset's share of its 2 cell types in which
+    the gate passes a gene at 5% FDR, and ``fdp``, per gate, each power dataset's
+    mean false discovery proportion over its cell types. ``coverage`` holds, per
+    variance mode or kind of bound and whether the cells come from donors crossed
+    with dose, each power dataset's counts of the genes the coverage rule admits
+    (their true shape contained in a model fitted at the cell type's doses and their
+    true benchmark dose within the doses) and of those whose BMDL holds the true
+    BMD, beside the same among the genes with a benchmark dose and among the genes
+    that pass the default gate.
+    """
+
+    null: dict[str, list[float]] = field(default_factory=dict)
+    fdp: dict[str, list[float]] = field(default_factory=dict)
+    coverage: dict[tuple[str, bool], list[tuple[int, ...]]] = field(
+        default_factory=dict
+    )
+
+
+def count_shares(counts: list[tuple[int, ...]], column: int) -> list[float]:
+    """Per dataset, the share of a pair of counts of ``Decisions.coverage``, over the
+    datasets with any."""
+    return [
+        found / total
+        for found, total in ((c[column], c[column + 1]) for c in counts)
+        if total
+    ]
+
+
+# The structures of the replicates, which name the coverage rows: constant variance
+# refits each gene against dose alone, so it has no design with donor terms.
+ONE_ANIMAL = "one animal per profile"
+DONORS = "donors crossed with dose"
+# The gates whose error rate the null and power rows read, in the order they print.
+GATE_LABELS = {
+    "spline": "the default gate, the spline test,",
+    "williams_up": "the one-sided default gate, the Williams-type test of a rise,",
+    "dose_groups": "the dose-group gate",
+    "fold_change": f"the {FOLD_CHANGE:g}-fold gate, by TREAT,",
+}
+# The null datasets of each design cell on which the release grid runs the one-sided
+# default gate, whose Williams-type test costs about a millisecond per gene.
+FULL_DIRECTION_DATASETS = 200
+
+
+def decision_rows(design: str, found: Decisions) -> list[tuple[str, ...]]:
+    """The decision rows of one design: the null share and the false discovery
+    proportion of each gate, and BMDL coverage of each variance mode and kind of
+    bound. Every row prints "met" or "not met", but the coverage rows of donors'
+    cells, which are information, and none fails the run."""
+    rows = []
+    for values_of, kind, what in (
+        (
+            found.null,
+            NULL,
+            "under the null, the share of cell types with a gene passing",
+        ),
+        (
+            found.fdp,
+            POWER,
+            "on the power datasets, the mean false discovery proportion",
+        ),
+    ):
+        for gate, label in GATE_LABELS.items():
+            if gate not in values_of:
+                continue
+            text, rule, outcome = decision(values_of[gate], DECISION_RATE, "at most")
+            rows.append(
+                (
+                    f"{design}, every cell count, structure and composition: {label} at "
+                    f"5% FDR {what}",
+                    f"seed [{SEED}, {kind}, design cell, dataset]",
+                    text,
+                    rule,
+                    outcome,
+                )
+            )
+    for (kind, donors), counts in found.coverage.items():
+        text, rule, outcome = decision(
+            count_shares(counts, 0), DECISION_COVERAGE, "at least"
+        )
+        with_bmd = np.mean(count_shares(counts, 2))
+        gated = count_shares(counts, 4)
+        admitted = sum(c[1] for c in counts)
+        reached = sum(c[3] for c in counts)
+        # Constant variance refits against dose alone, so it runs on the design cells
+        # of one animal per profile; the donor cells' rows stand beside it.
+        rows.append(
+            (
+                f"{design}, every cell count and composition, {kind}, "
+                f"{DONORS if donors else ONE_ANIMAL}: one-sided BMDL coverage of the "
+                "true 1.1-fold benchmark dose, a gene without a benchmark dose "
+                "covering nothing",
+                f"seed [{SEED}, {POWER}, design cell, dataset]",
+                f"{text}; among the genes with a benchmark dose {with_bmd:.4f} "
+                f"({reached:,} of {admitted:,} admitted genes reached the benchmark "
+                f"response); among the genes that pass the default gate "
+                + (f"{np.mean(gated):.4f}" if gated else "no genes")
+                + f" ({len(counts)} datasets)",
+                "n/a" if donors else rule,
+                "info" if donors else outcome,
+            )
+        )
+    return rows
+
+
 # The null rows.
 
 
@@ -319,19 +537,44 @@ class Null:
     check_p_values: list[float] = field(default_factory=list)
 
 
-def null_rows(cell: DesignCell, datasets: int, checked: int) -> list[tuple[str, ...]]:
+def null_rows(
+    cell: DesignCell,
+    datasets: int,
+    checked: int,
+    decisions: Decisions | None = None,
+) -> list[tuple[str, ...]]:
     found = Null()
     for dataset in range(datasets):
         cube, truth = series(cell, NULL, dataset)
-        result = analyse(cube)
-        changes = analyse(cube, tests="dose_groups", gate={"fold_change": FOLD_CHANGE})
+        result = analyse(cube, cell.formula)
+        changes = analyse(
+            cube, cell.formula, tests="dose_groups", gate={"fold_change": FOLD_CHANGE}
+        )
         for gate, source in (
             ("spline", result),
             ("dose_groups", result),
             ("fold_change", changes),
         ):
+            # With the vehicle and 2 doses the spline test asks the dose groups'
+            # question and runs in its place, so the dose-group gate has no row at 3
+            # dose groups; above them, a cell type whose test did not run is left out
+            # on its own, which gate_calls reads as NaN.
+            if gate == "dose_groups" and cell.groups == 3:
+                continue
             found.gates.setdefault(gate, []).append(
                 [gate_calls(source, group, gate) for group in result.groups]
+            )
+        if cell.in_release_grid and dataset < FULL_DIRECTION_DATASETS:
+            # The default gate with a direction is the one-sided Williams-type test.
+            rise = analyse(
+                cube,
+                cell.formula,
+                tests=("williams",),
+                direction="up",
+                rng=contrast_seed(cell, dataset),
+            )
+            found.gates.setdefault("williams_up", []).append(
+                [gate_calls(rise, group, "williams_up") for group in rise.groups]
             )
         if dataset < checked:
             check = permutation_check(
@@ -375,6 +618,11 @@ def null_rows(cell: DesignCell, datasets: int, checked: int) -> list[tuple[str, 
             quantile = (np.argsort(np.argsort(values)) + 0.5) / values.size
             calls = np.asarray(tested["adjusted_p_value"]) <= FDR
             found.sd_quantiles.extend(quantile[calls].tolist())
+    if decisions is not None:
+        for gate, calls in found.gates.items():
+            decisions.null.setdefault(gate, []).extend(
+                dataset_shares(np.array(calls, dtype=float)).tolist()
+            )
     rows = summary_rows(cell, found, TESTS, datasets)
     rows.append(
         (
@@ -394,13 +642,57 @@ def null_bound(cell_types: int) -> float:
     return float(0.05 + 4 * np.sqrt(0.05 * 0.95 / cell_types))
 
 
-def gate_calls(result: Any, group: str, gate: str) -> bool:
+def decision(values: list[float], limit: float, side: str) -> tuple[str, str, str]:
+    """A decision rule of the validation plan, read from one value per dataset: the
+    mean, its standard error between datasets (SD / sqrt(N)), the one-sided 95% bound
+    at t(0.95, N - 1) standard errors above the mean for a rate and below it for a
+    coverage, and whether the rule is met. Datasets, not genes or cell types, are the
+    unit, since moderation ties the genes of a dataset together."""
+    array = np.asarray(values, dtype=float)
+    if array.size < 2 or not np.all(np.isfinite(array)):
+        raise ValueError(
+            "a decision reads 2 or more finite values, one per dataset; got "
+            f"{array.size} values, {int(np.count_nonzero(~np.isfinite(array)))} of "
+            "them not finite"
+        )
+    mean = float(np.mean(array))
+    error = float(np.std(array, ddof=1) / np.sqrt(array.size))
+    reach = float(t_ppf(0.95, array.size - 1)) * error
+    bound = mean + reach if side == "at most" else mean - reach
+    met = bound <= limit if side == "at most" else bound >= limit
+    text = (
+        f"{mean:.4f} (SE between datasets {error:.4f}, {array.size:,} datasets); "
+        f"one-sided 95% bound {bound:.4f}"
+    )
+    return text, f"{side} {limit:.2f}", "met" if met else "not met"
+
+
+def tested_groups(result: Any) -> list[str]:
+    """The cell types a result tested: samples that support only description get no
+    test and no gate, which the release grid meets in its smallest design cells,
+    where a dose group can lose its second profile."""
+    return [
+        group
+        for group, tested in zip(
+            result.groups, result.summary["tested"].tolist(), strict=True
+        )
+        if tested
+    ]
+
+
+def gate_calls(result: Any, group: str, gate: str) -> float:
     """Whether a gate passes a gene of a cell type at 5% FDR: the result's own gate,
-    or the gate of the dose groups' test, whose adjusted p-values it calls."""
+    or the gate of the dose groups' test, whose adjusted p-values it calls. NaN in a
+    cell type that was not tested, or whose gate did not run because its test needs
+    more dose groups than the cell type keeps, which the shares leave out."""
     if gate == "dose_groups":
+        if (group, "dose_groups") not in result.tables:
+            return float("nan")
         table = result.table(group, "dose_groups")
-        return bool(np.any(np.asarray(table["adjusted_p_value"]) <= FDR))
-    return bool(np.any(result.table(group, "gate")["passes_gate"]))
+        return float(np.any(np.asarray(table["adjusted_p_value"]) <= FDR))
+    row = result.groups.index(group)
+    passing = float(result.summary["n_genes_passing_gate"][row])
+    return float(passing > 0) if np.isfinite(passing) else float("nan")
 
 
 def check_seed(cell: DesignCell, dataset: int) -> np.random.Generator:
@@ -410,15 +702,35 @@ def check_seed(cell: DesignCell, dataset: int) -> np.random.Generator:
 
 def share_text(calls: np.ndarray) -> tuple[float, float, str]:
     """The share of cell types with a call over datasets x cell types, its standard
-    error between datasets, and the text of both with the binomial bound."""
-    share = float(np.mean(calls))
-    between = float(np.std(np.mean(calls, axis=1), ddof=1) / np.sqrt(len(calls)))
-    binomial = float(np.sqrt(share * (1 - share) / calls.size))
+    error between datasets, and the text of both with the binomial bound. Cell types
+    in which the gate's test did not run are NaN and count in neither."""
+    counted = int(np.count_nonzero(~np.isnan(calls)))
+    if not counted:
+        raise ValueError(
+            "the gate's test ran in no cell type of any dataset, so no share exists"
+        )
+    per_dataset = dataset_shares(calls)
+    share = float(np.nanmean(calls))
+    between = float(np.std(per_dataset, ddof=1) / np.sqrt(per_dataset.size))
+    binomial = float(np.sqrt(share * (1 - share) / counted))
     text = (
         f"{share:.4f} (SE between datasets {between:.4f}; binomial {binomial:.4f}, "
-        f"{calls.size:,} cell types)"
+        f"{counted:,} cell types)"
     )
+    if counted < calls.size:
+        text += (
+            f"; {calls.size - counted:,} of {calls.size:,} cell types, in which the "
+            "gate's test did not run, are left out"
+        )
     return share, between, text
+
+
+def dataset_shares(calls: np.ndarray) -> np.ndarray:
+    """Per dataset, the share of its cell types with a call, over the cell types and
+    datasets in which the gate's test ran."""
+    rows = np.asarray(calls, dtype=float)
+    kept = rows[~np.all(np.isnan(rows), axis=1)]
+    return np.nanmean(kept, axis=1)
 
 
 def gate_null_rows(
@@ -427,13 +739,10 @@ def gate_null_rows(
     """The gates' shares of null cell types with a gene passing, and the permutation
     check's agreement with the default gate's share."""
     rows = []
-    labels = {
-        "spline": "the default gate, the spline test,",
-        "dose_groups": "the dose-group gate",
-        "fold_change": f"the {FOLD_CHANGE:g}-fold gate, by TREAT,",
-    }
     reference = f"seed [{SEED}, {NULL}, {cell.number}, dataset]"
-    for gate, label in labels.items():
+    for gate, label in GATE_LABELS.items():
+        if gate not in found.gates:
+            continue
         calls = np.array(found.gates[gate], dtype=float)
         share, _, text = share_text(calls)
         bound = null_bound(calls.size)
@@ -445,7 +754,7 @@ def gate_null_rows(
             result = "known limit" if known else "FAIL"
         rows.append(
             (
-                f"{cell.label}: {label} at 5% FDR under the null, {datasets:,} "
+                f"{cell.label}: {label} at 5% FDR under the null, {len(calls):,} "
                 "datasets: cell types with a gene passing",
                 reference,
                 text,
@@ -571,7 +880,9 @@ def contrast_null_rows(cell: DesignCell, datasets: int) -> list[tuple[str, ...]]
     unadjusted = []  # a gene at a Williams-type p-value below 0.05, unadjusted
     for dataset in range(datasets):
         cube, _ = series(cell, NULL, dataset)
-        result = analyse(cube, tests=CONTRAST_TESTS, rng=contrast_seed(cell, dataset))
+        result = analyse(
+            cube, cell.formula, tests=CONTRAST_TESTS, rng=contrast_seed(cell, dataset)
+        )
         for group in result.groups:
             for test in CONTRAST_TESTS:
                 table = result.table(group, test)
@@ -622,7 +933,18 @@ def called(table: Any, column: str = "adjusted_p_value") -> set[str]:
     return set(np.asarray(table["feature_id"])[rows].tolist())
 
 
-def power_rows(cell: DesignCell) -> list[tuple[str, ...]]:
+def mean_text(values: list[float]) -> str:
+    """The mean of one value per cell type and dataset, with its standard error."""
+    if not values:
+        return "no cell type was tested"
+    array = np.asarray(values)
+    error = np.std(array, ddof=1) / np.sqrt(array.size)
+    return f"{np.mean(array):.3f} (SE {error:.3f})"
+
+
+def power_rows(
+    cell: DesignCell, decisions: Decisions | None = None
+) -> list[tuple[str, ...]]:
     # Per test and shape: the share called in each cell type of each dataset.
     power: dict[tuple[str, str], list[float]] = {}
     within: dict[str, list[float]] = {}
@@ -631,9 +953,10 @@ def power_rows(cell: DesignCell) -> list[tuple[str, ...]]:
     sizes: list[int] = []
     for dataset in range(POWER_DATASETS):
         cube, truth = series(cell, POWER, dataset)
-        result = analyse(cube)
+        result = analyse(cube, cell.formula)
         calls_across: dict[str, tuple[int, int]] = {}
-        for group in result.groups:
+        per_dataset: dict[str, list[float]] = {}
+        for group in tested_groups(result):
             table = truth.table(group)
             shape = dict(
                 zip(table["feature_id"].tolist(), table["shape"].tolist(), strict=True)
@@ -662,6 +985,7 @@ def power_rows(cell: DesignCell) -> list[tuple[str, ...]]:
                 )
                 false = sum(change[g] == 0 for g in hits)
                 within.setdefault(test, []).append(false / max(len(hits), 1))
+                per_dataset.setdefault(test, []).append(false / max(len(hits), 1))
                 hits_across = called(tested, "adjusted_p_value_across_groups")
                 false_across = sum(change[g] == 0 for g in hits_across)
                 total, wrong = calls_across.get(test, (0, 0))
@@ -670,9 +994,12 @@ def power_rows(cell: DesignCell) -> list[tuple[str, ...]]:
             treated = cell.groups - 1
             sizes = list(range(1, treated))
             for size in sizes:
-                sized = analyse(
-                    cube, tests=["spline"], spline_df=size, groups=group
-                ).table(group, "spline")
+                refitted = analyse(
+                    cube, cell.formula, tests=["spline"], spline_df=size, groups=group
+                )
+                if (group, "spline") not in refitted.tables:
+                    continue
+                sized = refitted.table(group, "spline")
                 genes = sized["feature_id"].tolist()
                 hits = called(sized)
                 responsive = [g for g in genes if change[g] > 0]
@@ -681,13 +1008,15 @@ def power_rows(cell: DesignCell) -> list[tuple[str, ...]]:
                 )
         for test, (total, wrong) in calls_across.items():
             across.setdefault(test, []).append(wrong / max(total, 1))
+        if decisions is not None:
+            # The gates' false discovery proportion: the spline test's calls are the
+            # default gate's and the dose-group test's the dose-group gate's.
+            for gate in ("spline", "dose_groups"):
+                if gate in per_dataset:
+                    decisions.fdp.setdefault(gate, []).append(
+                        float(np.mean(per_dataset[gate]))
+                    )
     rows = []
-
-    def mean(values: list[float]) -> str:
-        values_array = np.asarray(values)
-        error = np.std(values_array, ddof=1) / np.sqrt(values_array.size)
-        return f"{np.mean(values_array):.3f} (SE {error:.3f})"
-
     for test in TESTS:
         if (test, "all") not in power:
             continue
@@ -699,7 +1028,7 @@ def power_rows(cell: DesignCell) -> list[tuple[str, ...]]:
             (
                 f"{cell.label}: {test}, power at 5% FDR, {POWER_DATASETS} datasets",
                 f"seed [{SEED}, {POWER}, {cell.number}, dataset]",
-                f"{mean(power[test, 'all'])}; by shape: {by_shape}",
+                f"{mean_text(power[test, 'all'])}; by shape: {by_shape}",
                 "n/a",
                 "info",
             )
@@ -708,8 +1037,8 @@ def power_rows(cell: DesignCell) -> list[tuple[str, ...]]:
             (
                 f"{cell.label}: {test}, the mean false discovery proportion at 5% FDR",
                 f"seed [{SEED}, {POWER}, {cell.number}, dataset]",
-                f"within cell types {mean(within[test])}; across cell types "
-                f"{mean(across[test])}",
+                f"within cell types {mean_text(within[test])}; across cell types "
+                f"{mean_text(across[test])}",
                 "n/a",
                 "info",
             )
@@ -719,7 +1048,12 @@ def power_rows(cell: DesignCell) -> list[tuple[str, ...]]:
             f"{cell.label}: the spline's power at 5% FDR by its number of columns, "
             f"{POWER_DATASETS} datasets",
             f"seed [{SEED}, {POWER}, {cell.number}, dataset]",
-            "; ".join(f"{size}: {mean(by_size[size])}" for size in sizes),
+            "; ".join(
+                f"{size}: {mean_text(by_size[size])}"
+                for size in sizes
+                if size in by_size
+            )
+            or "no cell type was tested",
             "n/a",
             "info",
         )
@@ -738,7 +1072,10 @@ def contrast_power_rows(cell: DesignCell) -> list[tuple[str, ...]]:
     for dataset in range(POWER_DATASETS):
         cube, truth = series(cell, POWER, dataset)
         result = analyse(
-            cube, tests=("spline", *CONTRAST_TESTS), rng=contrast_seed(cell, dataset)
+            cube,
+            cell.formula,
+            tests=("spline", *CONTRAST_TESTS),
+            rng=contrast_seed(cell, dataset),
         )
         for group in result.groups:
             table = truth.table(group)
@@ -793,12 +1130,6 @@ def contrast_power_rows(cell: DesignCell) -> list[tuple[str, ...]]:
             both = ~np.isnan(led) & np.isfinite(bmd[rows_ids]) & ~flat
             distance += np.log10(led[both] / bmd[rows_ids][both]).tolist()
     rows = []
-
-    def mean(values: list[float]) -> str:
-        values_array = np.asarray(values)
-        error = np.std(values_array, ddof=1) / np.sqrt(values_array.size)
-        return f"{np.mean(values_array):.3f} (SE {error:.3f})"
-
     reference = f"seed [{SEED}, {POWER}, {cell.number}, dataset]"
     for test in CONTRAST_TESTS:
         shapes = sorted(name for t, name in power if t == test and name != "all")
@@ -809,7 +1140,7 @@ def contrast_power_rows(cell: DesignCell) -> list[tuple[str, ...]]:
             (
                 f"{cell.label}: {test}, power at 5% FDR, {POWER_DATASETS} datasets",
                 reference,
-                f"{mean(power[test, 'all'])}; by shape: {by_shape}",
+                f"{mean_text(power[test, 'all'])}; by shape: {by_shape}",
                 "n/a",
                 "info",
             )
@@ -818,7 +1149,7 @@ def contrast_power_rows(cell: DesignCell) -> list[tuple[str, ...]]:
             (
                 f"{cell.label}: {test}, the mean false discovery proportion at 5% FDR",
                 reference,
-                f"within cell types {mean(within[test])}",
+                f"within cell types {mean_text(within[test])}",
                 "n/a",
                 "info",
             )
@@ -828,7 +1159,7 @@ def contrast_power_rows(cell: DesignCell) -> list[tuple[str, ...]]:
             f"{cell.label}: lowest_effective_doses, the overall false discovery "
             f"proportion at 5%, {POWER_DATASETS} datasets",
             reference,
-            f"{mean(overall)}: genes the spline calls with a false call, a flat gene's "
+            f"{mean_text(overall)}: genes the spline calls with a false call, a flat gene's "
             "or a dose's where the true change is 0",
             "n/a",
             "info",
@@ -866,8 +1197,14 @@ def gate_power_rows(cell: DesignCell) -> list[tuple[str, ...]]:
     threshold = np.log2(FOLD_CHANGE)
     for dataset in range(POWER_DATASETS):
         cube, truth = series(cell, POWER, dataset)
-        result = analyse(cube, tests="dose_groups", gate={"fold_change": FOLD_CHANGE})
+        result = analyse(
+            cube, cell.formula, tests="dose_groups", gate={"fold_change": FOLD_CHANGE}
+        )
         for group in result.groups:
+            # A cell type that was not tested, or whose gate's test needs more dose
+            # groups than it keeps, has no gate.
+            if (group, "gate") not in result.tables:
+                continue
             gate = result.table(group, "gate")
             genes = gate["feature_id"].tolist()
             passed = np.asarray(gate["passes_gate"], dtype=bool)
@@ -891,21 +1228,17 @@ def gate_power_rows(cell: DesignCell) -> list[tuple[str, ...]]:
                     float(np.mean(passed[members]))
                 )
             false.append(float(np.sum(passed & ~beyond) / max(np.sum(passed), 1)))
-        default = analyse(cube)
+        default = analyse(cube, cell.formula)
         check = permutation_check(
             default, n_permutations=CHECK_RUNS, rng=check_seed(cell, dataset)
         )
         p_values += check.summary["p_value"].tolist()
         shares += check.summary["share_of_runs_with_passing_genes"].tolist()
 
-    def mean(values: list[float]) -> str:
-        array = np.asarray(values)
-        error = np.std(array, ddof=1) / np.sqrt(array.size)
-        return f"{np.mean(array):.3f} (SE {error:.3f})"
-
     reference = f"seed [{SEED}, {POWER}, {cell.number}, dataset]"
-    by_size = ", ".join(
-        f"{size:g} log2: {mean(v)}" for size, v in sorted(power.items())
+    by_size = (
+        ", ".join(f"{size:g} log2: {mean_text(v)}" for size, v in sorted(power.items()))
+        or "no cell type was tested"
     )
     return [
         (
@@ -921,23 +1254,29 @@ def gate_power_rows(cell: DesignCell) -> list[tuple[str, ...]]:
             f"proportion, a false call a gene never beyond {FOLD_CHANGE:g}-fold at the "
             "doses",
             reference,
-            mean(false),
+            mean_text(false),
             "n/a",
             "info",
         ),
         (
             f"{cell.label}: permutation_check of the default gate on the power datasets",
             reference,
-            f"p-values at most 0.05 in {np.mean(np.asarray(p_values) <= 0.05):.3f} of "
-            f"{len(p_values)} cell types; runs that pass genes: median share "
-            f"{np.median(shares):.2f}",
+            (
+                f"p-values at most 0.05 in {np.mean(np.asarray(p_values) <= 0.05):.3f} "
+                f"of {len(p_values)} cell types; runs that pass genes: median share "
+                f"{np.median(shares):.2f}"
+            )
+            if p_values
+            else "no cell type was checked",
             "n/a",
             "info",
         ),
     ]
 
 
-def vehicle_only_rows(datasets: int) -> list[tuple[str, ...]]:
+def vehicle_only_rows(
+    datasets: int, cells: float = CELLS, number: int = 0
+) -> list[tuple[str, ...]]:
     """The design of Lee et al. (2024), vehicle-only data in 4 mock dose groups of 6
     samples: the default gate, and their prefilter, a gene at an unadjusted
     Williams-type p-value below 0.05 and a 1.5-fold change at some dose."""
@@ -945,12 +1284,12 @@ def vehicle_only_rows(datasets: int) -> list[tuple[str, ...]]:
     prefilter: list[list[bool]] = []
     threshold = np.log2(FOLD_CHANGE)
     for dataset in range(datasets):
-        rng = np.random.default_rng([SEED, VEHICLE_ONLY, 0, dataset])
+        rng = np.random.default_rng([SEED, VEHICLE_ONLY, number, dataset])
         cube, _ = simulate_dose_series(
             VEHICLE_ONLY_DOSES,
             replicates=VEHICLE_ONLY_REPLICATES,
             cell_types=CELL_TYPES,
-            cells=CELLS,
+            cells=cells,
             n_genes=GENES,
             responsive=0.0,
             rng=rng,
@@ -958,7 +1297,7 @@ def vehicle_only_rows(datasets: int) -> list[tuple[str, ...]]:
         result = analyse(
             cube,
             tests=("spline", "williams"),
-            rng=np.random.default_rng([SEED, CONTRASTS, 99, dataset]),
+            rng=np.random.default_rng([SEED, CONTRASTS, 99 + number, dataset]),
         )
         gate.append([gate_calls(result, group, "spline") for group in result.groups])
         found = []
@@ -969,11 +1308,13 @@ def vehicle_only_rows(datasets: int) -> list[tuple[str, ...]]:
             changes = np.abs(np.asarray(each["log2_fold_change"])).reshape(k, -1).T
             found.append(bool(np.any((p < 0.05) & (changes >= threshold).any(axis=1))))
         prefilter.append(found)
-    reference = f"seed [{SEED}, {VEHICLE_ONLY}, 0, dataset]"
+    reference = f"seed [{SEED}, {VEHICLE_ONLY}, {number}, dataset]"
     label = (
         f"vehicle-only data in 4 mock dose groups of {VEHICLE_ONLY_REPLICATES} "
         f"samples (Lee et al. 2024), {datasets} datasets"
     )
+    if cells != CELLS:
+        label += f", {cells:g} cells per profile"
     return [
         (
             f"{label}: the default gate, cell types with a gene passing",
@@ -996,24 +1337,51 @@ def vehicle_only_rows(datasets: int) -> list[tuple[str, ...]]:
 # The shape rows.
 
 
-def shape_rows(cell: DesignCell) -> list[tuple[str, ...]]:
+def curve_runs(cell: DesignCell) -> tuple[tuple[str, str], ...]:
+    """The model sets and variance modes fitted to a design cell's power datasets.
+    Constant variance refits each gene against dose alone, so it has no design with
+    donor terms; the release grid leaves out the ll4 and dromics sets below 6 dose
+    groups, where their forms have as many parameters as the design has groups, and
+    the EC50 rows, which read the ll4 curves under constant variance."""
+    if not cell.in_release_grid:
+        return CURVE_RUNS
+    runs = [("epa", "weighted"), ("epa", "moderated")]
+    if not cell.donors:
+        runs.insert(0, ("epa", "constant"))
+    if cell.groups >= 6:
+        runs += [("ll4", "weighted"), ("dromics", "weighted")]
+    return tuple(runs)
+
+
+def shape_rows(
+    cell: DesignCell, decisions: Decisions | None = None
+) -> list[tuple[str, ...]]:
     """How often the best curve of each set and mode finds the true shape, and the
     benchmark doses of the "epa" curves, on the power datasets of a design cell."""
     found: dict[tuple[str, str, str], list[float]] = {}
-    potency = Potency(cell.number)
+    potency = Potency(cell.number, cell.cells)
     ec50 = EC50Records()
     for dataset in range(POWER_DATASETS):
         cube, truth = series(cell, POWER, dataset)
-        for model_set, variance in CURVE_RUNS:
+        for model_set, variance in curve_runs(cell):
             options = (
                 {"bmr": BenchmarkResponse.absolute(POTENCY_CHANGE)}
                 if model_set == "epa"
                 else {}
             )
-            result = analyse(cube, models=model_set, variance=variance, **options)
-            for group in result.groups:
+            result = analyse(
+                cube, cell.formula, models=model_set, variance=variance, **options
+            )
+            for group in tested_groups(result):
                 if model_set == "epa":
-                    potency.add(variance, dataset, result, group, truth)
+                    potency.add(
+                        variance,
+                        dataset,
+                        result,
+                        group,
+                        truth,
+                        FULL_BOOTSTRAP_GENES if cell.in_release_grid else None,
+                    )
                 if (model_set, variance) == ("ll4", "constant"):
                     ec50.add(dataset, result, group, truth)
                 fits = result.curve_fits(group)
@@ -1086,7 +1454,7 @@ def shape_rows(cell: DesignCell) -> list[tuple[str, ...]]:
                     found.setdefault((*key, "direction"), []).append(bool(right))
     rows = []
     source = f"seed [{SEED}, {POWER}, {cell.number}, dataset]"
-    for model_set, variance in CURVE_RUNS:
+    for model_set, variance in curve_runs(cell):
         key = (model_set, variance)
         text = (
             f"best model contains the true shape {np.mean(found[(*key, 'contains')]):.3f}, "
@@ -1111,6 +1479,17 @@ def shape_rows(cell: DesignCell) -> list[tuple[str, ...]]:
                 "info",
             )
         )
+    if decisions is not None:
+        for variance, datasets in potency.records.items():
+            add_coverage(decisions, cell, f"{variance} variance", datasets)
+            if variance == "constant":
+                for kind, prefix in (
+                    ("averaged curves, bootstrap bounds", "average_"),
+                    ("the best model chosen again in each resample", "again_"),
+                ):
+                    add_coverage(
+                        decisions, cell, kind, datasets, prefix, resampled=True
+                    )
     return rows + potency.rows(cell) + ec50.rows(cell)
 
 
@@ -1119,17 +1498,27 @@ def shape_rows(cell: DesignCell) -> list[tuple[str, ...]]:
 
 @dataclass
 class Potency:
-    """Per variance mode, one record per dataset of the genes whose true shape lies in
-    the "epa" set and whose true BMD at a 1.1-fold change lies within the doses: their
-    expected counts per profile at the vehicle, whether the best model contains the
-    true shape, the estimated BMD, BMDL and BMDU, the true BMD, and the 1 SD BMD with
-    the true BMD at one SD of true expression."""
+    """Per variance mode, one record per dataset of the genes whose true shape a
+    model of the "epa" set fitted at the cell type's doses contains (a model of p
+    parameters is fitted with K - p of at least 1, so 3 dose groups fit the line and
+    the 2-parameter exponential, which contain only lines, and 4 fit no Hill curve)
+    and whose true BMD at a 1.1-fold change lies within the doses: their expected
+    counts per profile at the vehicle, whether the gene passes the default gate,
+    whether the best model contains the true shape, the estimated BMD, BMDL and BMDU,
+    the true BMD, and the 1 SD BMD with the true BMD at one SD of true expression."""
 
     cell: int = 0
+    cells: float = CELLS
     records: dict[str, list[dict[str, np.ndarray]]] = field(default_factory=dict)
 
     def add(
-        self, variance: str, dataset: int, result: Any, group: str, truth: Any
+        self,
+        variance: str,
+        dataset: int,
+        result: Any,
+        group: str,
+        truth: Any,
+        bootstrap_genes: int | None = None,
     ) -> None:
         fits = result.curve_fits(group)
         doses = result.benchmark_doses(group)
@@ -1142,9 +1531,14 @@ class Potency:
         shape = np.asarray(table["shape"])[rows]
         true = np.asarray(table["bmd_fold_change"], dtype=float)[rows]
         positive = fits.doses[fits.doses > 0.0]
+        fitted = [
+            name
+            for name, models in CONTAINING["epa"].items()
+            if any(model in fits.models for model in models)
+        ]
         with np.errstate(invalid="ignore"):
             kept = (
-                np.isin(shape, IN_EPA_SET)
+                np.isin(shape, fitted)
                 & (true >= positive[0])
                 & (true <= fits.doses[-1])
             )
@@ -1152,10 +1546,24 @@ class Potency:
         contains = np.array(
             [best[g] in CONTAINING["epa"].get(shape[g], ()) for g in range(len(genes))]
         )
-        counts = np.asarray(table["counts_per_cell"], dtype=float)[rows] * CELLS
+        counts = np.asarray(table["counts_per_cell"], dtype=float)[rows] * self.cells
+        if (group, "gate") in result.tables:
+            gate = result.table(group, "gate")
+            passes = dict(
+                zip(
+                    gate["feature_id"].tolist(),
+                    np.asarray(gate["passes_gate"], dtype=bool).tolist(),
+                    strict=True,
+                )
+            )
+            gated = np.array([passes[gene] for gene in genes])
+        else:
+            # The gate's test needs more dose groups than this cell type keeps.
+            gated = np.zeros(len(genes), dtype=bool)
         # The 1 SD comparison is the last BMR.
         record = {
             "counts": counts[kept],
+            "gated": gated[kept],
             "contains": contains[kept],
             "true": true[kept],
             "bmd": doses.bmd[0][kept],
@@ -1174,6 +1582,8 @@ class Potency:
             )
             bmr = BenchmarkResponse.absolute(POTENCY_CHANGE)
             positions = np.flatnonzero(kept)
+            if bootstrap_genes is not None:
+                positions = positions[:bootstrap_genes]
             averaged = _benchmark_doses(
                 fits, bmr, "average", True, AVERAGING_RESAMPLES, seed, positions, None
             )
@@ -1187,10 +1597,14 @@ class Potency:
                 positions,
                 None,
             )
+            bootstrapped = np.zeros(kept.size, dtype=bool)
+            bootstrapped[positions] = True
             record |= {
+                "bootstrapped": bootstrapped[kept],
                 "average_bmd": averaged.bmd[0][kept],
                 "average_bmdl": averaged.bmdl[0][kept],
                 "average_bmdu": averaged.bmdu[0][kept],
+                "again_bmd": again.bmd[0][kept],
                 "again_bmdl": again.bmdl[0][kept],
                 "again_bmdu": again.bmdu[0][kept],
             }
@@ -1251,8 +1665,6 @@ class Potency:
                 ratio = np.log10(every["bmd"][found] / every["true"][found])
                 ok_sd = np.isfinite(every["bmd_sd"]) & np.isfinite(every["true_sd"])
                 ratio_sd = np.log10(every["bmd_sd"][ok_sd] / every["true_sd"][ok_sd])
-            q1, median, q3 = np.quantile(ratio, [0.25, 0.5, 0.75])
-            s1, sd_median, s3 = np.quantile(ratio_sd, [0.25, 0.5, 0.75])
             strata = "; ".join(
                 f"counts per profile {low:g} to {high:g}: "
                 + coverage(
@@ -1266,14 +1678,13 @@ class Potency:
                 for low, high in COUNT_STRATA
             )
             text = (
-                f"BMD found {np.mean(found):.3f}; log10(BMD / true BMD) median "
-                f"{median:+.3f}, interquartile range {q1:+.3f} to {q3:+.3f}; coverage "
+                f"BMD found {np.mean(found):.3f}; log10(BMD / true BMD) "
+                f"{spread_text(ratio)}; coverage "
                 f"{coverage(lambda d: np.ones(d['bmd'].size, dtype=bool))}; {strata}; "
                 "best model contains the true shape: "
                 f"{coverage(lambda d: d['contains'])}; it does not: "
                 f"{coverage(lambda d: ~d['contains'])}; 1 SD BMD against the true BMD at "
-                f"one SD of true expression, log10 median {sd_median:+.3f}, "
-                f"interquartile range {s1:+.3f} to {s3:+.3f} (bias only)"
+                f"one SD of true expression, log10 {spread_text(ratio_sd)} (bias only)"
             )
             out.append(
                 (
@@ -1289,6 +1700,50 @@ class Potency:
             if variance == "constant":
                 out.append(averaging_row(cell, source, datasets))
         return out
+
+
+def spread_text(ratios: np.ndarray) -> str:
+    """The median and interquartile range of log10 ratios, or that no gene has one,
+    which the smallest design cells can meet."""
+    if ratios.size == 0:
+        return "no genes"
+    q1, median, q3 = np.quantile(ratios, [0.25, 0.5, 0.75])
+    return f"median {median:+.3f}, interquartile range {q1:+.3f} to {q3:+.3f}"
+
+
+def add_coverage(
+    decisions: Decisions,
+    cell: DesignCell,
+    kind: str,
+    datasets: list[dict[str, np.ndarray]],
+    prefix: str = "",
+    resampled: bool = False,
+) -> None:
+    """Per dataset, the genes the coverage rule admits and those whose BMDL holds the
+    true BMD, counted over all admitted genes, over those whose curve reached the
+    benchmark response, and over those that pass the default gate. A gene without a
+    benchmark dose or a bound covers nothing, the reading the decision rows take.
+    ``prefix`` names the record's BMD and BMDL of the kind of bound, and a
+    ``resampled`` kind admits only the genes the bootstrap resampled."""
+    counts = []
+    for record in datasets:
+        bmd = record[f"{prefix}bmd"]
+        admitted = record["bootstrapped"] if resampled else np.ones(bmd.size, bool)
+        holds = (
+            admitted & np.isfinite(bmd) & (record[f"{prefix}bmdl"] <= record["true"])
+        )
+        found, gated = admitted & np.isfinite(bmd), admitted & record["gated"]
+        counts.append(
+            (
+                int(np.count_nonzero(holds)),
+                int(np.count_nonzero(admitted)),
+                int(np.count_nonzero(holds & found)),
+                int(np.count_nonzero(found)),
+                int(np.count_nonzero(holds & gated)),
+                int(np.count_nonzero(gated)),
+            )
+        )
+    decisions.coverage.setdefault((kind, cell.donors), []).extend(counts)
 
 
 def averaging_row(
@@ -1338,30 +1793,32 @@ def averaging_row(
             + f", both {np.mean(np.concatenate(both)):.3f}, {count:,} genes"
         )
 
-    found = np.isfinite(every["average_bmd"])
+    resampled = every["bootstrapped"]
+    found = resampled & np.isfinite(every["average_bmd"])
     with np.errstate(divide="ignore", invalid="ignore"):
         ratio = np.log10(every["average_bmd"][found] / every["true"][found])
         width = np.log10(every["average_bmdu"] / every["average_bmdl"])[found]
         width_again = np.log10(every["again_bmdu"] / every["again_bmdl"])[
-            np.isfinite(every["bmd"])
+            resampled & np.isfinite(every["bmd"])
         ]
-    q1, median, q3 = np.quantile(ratio, [0.25, 0.5, 0.75])
     finite = width[np.isfinite(width)]
     finite_again = width_again[np.isfinite(width_again)]
-    every_gene = lambda d: np.ones(d["bmd"].size, dtype=bool)  # noqa: E731
+    every_gene = lambda d: d["bootstrapped"]  # noqa: E731
     strata = "; ".join(
         f"counts per profile {low:g}"
         + (f" to {high:g}" if np.isfinite(high) else " or more")
         + ": "
         + coverage(
             "average_",
-            lambda d, low=low, high=high: (d["counts"] >= low) & (d["counts"] < high),
+            lambda d, low=low, high=high: (
+                d["bootstrapped"] & (d["counts"] >= low) & (d["counts"] < high)
+            ),
         )
         for low, high in COUNT_STRATA
     )
     text = (
-        f"averaged BMD found {np.mean(found):.3f}; log10(averaged BMD / true BMD) median "
-        f"{median:+.3f}, interquartile range {q1:+.3f} to {q3:+.3f}; averaged bootstrap "
+        f"averaged BMD found {np.mean(found[resampled]):.3f}; log10(averaged BMD / true "
+        f"BMD) {spread_text(ratio)}; averaged bootstrap "
         f"bounds, a gene without them holding nothing, "
         f"{coverage('average_', every_gene)}; among the genes with an averaged BMD "
         f"{coverage('average_', every_gene, 'average_bmd')}, median log10 "
@@ -1369,15 +1826,16 @@ def averaging_row(
         f"{np.mean(np.isinf(every['average_bmdu'][found])):.3f}; best model chosen "
         f"again in each resample {coverage('again_', every_gene)}, median log10 "
         f"width {np.median(finite_again):.2f}, BMDU infinite "
-        f"{np.mean(np.isinf(every['again_bmdu'][np.isfinite(every['bmd'])])):.3f}; "
+        f"{np.mean(np.isinf(every['again_bmdu'][resampled & np.isfinite(every['bmd'])])):.3f}; "
         f"averaged, best model contains the true shape: "
-        f"{coverage('average_', lambda d: d['contains'])}; it does not: "
-        f"{coverage('average_', lambda d: ~d['contains'])}; {strata}"
+        f"{coverage('average_', lambda d: d['bootstrapped'] & d['contains'])}; it does not: "
+        f"{coverage('average_', lambda d: d['bootstrapped'] & ~d['contains'])}; {strata}"
     )
     return (
         f"{cell.label}: averaged curves of 'epa', constant variance, at a 1.1-fold "
         f"change, bootstrap bounds from {AVERAGING_RESAMPLES} resamples, "
-        f"{every['bmd'].size:,} genes of the potency row, {len(datasets)} datasets",
+        f"{int(np.count_nonzero(resampled)):,} genes of the potency row, "
+        f"{len(datasets)} datasets",
         source,
         text,
         "n/a",
@@ -1398,7 +1856,7 @@ def target_dose_rows(cell: DesignCell) -> list[tuple[str, ...]]:
     found: dict[str, dict[str, list[np.ndarray]]] = {}
     for dataset in range(POWER_DATASETS):
         cube, truth = series(cell, POWER, dataset)
-        result = analyse(cube, models="dosefinding", variance="weighted")
+        result = analyse(cube, cell.formula, models="dosefinding", variance="weighted")
         for group in result.groups:
             fits = result.curve_fits(group)
             table = truth.table(group)
@@ -1940,25 +2398,103 @@ def ec50_curve_rows() -> list[tuple[str, ...]]:
     return out
 
 
+def core_rows(
+    null: int, contrasts: int, checked: int, vehicle_only: int
+) -> list[tuple[str, ...]]:
+    """The rows of the grid that every statistical pull request adds to."""
+    rows = []
+    for cell in grid():
+        rows += null_rows(cell, null, checked)
+        rows += power_rows(cell)
+        rows += gate_power_rows(cell)
+        rows += contrast_null_rows(cell, contrasts)
+        rows += contrast_power_rows(cell)
+        if cell.groups == 9:
+            rows += shape_rows(cell)
+            rows += target_dose_rows(cell)
+    rows += vehicle_only_rows(vehicle_only)
+    rows += band_rows()
+    rows += line_rows()
+    rows += named_model_rows()
+    rows += ec50_curve_rows()
+    return rows
+
+
+def full_rows(
+    chosen: list[DesignCell], null: int, checked: int
+) -> list[tuple[str, ...]]:
+    """The rows of the release grid: each design cell's null, power and curve rows,
+    all information, since the decision rows that pool the cells of each design and
+    come after them carry the outcomes; then the vehicle-only design, with the
+    smallest design, so that one run holds it when the grid is split by design."""
+    rows = []
+    for design, cells in designs(chosen).items():
+        found = Decisions()
+        cell_rows = []
+        for cell in cells:
+            cell_rows += null_rows(cell, null, checked, found)
+            cell_rows += power_rows(cell, found)
+            cell_rows += gate_power_rows(cell)
+            cell_rows += shape_rows(cell, found)
+        rows += [(c, r, v, "n/a", "info") for c, r, v, _, _ in cell_rows]
+        rows += decision_rows(design, found)
+        if cells[0].number == FULL_NUMBER:
+            for number, cells_per_profile in enumerate(FULL_VEHICLE_ONLY_CELLS, 1):
+                rows += vehicle_only_rows(
+                    FULL_VEHICLE_ONLY_DATASETS, cells_per_profile, number
+                )
+    return rows
+
+
+def chosen_designs(wanted: str | None) -> list[DesignCell]:
+    """The design cells of the release grid that ``--designs`` names, as ``9x3,4x2``
+    for 9 dose groups with 3 replicates and 4 with 2."""
+    cells = grid(full=True)
+    if wanted is None:
+        return cells
+    names = {f"{cell.groups}x{cell.replicates}": cell.design for cell in cells}
+    unknown = [name.strip() for name in wanted.split(",") if name.strip() not in names]
+    if unknown:
+        raise ValueError(
+            f"--designs takes designs among {', '.join(sorted(names))}, got "
+            f"{', '.join(repr(name) for name in unknown)}"
+        )
+    designs_wanted = {names[name.strip()] for name in wanted.split(",")}
+    return [cell for cell in cells if cell.design in designs_wanted]
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     parser.add_argument(
+        "--full",
+        action="store_true",
+        help="the release grid: K = 3, 4, 6 and 9, 2 to 4 replicates, 30, 100 and "
+        "500 cells per profile, one animal per profile or donors crossed with dose, "
+        "the composition unchanged or the first cell type halved at the top dose, "
+        "with the decision rows of each design",
+    )
+    parser.add_argument(
+        "--designs",
+        help="the designs of the release grid to run, such as 9x3,4x2 (default all 12)",
+    )
+    parser.add_argument(
         "--null-datasets",
         type=int,
-        default=1000,
-        help="null datasets per design cell (1,000 in the core grid)",
+        help="null datasets per design cell (1,000 in the core grid, "
+        f"{FULL_NULL_DATASETS} in the release grid)",
     )
     parser.add_argument(
         "--contrast-datasets",
         type=int,
         default=200,
-        help="null datasets per design cell of the multiple contrast tests (200)",
+        help="null datasets per design cell of the multiple contrast tests (200), "
+        "which the release grid does not run",
     )
     parser.add_argument(
         "--check-datasets",
         type=int,
-        default=100,
-        help="null datasets per design cell of the permutation checks (100)",
+        help="null datasets per design cell of the permutation checks (100 in the "
+        f"core grid, {FULL_CHECK_DATASETS} in the release grid)",
     )
     parser.add_argument(
         "--vehicle-only-datasets",
@@ -1967,26 +2503,32 @@ def main() -> int:
         help="datasets of the vehicle-only design (200)",
     )
     arguments = parser.parse_args()
-    if arguments.check_datasets >= arguments.null_datasets:
+    if arguments.designs is not None and not arguments.full:
+        parser.error("--designs names designs of the release grid, which needs --full")
+    null = arguments.null_datasets
+    checked = arguments.check_datasets
+    if null is None:
+        null = FULL_NULL_DATASETS if arguments.full else 1000
+    if checked is None:
+        checked = FULL_CHECK_DATASETS if arguments.full else 100
+    if checked >= null:
         parser.error(
             "--check-datasets must be below --null-datasets: the checks are compared "
             "with the null datasets they did not run on"
         )
-    rows = []
-    for cell in grid():
-        rows += null_rows(cell, arguments.null_datasets, arguments.check_datasets)
-        rows += power_rows(cell)
-        rows += gate_power_rows(cell)
-        rows += contrast_null_rows(cell, arguments.contrast_datasets)
-        rows += contrast_power_rows(cell)
-        if cell.groups == 9:
-            rows += shape_rows(cell)
-            rows += target_dose_rows(cell)
-    rows += vehicle_only_rows(arguments.vehicle_only_datasets)
-    rows += band_rows()
-    rows += line_rows()
-    rows += named_model_rows()
-    rows += ec50_curve_rows()
+    if arguments.full:
+        try:
+            chosen = chosen_designs(arguments.designs)
+        except ValueError as error:
+            parser.error(str(error))
+        rows = full_rows(chosen, null, checked)
+    else:
+        rows = core_rows(
+            null,
+            arguments.contrast_datasets,
+            checked,
+            arguments.vehicle_only_datasets,
+        )
     print("| check | reference | value | tolerance | result |")
     print("| --- | --- | --- | --- | --- |")
     for row in rows:

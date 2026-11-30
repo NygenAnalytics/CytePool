@@ -2096,9 +2096,9 @@ def dose_response(
     fold change, where the gate adjusts its p-values and puts any fold change inside
     the test. It is not the ANOVA pre-modelling test of NTP's and ETAP's rule sets, a
     test of the data set that at least one gene must pass before the set is analysed
-    further. With 2 replicates per dose, a cell type of 1,000 null genes had a gene
-    pass the default gate at 5% FDR in 10% to 16% of simulated series, against 7%
-    with 3 replicates
+    further. In simulated series where no gene responds, a cell type of 1,000 genes
+    had a gene pass the default gate at 5% FDR in 10.9% to 17.3% of series with 2
+    replicates per dose, 6.6% to 9.6% with 3 and 5.3% to 7.4% with 4
     (https://docs.nygen.io/CytePool/statistics/dose-response#dose-response-gate):
     :func:`~cytepool.permutation_check` runs the gate again with the doses permuted
     and tests whether the true doses pass more genes.

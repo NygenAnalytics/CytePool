@@ -73,8 +73,8 @@ Usage:
 ``--benchmark`` times ``dose_response`` with each of the three tests on 20,000 genes x
 24 profiles, the vehicle and 7 doses x 3, and on 20,000 genes with the vehicle and 3
 doses x 3, against the target of 1 ms per gene on 2 threads, beside the default tests,
-with the ordinary least squares fit of 20,000 genes x 200 samples of
-``linear_models.py --benchmark`` as the baseline.
+with the weighted fit of 20,000 genes x 200 samples of ``linear_models.py
+--benchmark`` as the baseline.
 """
 
 import argparse
@@ -1830,10 +1830,12 @@ def write_fixtures(
 
 def benchmark() -> None:
     """dose_response with each multiple contrast test against the default tests, with
-    the ordinary least squares fit of 20,000 genes x 200 samples as the baseline."""
+    the weighted fit of 20,000 genes x 200 samples as the baseline, as
+    multiple_contrast_tests.py and dose_gate.py time it."""
     rng = np.random.default_rng(1)
     y = rng.normal(size=(200, 20_000))
     x = np.column_stack([np.ones(200), rng.normal(size=(200, 3))])
+    weights = np.exp(rng.normal(0.0, 0.5, y.shape))
 
     def timed(run: Any) -> float:
         run()
@@ -1844,9 +1846,10 @@ def benchmark() -> None:
             times.append(time.perf_counter() - start)
         return float(np.median(times))
 
-    baseline = timed(lambda: fit_linear_model(y, x))
+    baseline = timed(lambda: fit_linear_model(y, x, weights=weights))
     print(
-        f"Baseline: ordinary least squares, 20,000 genes x 200 samples, {baseline:.3f} s"
+        f"Baseline: weighted fit_linear_model, 20,000 genes x 200 samples, "
+        f"{baseline:.3f} s"
     )
     print(
         "| design | tests | seconds | ms per gene, beyond the default tests | baselines |"
