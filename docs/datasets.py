@@ -2,8 +2,10 @@
 
 Several pages read the same data: a simulated single-cell study (its cells, and the
 cube pooled from them), a simulated bulk RNA-seq experiment, six simulated cohorts of
-one disease, the published interferon-beta stimulation of Kang et al. (2018), and the
-MSigDB Hallmark gene set of the interferon-alpha response. This script makes them
+one disease, a simulated dose series, the published interferon-beta stimulation of
+Kang et al. (2018), the MSigDB Hallmark gene set of the interferon-alpha response, the
+published livers of mice dosed with TCDD of Nault et al. (2022, 2023), and the Gene
+Ontology's biological processes of mouse genes. This script makes them
 deterministically into a cache outside the repository and records, for each, where it
 comes from, its licence, how to cite it, the SHA-256 of every file it downloads, and
 what it must contain: the fingerprint of every cube it writes and the digest of every
@@ -25,7 +27,10 @@ The cache is ``CYTEPOOL_DOCS_DATA``, else ``cytepool-docs`` under ``XDG_CACHE_HO
 or ``~/.cache``. The GEO files of Kang et al. (2018) are those that
 ``validation/interferon_stimulated_pbmcs.py`` downloads, with the same checksums and
 in the same directory (``GSE96583_DATA``, else ``cytepool-validation/GSE96583`` under
-the same cache root), so a machine downloads them once.
+the same cache root), so a machine downloads them once; those of Nault et al. are
+``validation/tcdd_liver_dose_response.py``'s, in ``GSE184506_DATA``, else
+``cytepool-validation/GSE184506``. Pooling the 131,613 nuclei of ``nault2022_liver``
+holds their counts in memory, 4.5 GB at the peak.
 """
 
 import argparse
@@ -648,10 +653,448 @@ def hallmark_interferon_alpha(downloads: Path, output: Path) -> None:
     path.write_text(json.dumps(record, indent=1) + "\n")
 
 
+# Nault et al. (2022, 2023): GEO series GSE184506, the livers of mice dosed with TCDD.
+
+NAULT_GEO = "https://ftp.ncbi.nlm.nih.gov/geo/series/GSE184nnn/GSE184506/suppl/"
+NAULT_FILES = {  # the files and checksums of validation/tcdd_liver_dose_response.py
+    "GSE184506_RAW.tar": (
+        961_239_040,
+        "cb5c312a53708641f8012f9d2680e2cabda675bb837dff33cd0140ddf9a0c0f0",
+    ),
+    "GSE184506_metadata.txt.gz": (
+        14_115_580,
+        "88eadf104c0f0d0cbf8b69b93bc07712927fd5e1d85e4367c2c954112427e3b5",
+    ),
+}
+# Each liver's GEO sample and dose of TCDD in ug/kg, from GEO's series matrix of
+# 2026-11-30.
+NAULT_LIVERS = {
+    "L28": ("GSM5590429", 0.0),
+    "L29": ("GSM5590430", 0.0),
+    "L30": ("GSM5590431", 0.0),
+    "L32": ("GSM5590432", 0.01),
+    "L33": ("GSM5590433", 0.01),
+    "L35": ("GSM5590434", 0.03),
+    "L36": ("GSM5590435", 0.03),
+    "L37": ("GSM5590436", 0.1),
+    "L38": ("GSM5590437", 0.1),
+    "L39": ("GSM5590438", 0.1),
+    "L40": ("GSM5590439", 0.3),
+    "L41": ("GSM5590440", 0.3),
+    "L42": ("GSM5590441", 0.3),
+    "L43": ("GSM5590442", 1.0),
+    "L44": ("GSM5590443", 1.0),
+    "L45": ("GSM5590444", 1.0),
+    "L46": ("GSM5590445", 3.0),
+    "L48": ("GSM5590446", 3.0),
+    "L49": ("GSM5590447", 10.0),
+    "L50": ("GSM5590448", 10.0),
+    "L51": ("GSM5590449", 10.0),
+    "L52": ("GSM5590450", 30.0),
+    "L53": ("GSM5590451", 30.0),
+    "L54": ("GSM5590452", 30.0),
+}
+# The nuclei of each cell type that passed the authors' quality control.
+NAULT_CELL_TYPES = {
+    "Portal Hepatocytes": 57_284,
+    "Central Hepatocytes": 21_067,
+    "Macrophage": 17_306,
+    "Endothelial Cells": 15_822,
+    "Stellate Cells": 7_430,
+    "B Cells": 4_345,
+    "T Cells": 4_328,
+    "Cholangiocytes": 1_471,
+    "Neutrophils": 1_035,
+    "Plasmacytoid Dendritic Cells": 854,
+    "Portal Fibroblasts": 671,
+}
+NAULT_GENES = 31_053
+# The columns of the metadata that the cube reads.
+NAULT_COLUMNS = (
+    "NAME",
+    "orig.ident",
+    "nCount_RNA",
+    "nFeature_RNA",
+    "Dose",
+    "Library_batch",
+    "Sequencing_batch",
+    "celltype",
+    "celltype.ontology",
+    "sex",
+)
+# The most counts and genes by which a nucleus's total count and genes detected in
+# GEO's matrices exceed the metadata's nCount_RNA and nFeature_RNA: the metadata's
+# totals leave out a few counts of 44% of the nuclei, at most 49 counts and 22 genes.
+NAULT_EXTRA_COUNTS, NAULT_EXTRA_GENES = 50, 25
+
+
+def nault2022_liver(downloads: Path, output: Path) -> None:
+    """Liver nuclei of 24 male mice dosed with TCDD (Nault et al. 2022, 2023).
+
+    C57BL/6 mice were gavaged with sesame oil or TCDD at 0.01 to 30 ug/kg every 4
+    days for 28 days, 2 or 3 per dose. The cube pools the 131,613 nuclei that passed
+    the authors' quality control, labelled with the authors' 11 cell types, into 24
+    samples (one per mouse) x 11 cell types x 31,053 genes, keyed by Ensembl id with
+    symbols, with the counts and the number of detecting nuclei. Every nucleus is
+    joined to the metadata by its liver and barcode, never by position.
+    """
+    cube = _nault_cube(
+        downloads / "GSE184506_RAW.tar",
+        downloads / "GSE184506_metadata.txt.gz",
+        NAULT_LIVERS,
+        NAULT_CELL_TYPES,
+    )
+    _require(cube.n_features == NAULT_GENES, f"the tar lists {NAULT_GENES:,} genes")
+    write_cube(cube, output / "nault2022_liver.cube.zarr", overwrite=True)
+
+
+def _nault_cube(
+    tar: Path,
+    metadata: Path,
+    livers: dict[str, tuple[str, float]],
+    cell_types: dict[str, int],
+) -> Cube:
+    """The cube of the nuclei that the metadata lists, from the matrices of the tar
+    of every liver in ``livers``, whose nuclei per cell type are ``cell_types``."""
+    nuclei = _nault_metadata(metadata)
+    with tarfile.open(tar) as archive:
+        members = {member.name for member in archive.getmembers()}
+        _require(
+            members
+            == {
+                f"{accession}_{liver}_{part}"
+                for liver, (accession, _) in livers.items()
+                for part in _TENX_FILES
+            },
+            f"the tar holds the barcodes, features and matrix of each of the "
+            f"{len(livers)} livers, named by GEO sample and liver, and nothing else",
+        )
+        features, barcodes = None, {}
+        for liver, (accession, _) in livers.items():
+            prefix = f"{accession}_{liver}_"
+            listed = _member_text(archive, prefix + "features.tsv.gz").splitlines()
+            if features is None:
+                features = listed
+            _require(listed == features, f"{liver} lists the other livers' features")
+            barcodes[liver] = _member_text(archive, prefix + "barcodes.tsv.gz").split()
+            _require(
+                len(set(barcodes[liver])) == len(barcodes[liver]),
+                f"the barcodes of {liver} are distinct",
+            )
+        assert features is not None
+        rows = [line.split("\t") for line in features]
+        _require(
+            {len(row) for row in rows} == {3}
+            and len({row[0] for row in rows}) == len(rows),
+            "the features file lists a distinct Ensembl id, a symbol and a type per gene",
+        )
+        joined = _join_nuclei(barcodes, nuclei, livers)
+        blocks, sample_labels, group_labels = [], [], []
+        for liver, (positions, matched) in joined.items():
+            accession = livers[liver][0]
+            member = archive.extractfile(f"{accession}_{liver}_matrix.mtx.gz")
+            assert member is not None
+            with member:
+                shape, entries = _matrix_market(member)
+            _require(
+                shape == (len(rows), len(barcodes[liver])),
+                f"the matrix of {liver} holds {len(rows):,} genes x its barcodes",
+            )
+            cells = _cells_from_entries(entries, shape[1], shape[0])
+            del entries
+            block = _take_rows(cells, positions)
+            del cells
+            totals = np.bincount(
+                np.repeat(np.arange(positions.size), np.diff(block["indptr"])),
+                weights=block["data"],
+                minlength=positions.size,
+            )
+            detected = np.diff(block["indptr"])
+            recorded_totals = np.array(
+                [float(nuclei["nCount_RNA"][r]) for r in matched]
+            )
+            recorded_genes = np.array(
+                [float(nuclei["nFeature_RNA"][r]) for r in matched]
+            )
+            _require(
+                bool(np.all(block["data"] > 0)),
+                f"the matrix of {liver} stores positive counts only",
+            )
+            extra_counts = totals - recorded_totals
+            extra_genes = detected - recorded_genes
+            _require(
+                bool(np.all((extra_counts >= 0) & (extra_counts <= NAULT_EXTRA_COUNTS)))
+                and bool(
+                    np.all((extra_genes >= 0) & (extra_genes <= NAULT_EXTRA_GENES))
+                ),
+                f"every nucleus of {liver} has at least the counts and genes the metadata "
+                f"records (nCount_RNA, nFeature_RNA), and at most {NAULT_EXTRA_COUNTS} "
+                f"counts and {NAULT_EXTRA_GENES} genes more",
+            )
+            blocks.append({**block, **_as_int32(block)})
+            sample_labels += [liver] * positions.size
+            group_labels += [nuclei["celltype"][r] for r in matched]
+    _require(
+        Counter(group_labels) == cell_types,
+        f"the nuclei per cell type are {cell_types}",
+    )
+    ontology = {}
+    for label, term in zip(
+        nuclei["celltype"], nuclei["celltype.ontology"], strict=True
+    ):
+        ontology.setdefault(label, set()).add(term)
+    _require(
+        all(len(terms) == 1 for terms in ontology.values()),
+        "each cell type has one Cell Ontology id",
+    )
+    first = {liver: int(matched[0]) for liver, (_, matched) in joined.items()}
+    return from_cells(
+        SimpleNamespace(**_stack(blocks, len(rows))),
+        sample_labels=sample_labels,
+        group_labels=group_labels,
+        samples={
+            "sample_id": list(livers),
+            "dose": [dose for _, dose in livers.values()],
+            "sex": [nuclei["sex"][first[liver]].lower() for liver in livers],
+            "library_batch": [
+                nuclei["Library_batch"][first[liver]] for liver in livers
+            ],
+            "sequencing_batch": [
+                nuclei["Sequencing_batch"][first[liver]] for liver in livers
+            ],
+            "geo_accession": [accession for accession, _ in livers.values()],
+        },
+        groups={
+            "group_id": list(cell_types),
+            "cell_ontology_id": [next(iter(ontology[c])) for c in cell_types],
+        },
+        features={"feature_id": [r[0] for r in rows], "symbol": [r[1] for r in rows]},
+        layers=["counts", "detected"],
+        source={
+            "dataset": "GEO series GSE184506 (Nault et al. 2022, 2023)",
+            "doi": "10.1093/toxsci/kfac109",
+            "files": {
+                name: f"sha256:{checksum}"
+                for name, (_, checksum) in NAULT_FILES.items()
+            },
+            "cells": "the nuclei of GSE184506_metadata.txt.gz, which passed the "
+            "authors' quality control, each joined to its liver's barcode",
+            "samples": "the mice, by liver id (orig.ident)",
+            "groups": "the metadata's celltype column",
+            "prepared_by": "docs/datasets.py",
+        },
+    )
+
+
+# The files of a 10x Genomics matrix in GEO's tar, after the sample's prefix.
+_TENX_FILES = ("barcodes.tsv.gz", "features.tsv.gz", "matrix.mtx.gz")
+
+
+def _member_text(archive: tarfile.TarFile, name: str) -> str:
+    """The text of a gzipped file of a tar."""
+    member = archive.extractfile(name)
+    _require(member is not None, f"{name} is a file of the tar")
+    assert member is not None
+    with member:
+        return gzip.decompress(member.read()).decode()
+
+
+def _nault_metadata(path: Path) -> dict[str, list[str]]:
+    """The columns of NAULT_COLUMNS of the metadata file, a Single Cell Portal table
+    whose second line gives the columns' types."""
+    with gzip.open(path, "rt") as text:
+        header = text.readline().rstrip("\n").split("\t")
+        kinds = text.readline().rstrip("\n").split("\t")
+        _require(
+            kinds[0] == "TYPE" and len(kinds) == len(header),
+            "the metadata's second line gives the type of each column",
+        )
+        _require(
+            set(NAULT_COLUMNS) <= set(header),
+            f"the metadata has the columns {', '.join(NAULT_COLUMNS)}",
+        )
+        positions = [header.index(column) for column in NAULT_COLUMNS]
+        columns: dict[str, list[str]] = {column: [] for column in NAULT_COLUMNS}
+        for line in text:
+            fields = line.rstrip("\n").split("\t")
+            _require(len(fields) == len(header), "each nucleus has a field per column")
+            for column, position in zip(NAULT_COLUMNS, positions, strict=True):
+                columns[column].append(fields[position])
+    return columns
+
+
+def _join_nuclei(
+    barcodes: dict[str, list[str]],
+    nuclei: dict[str, list[str]],
+    livers: dict[str, tuple[str, float]],
+) -> dict[str, tuple[np.ndarray, np.ndarray]]:
+    """For each liver, the positions of its barcodes that the metadata names and the
+    metadata row of each. A nucleus's name is its barcode without "-1", then "_" and
+    the index that the metadata gives its liver (orig.ident) in every name, which is
+    not the number of GEO's sample title: liver L32's nuclei end in "_4", its title
+    is "Sample 5_L32". Nothing is joined by position."""
+    index_of: dict[str, set[str]] = {}
+    for name, liver in zip(nuclei["NAME"], nuclei["orig.ident"], strict=True):
+        index_of.setdefault(f"L{liver}", set()).add(name.rsplit("_", 1)[-1])
+    _require(
+        set(index_of) == set(livers) == set(barcodes),
+        f"the metadata and the tar hold the livers {', '.join(livers)}",
+    )
+    indices = [next(iter(found)) for found in index_of.values()]
+    _require(
+        all(len(found) == 1 for found in index_of.values())
+        and len(set(indices)) == len(indices),
+        "the names of each liver's nuclei end in one index, each liver's its own",
+    )
+    row_of = {name: row for row, name in enumerate(nuclei["NAME"])}
+    _require(len(row_of) == len(nuclei["NAME"]), "the nuclei have distinct names")
+    joined, matched = {}, 0
+    for liver, (_, dose) in livers.items():
+        index = next(iter(index_of[liver]))
+        found = [row_of.get(f"{b.removesuffix('-1')}_{index}") for b in barcodes[liver]]
+        positions = np.array([p for p, row in enumerate(found) if row is not None])
+        rows = np.array([row for row in found if row is not None])
+        _require(rows.size > 0, f"some nuclei of {liver} are in the metadata")
+        for column in ("Dose", "Library_batch", "Sequencing_batch", "sex"):
+            _require(
+                len({nuclei[column][r] for r in rows}) == 1,
+                f"the nuclei of {liver} share one {column}",
+            )
+        recorded = float(nuclei["Dose"][rows[0]])
+        _require(
+            recorded == dose,
+            f"the metadata gives {liver} the dose of GEO's records, {dose:g} ug/kg, "
+            f"not {recorded:g}",
+        )
+        joined[liver] = (positions, rows)
+        matched += rows.size
+    _require(
+        matched == len(row_of),
+        "every nucleus of the metadata matches a barcode of its liver",
+    )
+    return joined
+
+
+def _as_int32(block: dict[str, Any]) -> dict[str, np.ndarray]:
+    """The counts and gene indices of a CSR block as int32, which halves their
+    memory; every count of GSE184506 is far below 2**31."""
+    _require(bool(np.all(block["data"] < 2**31)), "every count is below 2**31")
+    return {
+        "data": block["data"].astype(np.int32),
+        "indices": block["indices"].astype(np.int32),
+    }
+
+
+# The Gene Ontology, release 2026-08-05: biological processes of mouse genes.
+
+GO_RELEASE = "https://release.geneontology.org/2026-08-05/"
+GO_FILES = {
+    "MOUSE-mod.gaf.gz": (
+        GO_RELEASE + "annotations/gaf/MOUSE-mod.gaf.gz",
+        10_579_993,
+        "6cbefce3a2efd9862f102a2732e923fde525c8fa59a3e5ce22e8178c3ebb0093",
+    ),
+    "go-basic.obo": (
+        GO_RELEASE + "ontology/go-basic.obo",
+        32_227_785,
+        "b08d45b268b8c24ccb2513dbbbc7d4df9f6521c099b413f79eb31e06e0fa3bcc",
+    ),
+}
+
+
+def go_biological_process_mouse(downloads: Path, output: Path) -> None:
+    """The biological processes of the Gene Ontology for mouse genes, as GMT.
+
+    One set per term, named by its GO id with the term's name as its description,
+    of the mouse symbols that MGI annotates to it directly: annotations of aspect P,
+    without a NOT qualifier, of gene products other than protein complexes, as
+    ``validation/points_of_departure.py`` reads rat genes. Annotations to a term's
+    alternative id count for the term.
+    """
+    terms = _go_terms(downloads / "go-basic.obo")
+    sets = _go_biological_processes(downloads / "MOUSE-mod.gaf.gz", terms)
+    lines = [
+        "\t".join([term, terms.names[term], *sorted(genes)])
+        for term, genes in sorted(sets.items())
+    ]
+    (output / "go_biological_process_mouse.gmt").write_text("\n".join(lines) + "\n")
+
+
+@dataclass(frozen=True)
+class GoTerms:
+    """The terms of an OBO file: each term's name, the term of each alternative id,
+    and the obsolete terms."""
+
+    names: dict[str, str]
+    alternatives: dict[str, str]
+    obsolete: set[str]
+
+
+def _go_terms(path: Path) -> GoTerms:
+    names: dict[str, str] = {}
+    alternatives: dict[str, str] = {}
+    obsolete: set[str] = set()
+    term: str | None = None
+    in_term = False
+    for line in path.read_text().splitlines():
+        if line.startswith("["):
+            in_term, term = line == "[Term]", None
+            continue
+        if not in_term or ": " not in line:
+            continue
+        key, value = line.split(": ", 1)
+        if key == "id":
+            term = value
+        elif key == "name" and term is not None:
+            names[term] = value
+        elif key == "alt_id" and term is not None:
+            alternatives[value] = term
+        elif key == "is_obsolete" and value == "true" and term is not None:
+            obsolete.add(term)
+    _require(bool(names), f"{path.name} lists terms with names")
+    return GoTerms(names, alternatives, obsolete)
+
+
+def _go_biological_processes(path: Path, terms: GoTerms) -> dict[str, set[str]]:
+    """Each biological process's genes in a GAF file: rows of aspect P whose
+    qualifier holds no NOT and whose gene product is not a protein complex, the term
+    of an alternative id taken for it; a term the OBO file does not list, or lists
+    as obsolete, stops the build."""
+    sets: dict[str, set[str]] = {}
+    with gzip.open(path, "rt") as text:
+        for line in text:
+            if line.startswith("!"):
+                continue
+            fields = line.rstrip("\n").split("\t")
+            _require(
+                len(fields) >= 15, f"each row of {path.name} has 15 columns or more"
+            )
+            if (
+                fields[8] != "P"
+                or "NOT" in fields[3].split("|")
+                or fields[11] == "protein_complex"
+            ):
+                continue
+            term = terms.alternatives.get(fields[4], fields[4])
+            _require(
+                term in terms.names and term not in terms.obsolete,
+                f"{path.name} annotates genes to {fields[4]}, which the ontology does "
+                "not list as a current term",
+            )
+            sets.setdefault(term, set()).add(fields[2])
+    _require(bool(sets), f"{path.name} annotates genes to biological processes")
+    return sets
+
+
 GEO_TERMS = (
     "NCBI places no restrictions on the use or distribution of the GEO data; some "
     "submitters may claim patent, copyright or other rights in the data they "
     "submitted (https://www.ncbi.nlm.nih.gov/geo/info/disclaimer.html)"
+)
+GO_TERMS = (
+    'Creative Commons Attribution 4.0 Unported: "Gene Ontology Consortium data and '
+    "data products are licensed under the Creative Commons Attribution 4.0 Unported "
+    'License" (https://geneontology.org/docs/go-citation-policy/)'
 )
 MSIGDB_TERMS = (
     "Creative Commons Attribution 4.0 International (MSigDB v2022.1 and above); the "
@@ -775,6 +1218,46 @@ DATASETS = {
             },
             build=hallmark_interferon_alpha,
         ),
+        Dataset(
+            id="nault2022_liver",
+            title="Liver nuclei of TCDD-dosed mice (Nault et al. 2022, 2023)",
+            description="24 male mice (the vehicle and 8 doses of TCDD from 0.01 to "
+            "30 ug/kg, 2 or 3 mice each) x 11 cell types x 31,053 genes, from 131,613 "
+            "nuclei; a download of 975 MB",
+            source="GEO series GSE184506, "
+            "https://www.ncbi.nlm.nih.gov/geo/query/acc.cgi?acc=GSE184506",
+            licence=GEO_TERMS,
+            citation="nault2023",
+            files={
+                "nault2022_liver.cube.zarr": "sha256:"
+                "06656af2703a554a433910957deec67c1bc930c85d7a51d0a416c30b7fd42167",
+            },
+            build=nault2022_liver,
+            downloads={
+                name: Download(NAULT_GEO + name, size, checksum)
+                for name, (size, checksum) in NAULT_FILES.items()
+            },
+        ),
+        Dataset(
+            id="go_biological_process_mouse",
+            title="Gene Ontology biological processes of mouse genes",
+            description="each biological process of the Gene Ontology with the mouse "
+            "genes annotated to it directly, as GMT, release 2026-08-05",
+            source="the Gene Ontology's release of 2026-08-05: MGI's annotations "
+            "(MOUSE-mod.gaf.gz) and the ontology (go-basic.obo), "
+            "https://release.geneontology.org/2026-08-05/",
+            licence=GO_TERMS,
+            citation="geneontology2026",
+            files={
+                "go_biological_process_mouse.gmt": "sha256:"
+                "b8b32fd6a1fd29f7422cea8bf1cd8af74bbf5e96902d85f51c1e7a0a3aa6b3a0",
+            },
+            build=go_biological_process_mouse,
+            downloads={
+                name: Download(url, size, checksum)
+                for name, (url, size, checksum) in GO_FILES.items()
+            },
+        ),
     )
 }
 
@@ -797,14 +1280,17 @@ def data_directory() -> Path:
 
 
 def download_directory(dataset: Dataset) -> Path:
-    """Where the downloads of a dataset are kept: for GEO's files, the directory of
-    the validation script, so that a machine downloads them once."""
-    if dataset.id == "kang2018":
-        configured = os.environ.get("GSE96583_DATA")
+    """Where the downloads of a dataset are kept: for the files of GEO series
+    GSE96583 and GSE184506, the directory of the validation script that reads them,
+    so that a machine downloads them once."""
+    shared = {"kang2018": "GSE96583", "nault2022_liver": "GSE184506"}
+    if dataset.id in shared:
+        series = shared[dataset.id]
+        configured = os.environ.get(f"{series}_DATA")
         directory = (
             Path(configured).expanduser()
             if configured
-            else cache_root() / "cytepool-validation" / "GSE96583"
+            else cache_root() / "cytepool-validation" / series
         )
     else:
         directory = data_directory() / "downloads" / dataset.id
@@ -843,7 +1329,11 @@ def fetch(dataset: Dataset) -> Path:
             continue
         print(f"downloading {download.url} ({download.size:,} bytes)", flush=True)
         partial = path.with_name(path.name + ".part")
-        with urllib.request.urlopen(download.url, timeout=120) as response:
+        # The Gene Ontology's server refuses urllib's own client name.
+        request = urllib.request.Request(
+            download.url, headers={"User-Agent": "cytepool-docs"}
+        )
+        with urllib.request.urlopen(request, timeout=600) as response:
             with partial.open("wb") as file:
                 shutil.copyfileobj(response, file, 1 << 20)
         found = sha256(partial)
