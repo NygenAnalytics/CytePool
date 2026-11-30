@@ -215,6 +215,7 @@ from ._options import (
     positive_integer,
     real_number,
 )
+from ._sample_scores import VALUE_KINDS
 from ._ranked_genes import (
     gene_set_collection,
     matched_positions,
@@ -2480,10 +2481,11 @@ def plot_dose_response(
         )
     scale = "" if axis.scale == "linear" else ", log10 axis"
     ax.set_xlabel(f"Dose ({axis.unit}{scale})")
+    scores = result.provenance["scores"]
     ax.set_ylabel(
         "log2 fold change from the vehicle"
-        if change == "log2_fold_change"
-        else "Change in score from the vehicle"
+        if scores is None
+        else VALUE_KINDS[scores["type"]].change_label
     )
     _legend(ax, handles, inside=True)
     return ax

@@ -252,7 +252,13 @@ from ._rule_sets import (
     passes_prefilter,
 )
 from ._run_environment import RunTimes, computing_environment
-from ._sample_scores import SampleScores, contrast_table, fit_scores, sample_scores
+from ._sample_scores import (
+    VALUE_KINDS,
+    SampleScores,
+    contrast_table,
+    fit_scores,
+    sample_scores,
+)
 from .activity import Activities
 from .benchmark_responses import BenchmarkResponse
 from .candidate_shapes import BETA_SCALE_FACTOR, CandidateShapes
@@ -389,11 +395,14 @@ _BEST = "best"
 AKAIKE = "akaike"
 AVERAGING = (AKAIKE,)
 """How curves are averaged over a set's models: by their Akaike weights."""
-# The columns that name the features of a table: a cube's genes, or the gene sets or
-# sources of scores.
-_ID_COLUMNS = ("feature_id", "symbol", "gene_set", "source")
-# What the id column of a table names, in messages and printouts.
-_NOUNS = {"feature_id": "gene", "gene_set": "gene set", "source": "source"}
+# What the id column of a table names, in messages and printouts: a cube's genes, or
+# the gene sets, sources or cell types of values of samples.
+_NOUNS = {
+    "feature_id": "gene",
+    **{kind.id_column: kind.noun for kind in VALUE_KINDS.values()},
+}
+# The columns that name the rows of a table.
+_ID_COLUMNS = ("feature_id", "symbol", *list(_NOUNS)[1:])
 # The numbers of a cell type's fit that the summary reports.
 _FIT_NUMBERS = ("n_features_tested", "df_residual", "df_prior")
 # Of two tests of the same hypothesis in a cell type, the first of this order runs
@@ -1019,8 +1028,8 @@ class DoseResponseResult:
             group: A cell type that was tested; it may be left out when one cell
                 type was checked.
 
-        A result of scores has no such fit: its tables and :meth:`curve` give the
-        tests of the scores, and :func:`~cytepool.limma` tests a contrast of them.
+        A result of scores or of the composition of cell types has no such fit: its
+        tables and :meth:`curve` give the tests of its values.
 
         Raises:
             ValueError: If ``group`` is left out and several cell types were
@@ -1033,10 +1042,17 @@ class DoseResponseResult:
         self._tested(group)
         found = self._fits[group]
         if isinstance(found, ModeratedFit):
+            kind = VALUE_KINDS[self.provenance["scores"]["type"]]
+            tested = (
+                f"{kind.description}, whose values are their own: the tables and "
+                "curve() give their tests"
+                if kind.rows_are_cell_types
+                else "scores, whose values are their own: the tables, curve() and "
+                "limma give their tests"
+            )
             raise ValueError(
                 "fit() computes the fit of a cube's cell type again, with voom's "
-                "values and weights, and this result tests scores, whose values are "
-                "their own: the tables, curve() and limma give their tests"
+                f"values and weights, and this result tests {tested}"
             )
         return found.fit(group)
 
@@ -1584,7 +1600,7 @@ class DoseResponseResult:
         found = self._fits[group]
         if isinstance(found, ModeratedFit):
             record = self.provenance["scores"]
-            column = "gene_set" if record["type"] == "PathwayScores" else "source"
+            column = VALUE_KINDS[record["type"]].id_column
             return Table({column: text_column(record["names"])}), found
         fit = found.fit(group)
         return fit.features, fit.moderated
@@ -1640,16 +1656,19 @@ class DoseResponseResult:
         direction = settings.get("direction")
         side = "" if direction is None else f"; one-sided, {direction}"
         scores = record.get("scores")
-        noun = "gene"
-        if scores is not None:
-            noun = "gene set" if scores["type"] == "PathwayScores" else "source"
+        kind = None if scores is None else VALUE_KINDS[scores["type"]]
+        noun = "gene" if kind is None else kind.noun
+        checked = (
+            f"{n_groups:,} cell type{'' if n_groups == 1 else 's'}, {tested:,} tested"
+        )
+        if kind is not None and kind.rows_are_cell_types:
+            checked = kind.description
         lines = [
-            f"DoseResponseResult ({record['method']}): {n_groups:,} cell "
-            f"type{'' if n_groups == 1 else 's'}, {tested:,} tested; tests: "
+            f"DoseResponseResult ({record['method']}): {checked}; tests: "
             + ", ".join(self.tests)
             + side,
             dose,
-            "  gate: " + gate_text(settings["gate"]),
+            "  gate: " + gate_text(settings["gate"], _gate_rows(scores)),
         ]
         if settings.get("models") is not None:
             averaged = (
@@ -1984,7 +2003,7 @@ def _mcp_notes(record: Mapping[str, Any], treated: int) -> list[str]:
 
 
 def dose_response(
-    data: Cube | PathwayScores | Activities,
+    data: Cube | PathwayScores | Activities | SampleScores,
     design: Design,
     *,
     dose: DoseAxis,
@@ -2403,16 +2422,16 @@ def dose_response(
         )
     # The seed is checked whatever the tests, and recorded when one draws on it.
     seed = recorded_seed(rng)
-    scores = (
-        sample_scores(data, "dose_response")
-        if isinstance(data, PathwayScores | Activities)
-        else None
-    )
+    scores: SampleScores | None = None
+    if isinstance(data, SampleScores):
+        scores = data  # the values composition_dose_response computed
+    elif isinstance(data, PathwayScores | Activities):
+        scores = sample_scores(data, "dose_response")
     if scores is None:
         method = _analysis_name(analysis, design)
         _check_options(method, options)
     else:
-        _score_options(analysis, options, asked)
+        _score_options(analysis, options, asked, scores.kind.rows_are_cell_types)
         method = _LIMMA
     if named and options.get("contrast_standard_errors") == "limma":
         raise ValueError(
@@ -2432,7 +2451,9 @@ def dose_response(
         design,
         scores is not None,
     )
-    model_set, variance = _curve_settings(models, variance, method, design)
+    model_set, variance = _curve_settings(
+        models, variance, method, design, "gene" if scores is None else scores.kind.noun
+    )
     responses, flag_sets = _benchmark_settings(
         bmr, flags, selection, model_set, variance
     )
@@ -2598,9 +2619,11 @@ def dose_response(
             if modelled is not None:
                 genes, curve_fits, rule_doses = modelled
                 curves[group], doses_of[group] = (genes, curve_fits), rule_doses
-    _adjust_across_groups(fits, (*splines.tests, *named))
+    if scores is None or not scores.kind.rows_are_cell_types:
+        # The cell types of the composition are the rows of one group's tables.
+        _adjust_across_groups(fits, (*splines.tests, *named))
     return _result(
-        data,
+        source,
         design,
         report,
         model,
@@ -2699,12 +2722,25 @@ def _direction_setting(direction: Any, given: list[str] | None) -> str | None:
 
 
 def _score_options(
-    analysis: Any, options: Mapping[str, Any], gate: Mapping[str, Any]
+    analysis: Any,
+    options: Mapping[str, Any],
+    gate: Mapping[str, Any],
+    cell_types: bool,
 ) -> None:
-    """Refuse an analysis, options and a gate that scores do not take: scores are
-    fitted as limma fits them, with its options ``trend`` and ``robust``, and have no
-    fold change; ``n_threads`` is checked here, since the fit does not read it."""
+    """Refuse an analysis, options and a gate that values of samples do not take:
+    they are fitted as limma fits scores, with its options ``trend`` and ``robust``,
+    and take no fold change; ``n_threads`` is checked here, since the fit does not
+    read it. ``cell_types`` says that the values are the composition of cell types,
+    whose changes are in log2 units."""
     if gate["test"] == EACH_DOSE:
+        if cell_types:
+            raise ValueError(
+                "a gate with a fold change runs TREAT on the fit of a cube's cell "
+                "type, which dose_response computes for genes, not for the "
+                "composition of cell types; gate on a test without a fold change, "
+                "and read the size of each cell type's change from its benchmark "
+                "doses, with models and bmr"
+            )
         raise ValueError(
             "a gate with a fold change tests each dose's log2 fold change against it "
             "by TREAT, and scores have no fold change: their changes are in the "
@@ -2955,10 +2991,11 @@ def _check_options(method: str, options: Mapping[str, Any]) -> None:
 
 
 def _curve_settings(
-    models: Any, variance: Any, method: str, design: Any
+    models: Any, variance: Any, method: str, design: Any, noun: str
 ) -> tuple[str | None, str]:
     """The model set of the curves and their variance mode, refused before anything
-    runs when they do not suit each other, the analysis or the design."""
+    runs when they do not suit each other, the analysis or the design; ``noun`` names
+    a row of the tables, such as "gene"."""
     reject_masked(models, "models")
     reject_masked(variance, "variance")
     mode = checked_choice(variance, "variance", VARIANCES)
@@ -2980,10 +3017,10 @@ def _curve_settings(
     others = list(design.terms) if isinstance(design, Design) else []
     if mode == CONSTANT and others:
         raise ValueError(
-            "variance='constant' refits each gene's values against dose alone, as "
+            f"variance='constant' refits each {noun}'s values against dose alone, as "
             f"BMDS does, which would leave out the design's other terms "
             f"({quoted(others)}); use variance='weighted' or 'moderated', which fit "
-            "the dose-group means of each cell type's fit, adjusted for them"
+            "the dose-group means of the fit, adjusted for them"
         )
     return model_set, mode
 
@@ -3593,17 +3630,18 @@ def _fit_scores(
     options: Mapping[str, Any],
     extra_contrasts: Mapping[str, npt.NDArray[np.float64]],
 ) -> _CellTypeFit:
-    """Fit the scores of a cell type to its dose groups as limma fits scores, and run
-    its tests, as contrasts of the fit, with the contrasts its curves need besides.
+    """Fit the values of samples of a group to its dose groups as limma fits scores,
+    and run its tests, as contrasts of the fit, with the contrasts its curves need
+    besides.
 
-    ``samples`` are the cell type's rows of the check's sample table, whose used
-    samples are fitted: the columns of the model of the dose groups that R's
-    ``qr()`` keeps on their rows, without weights, moderated across the scores.
+    ``samples`` are the group's rows of the check's sample table, whose used samples
+    are fitted: the columns of the model of the dose groups that R's ``qr()`` keeps
+    on their rows, without weights, moderated across the values.
 
-    A score whose residuals are rounding errors, as those of a score that does not
-    vary within its dose groups, is fitted as a missing score, with the reason in
-    the record: limma would test its rounding noise, and its variance near 0 would
-    pull the prior of every other score towards 0.
+    A value whose residuals are rounding errors, as those of a score that does not
+    vary within its dose groups, is fitted as missing, with the reason in the
+    record: limma would test its rounding noise, and its variance near 0 would pull
+    the prior of every other value towards 0.
     """
     group = str(samples["group_id"][0])
     sample_ids, values, doses = _used_scores(scores, samples)
@@ -3627,8 +3665,8 @@ def _fit_scores(
             return _CellTypeFit(
                 group,
                 INFERENTIAL,
-                "no score varies beyond what the model of the dose groups fits: "
-                "their residuals are rounding errors, so none can be tested",
+                f"no {scores.kind.one} varies beyond what the model of the dose groups "
+                "fits: their residuals are rounding errors, so none can be tested",
                 comparison,
             )
         values = np.where(flat, np.nan, values)
@@ -3955,7 +3993,7 @@ def _cell_type_curves(
             if curve_data.variance == CONSTANT
             else "the samples it has cannot estimate every dose group"
         )
-        # Scores fitted as missing, whose residuals were rounding errors, say so.
+        # Values fitted as missing, whose residuals were rounding errors, say so.
         untested = fit.record.get("fit", {}).get("scores_not_tested", {})
         record["left_out"] = {
             name: untested.get(name, incomplete)
@@ -4091,10 +4129,11 @@ def _curve_data(
         assert fit.stage is not None and fit.comparison is not None
         found = fit.stage
         if variance == CONSTANT:
+            noun = _NOUNS[_id_column(found.features)]
             return (
                 _constant_variance_data(found.doses, found.values),
                 found.features,
-                "each gene's values in the cell type's fit, against the samples' doses",
+                f"each {noun}'s values in the fit, against the samples' doses",
             )
         comparison = fit.comparison
         estimates = _dose_group_estimates(
@@ -4118,13 +4157,13 @@ def _curve_data(
             f"with the {'residual' if weighted else 'moderated'} variance",
         )
     if isinstance(data, SampleScores):
-        # A cell type of scores that supports only description: the scores of its
+        # Values of samples whose group supports only description: the values of its
         # samples, under constant variance.
         _, held, doses = _used_scores(data, report.samples.filter(group_id=fit.group))
         return (
             _constant_variance_data(doses, held),
             Table({data.id_column: data.ids}),
-            "each score of the samples, without lack-of-fit tests",
+            f"each {data.kind.noun}'s values of the samples, without lack-of-fit tests",
         )
     assert model is not None  # built when a cell type supports description
     defaults = {
@@ -4311,7 +4350,7 @@ def used_samples(
 
 
 def _result(
-    data: Cube | PathwayScores | Activities,
+    source: Cube | SampleScores,
     design: Design,
     report: DoseDesignReport,
     model: Design | None,
@@ -4349,20 +4388,10 @@ def _result(
     check = report.settings
     analysis = next((fit.record["analysis"] for fit in fits if fit.record), None)
     cube: dict[str, Any] | None
-    if isinstance(data, Cube):
-        cube, scores, layer = cube_record(data), None, COUNTS_LAYER
+    if isinstance(source, Cube):
+        cube, scores, layer = cube_record(source), None, COUNTS_LAYER
     else:
-        found = data.provenance
-        cube, layer = (None if found is None else found["cube"]), None
-        names = (
-            list(data.gene_sets) if isinstance(data, PathwayScores) else data.sources
-        )
-        scores = {
-            "type": type(data).__name__,
-            "method": data.method,
-            "settings": dict(data.settings),
-            "names": list(names),
-        }
+        cube, scores, layer = source.cube, source.record, None
     model_record = None
     if model is not None:
         columns = model.columns
@@ -4402,7 +4431,7 @@ def _result(
         "design": model_record,
         "settings": settings,
         "analysis_settings": analysis,
-        "gate_adjustment": _gate_adjustment(gate),
+        "gate_adjustment": _gate_adjustment(gate, _gate_rows(scores)),
         "tests": [*splines.tests, *named],
         "curves": (
             fitter_settings(MODELS)
@@ -4450,8 +4479,8 @@ def _result(
         provenance,
         curves=curves,
         benchmark_doses=doses_of,
-        cube=data if isinstance(data, Cube) else None,
-        design=design if isinstance(data, Cube) else None,
+        cube=source if isinstance(source, Cube) else None,
+        design=design if isinstance(source, Cube) else None,
     )
 
 
@@ -4795,19 +4824,29 @@ def axis_text(axis: DoseAxis, basis: Mapping[str, Any] | None) -> str:
     )
 
 
-def gate_text(gate: Mapping[str, Any]) -> str:
+def gate_text(gate: Mapping[str, Any], rows: str = "within each cell type") -> str:
     """The gate in words, as printouts give it: its test, its adjustments for
-    multiple testing and its level."""
+    multiple testing and its level; ``rows`` says over which rows Benjamini-Hochberg
+    adjusts, "over the cell types" for the composition of cell types."""
     if gate["fold_change"] is None:
         test = f"{gate['test']} test"
     else:
         test = f"TREAT beyond {gate['fold_change']:g}-fold at each dose"
-    return f"{test}, {_gate_adjustment(gate)}, at {100.0 * gate['fdr']:g}% FDR"
+    return f"{test}, {_gate_adjustment(gate, rows)}, at {100.0 * gate['fdr']:g}% FDR"
 
 
-def _gate_adjustment(gate: Mapping[str, Any]) -> str:
+def _gate_rows(scores: Mapping[str, Any] | None) -> str:
+    """Over which rows the gate's Benjamini-Hochberg adjusts, given a result's record
+    of its values of samples: the genes or scores within each cell type, or the cell
+    types of a composition."""
+    if scores is not None and VALUE_KINDS[scores["type"]].rows_are_cell_types:
+        return "over the cell types"
+    return "within each cell type"
+
+
+def _gate_adjustment(gate: Mapping[str, Any], rows: str) -> str:
     """The gate's adjustments for multiple testing, in words."""
-    within = "Benjamini-Hochberg within each cell type"
+    within = f"Benjamini-Hochberg {rows}"
     if gate["fold_change"] is None:
         return within
     return f"Bonferroni over the cell type's doses, {within}"

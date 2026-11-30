@@ -1432,9 +1432,9 @@ def _checked_result(result: Any) -> str | None:
     if result.provenance.get("scores") is not None:
         raise ValueError(
             "points_of_departure rolls up the benchmark doses of a cube's genes, and "
-            "this result tests pathway scores or activities, whose curves are one "
-            "per gene set already; read their benchmark doses with "
-            "result.benchmark_doses(group)"
+            "this result tests pathway scores or activities, or the composition of "
+            "cell types, whose curves are one per gene set, source or cell type "
+            "already; read their benchmark doses with result.benchmark_doses(group)"
         )
     settings = result.settings
     rule_set: str | None = settings.get("rules")

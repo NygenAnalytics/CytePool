@@ -56,6 +56,7 @@ import numpy as np
 
 from ._messages import close_matches, listing
 from ._reruns import recorded_arguments
+from ._sample_scores import VALUE_KINDS
 from ._rule_sets import (
     ANOVA_FDR,
     BY_NAME,
@@ -268,11 +269,6 @@ _POINT_RULES = {
     "first_mode": "the first mode of the genes' BMDs",
     "lowest_consistent_response_dose": "the lowest consistent response dose",
 }
-# Each type of scores: what they are, and what one row of their tests is.
-_SCORES = {
-    "PathwayScores": ("gene-set scores", "gene set"),
-    "Activities": ("activities of a network's sources", "source"),
-}
 _SCORE_METHODS = {
     "gsva": "GSVA",
     "ssgsea": "ssGSEA",
@@ -308,6 +304,14 @@ def checked_extras(
         raise TypeError(
             "result must be a DoseResponseResult, from dose_response, got "
             f"{type(result).__name__}"
+        )
+    scores = result.provenance["scores"]
+    if scores is not None and VALUE_KINDS[scores["type"]].rows_are_cell_types:
+        raise ValueError(
+            "the dose-response records describe the analysis of pseudobulk profiles "
+            "of a cell type, and this result tests "
+            f"{VALUE_KINDS[scores['type']].description}, from composition_dose_response; "
+            "its tables, settings and provenance describe it"
         )
     if points_of_departure is not None:
         if not isinstance(points_of_departure, PointsOfDeparture):
@@ -489,7 +493,7 @@ def _has_cells(provenance: Mapping[str, Any]) -> bool:
 def _row_word(provenance: Mapping[str, Any]) -> str:
     """What a row of the tests is: a gene, or for scores a gene set or a source."""
     scores = provenance["scores"]
-    return "gene" if scores is None else _SCORES[scores["type"]][1]
+    return "gene" if scores is None else VALUE_KINDS[scores["type"]].noun
 
 
 def _random_effects(result: DoseResponseResult) -> list[str]:
@@ -500,7 +504,7 @@ def _random_effects(result: DoseResponseResult) -> list[str]:
 
 def _scores_text(scores: Mapping[str, Any]) -> str:
     """Scores tested in place of genes, in words."""
-    what = _SCORES[scores["type"]][0]
+    what = VALUE_KINDS[scores["type"]].description
     return (
         f"the {what} of one cell type's samples, by {_SCORE_METHODS[scores['method']]}"
     )

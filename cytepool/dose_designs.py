@@ -11,7 +11,8 @@ supports, and returns a :class:`~cytepool.DoseDesignReport`
    limma_voom: with at least ``min_cells`` cells there, when the cube records cells,
    some counts, and at least ``min_counts`` counts summed over all features. For the
    pathway scores or activities of one cell type's samples, a design sample enters
-   when the scores hold it with a score that is not missing.
+   when the scores hold it with a score that is not missing, and for the
+   composition of a cube's cell types, when it has cells.
    Filtering can leave a dose group without a sample in some cell types, as
    dreamlet's documentation warns for the time points of an ordered covariate
    (Hoffman et al. 2026).
@@ -440,7 +441,7 @@ class DoseDesignReport:
 
 
 def check_dose_design(
-    data: Cube | PathwayScores | Activities,
+    data: Cube | PathwayScores | Activities | SampleScores,
     design: Design,
     *,
     dose: DoseAxis,
@@ -592,7 +593,7 @@ def _checked_inputs(
     groups: Any,
 ) -> _Inputs:
     reject_masked(groups, "groups")
-    scored = isinstance(data, PathwayScores | Activities)
+    scored = isinstance(data, PathwayScores | Activities | SampleScores)
     if not scored and not isinstance(data, Cube):
         raise TypeError(
             "data must be a Cube, or the PathwayScores or Activities of the samples of "
@@ -623,7 +624,13 @@ def _checked_inputs(
     cube: Cube | None
     scores: SampleScores | None
     if scored:
-        cube, scores = None, sample_scores(data, "check_dose_design")
+        # composition_dose_response passes the values it computed from cell numbers.
+        scores = (
+            data
+            if isinstance(data, SampleScores)
+            else sample_scores(data, "check_dose_design")
+        )
+        cube = None
         _refuse_cube_options(groups, min_cells, min_counts)
         cells, counts, positions = None, None, []
         group_ids = [scores.group]
@@ -834,7 +841,7 @@ def _samples_of(inputs: _Inputs, k: int) -> _Samples:
     reasons = [
         ""
         if seen
-        else "every score of this sample is missing"
+        else scores.kind.missing
         if kept
         else "the scores do not hold this sample"
         for kept, seen in zip(held.tolist(), used.tolist(), strict=True)

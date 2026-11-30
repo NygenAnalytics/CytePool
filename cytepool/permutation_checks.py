@@ -556,8 +556,9 @@ class _Rerun:
         if result.provenance.get("scores") is not None:
             raise ValueError(
                 "permutation_check runs a cube's analysis again with the doses "
-                "permuted, and this result tests pathway scores or activities, which "
-                "it does not keep; check the genes of the cube they were scored from"
+                "permuted, and this result tests pathway scores or activities, or the "
+                "composition of cell types, which it does not keep; check the genes "
+                "of the cube they come from"
             )
         if cube is None or design is None:
             raise ValueError(
