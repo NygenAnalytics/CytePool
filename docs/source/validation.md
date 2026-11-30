@@ -2079,6 +2079,8 @@ RSCRIPT=$REF/r-dose/bin/Rscript DREAM_RSCRIPT=$REF/r-dream/bin/Rscript \
     python validation/dose_response_tests.py
 python validation/dose_response_tests.py --benchmark
 python validation/dose_response_calibration.py
+# The release grid, one design per container: --designs takes 3x2 to 9x4.
+python validation/dose_response_calibration.py --full --designs 9x4
 # limma and edgeR in the R environment above, DoseFinding, multcomp, mvtnorm and stageR in
 # that of the dose-response references, and variancePartition in dream's (below).
 DOSE_RSCRIPT=$REF/r-dose/bin/Rscript DREAM_RSCRIPT=$REF/r-dream/bin/Rscript \
