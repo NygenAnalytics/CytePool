@@ -1428,8 +1428,10 @@ def write_fixtures(found: list[Series], reference: dict) -> None:
 
 def benchmark() -> None:
     """dose_response against limma_voom with the dose-group F-test, 20,000 genes x 24
-    profiles x 11 cell types, with the ordinary least squares fit of 20,000 genes x
-    200 samples of linear_models.py's benchmark as the machine's baseline."""
+    profiles x 11 cell types, with the weighted fit of 20,000 genes x 200 samples of
+    linear_models.py's benchmark as the machine's baseline, as
+    multiple_contrast_tests.py and dose_gate.py time it, and the ordinary least
+    squares fit beside it."""
     from cytepool.stats.linear_models import fit_linear_model
 
     doses = [0.0, 0.01, 0.1, 0.3, 1.0, 3.0, 10.0, 30.0]
@@ -1454,14 +1456,19 @@ def benchmark() -> None:
     rng = np.random.default_rng(1)
     y = rng.normal(size=(200, 20_000))
     x = np.column_stack([np.ones(200), rng.normal(size=(200, 3))])
+    weights = np.exp(rng.normal(0.0, 0.5, y.shape))
 
     def ordinary() -> Any:
         return fit_linear_model(y, x)
+
+    def weighted() -> Any:
+        return fit_linear_model(y, x, weights=weights)
 
     timings = {}
     for name, run in (
         ("baseline", baseline),
         ("dose_response", tests),
+        ("weighted", weighted),
         ("ols", ordinary),
     ):
         run()
@@ -1480,7 +1487,12 @@ def benchmark() -> None:
         f"| dose_response, its four tests, 11 cell types | {timings['dose_response']:.2f} |"
     )
     print(
-        f"| fit_linear_model, 20,000 genes x 200 samples (baseline) | {timings['ols']:.3f} |"
+        "| weighted fit_linear_model, 20,000 genes x 200 samples (baseline) | "
+        f"{timings['weighted']:.3f} |"
+    )
+    print(
+        "| fit_linear_model by ordinary least squares, the same size | "
+        f"{timings['ols']:.3f} |"
     )
     print(f"ratio {timings['dose_response'] / timings['baseline']:.2f} (target 1.5)")
 
