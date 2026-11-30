@@ -433,45 +433,62 @@ def test_the_chapter_s_examples_of_averaged_curves_and_target_doses() -> None:
     printed = " ".join(repr(averaged).split())
     line = (
         "BMDs at a change of 0.584963: 127 within the doses, 1 below the lowest dose, "
-        "688 above the top dose, 1 not reached"
+        "689 not reached"
     )
     assert line in printed and f"`{line}`" in words
     assert "bootstrap bounds for 88 genes that pass the gate" in printed
     doses = namespace["doses"]
     best = namespace["result"].benchmark_doses("hepatocyte")
-    found = doses.bounded & np.isfinite(doses.bmd[0]) & np.isfinite(doses.bmdl[0])
+    row = [b.label for b in best.benchmark_responses].index("change of 0.584963")
+    gated = doses.bounded
+    found = gated & np.isfinite(doses.bmd[0]) & np.isfinite(doses.bmdl[0])
     assert (
-        f"Of the {int(doses.bounded.sum())} genes that pass the gate, {int(found.sum())} have an averaged BMD with both bounds"
-        in words
+        f"Of the {int(gated.sum())} genes that pass the gate, {int(found.sum())} have "
+        "an averaged BMD with both bounds" in words
     )
-    with np.errstate(divide="ignore"):
-        widths = [
-            np.log10(doses.bmdu[0][found] / doses.bmdl[0][found]),
-            np.log10(best.bmdu[1][found] / best.bmdl[1][found]),
-        ]
-    medians = [f"{np.median(w[np.isfinite(w)]):.2f}" for w in widths]
-    ratio = f"{np.median(doses.bmd[0][found] / best.bmd[1][found]):.2f}"
+    ratio = f"{np.median(doses.bmd[0][found] / best.bmd[row][found]):.2f}"
     assert f"a median of {ratio} times their best models' BMDs" in words
-    assert f"a median of {medians[0]} log10 units, against {medians[1]}" in words
     infinite = [
         int(np.isinf(doses.bmdu[0][found]).sum()),
-        int(np.isinf(best.bmdu[1][found]).sum()),
-    ]
-    assert f"with {infinite[0]} BMDUs infinite against {infinite[1]}" in words
-    truth = namespace["truth"]
-    ids = [doses.feature_ids[g] for g in np.flatnonzero(found)]
-    true = truth.benchmark_doses("hepatocyte", ids, log2_change=np.log2(1.5))
-    inside = np.isfinite(true) & (true >= 0.01) & (true <= 30)
-    held = [
-        int(np.sum((lower[inside] <= true[inside]) & (true[inside] <= upper[inside])))
-        for lower, upper in (
-            (doses.bmdl[0][found], doses.bmdu[0][found]),
-            (best.bmdl[1][found], best.bmdu[1][found]),
-        )
+        int(np.isinf(best.bmdu[row][found]).sum()),
     ]
     assert (
-        f"Of the {int(inside.sum())} of them whose true BMD lies within the doses, BMDL to BMDU holds it for {held[0]}, the best models' profile bounds for {held[1]}"
-        in words
+        f"{infinite[0]} of their BMDUs are infinite, against {infinite[1]} of the "
+        "best models'" in words
+    )
+    # The widths where both methods' bounds are closed.
+    with np.errstate(divide="ignore", invalid="ignore"):
+        widths = [
+            np.log10(doses.bmdu[0] / doses.bmdl[0]),
+            np.log10(best.bmdu[row] / best.bmdl[row]),
+        ]
+    closed = gated & np.isfinite(widths[0]) & np.isfinite(widths[1])
+    medians = [f"{np.median(w[closed]):.2f}" for w in widths]
+    assert (
+        f"for {int(closed.sum())} genes, the bootstrap bounds span a median of "
+        f"{medians[0]} log10 units, against {medians[1]}" in words
+    )
+    # Coverage over the gated genes whose true BMD lies within the doses, a gene
+    # without an averaged BMD counting as missing it.
+    truth = namespace["truth"]
+    true = truth.benchmark_doses(
+        "hepatocyte", list(doses.feature_ids), log2_change=np.log2(1.5)
+    )
+    inside = gated & np.isfinite(true) & (true >= 0.01) & (true <= 30)
+    with np.errstate(invalid="ignore"):
+        held = [
+            int(np.sum(((lower <= true) & (true <= upper))[inside]))
+            for lower, upper in (
+                (doses.bmdl[0], doses.bmdu[0]),
+                (best.bmdl[row], best.bmdu[row]),
+            )
+        ]
+    missing = int(np.sum(inside & ~np.isfinite(doses.bmd[0])))
+    assert (
+        f"Of the {int(inside.sum())} genes that pass the gate and whose true BMD lies "
+        f"within the doses, BMDL to BMDU holds it for {held[0]}, the {missing} without "
+        "an averaged BMD counting as missing it, and the best models' profile bounds "
+        f"for {held[1]}" in words
     )
     exec(next(b for b in blocks if "target_doses" in b), namespace)  # noqa: S102
     clinical, targets = namespace["clinical"], namespace["targets"]
@@ -490,6 +507,12 @@ def test_the_chapter_s_examples_of_averaged_curves_and_target_doses() -> None:
     assert (
         f"Of the {int(within.sum())} rises within the doses, {int(closed.sum())} have an interval closed at both ends"
         in words
+    )
+    falls = targets.status[1] == "within the doses"
+    assert set(targets.status[0][falls]) == {"not reached"}
+    assert (
+        f"none of the {int(falls.sum())} genes whose fall of 1 lies within the doses "
+        "reaches a rise there" in words
     )
 
 
