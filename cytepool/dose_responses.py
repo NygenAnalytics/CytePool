@@ -189,7 +189,7 @@ import zlib
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from types import MappingProxyType
-from typing import Any, NamedTuple, cast
+from typing import TYPE_CHECKING, Any, NamedTuple, cast
 
 import numpy as np
 import numpy.typing as npt
@@ -237,6 +237,7 @@ from ._rule_sets import (
     passes_anova_premodelling_test,
     passes_prefilter,
 )
+from ._run_environment import RunTimes, computing_environment
 from ._sample_scores import SampleScores, contrast_table, fit_scores, sample_scores
 from .activity import Activities
 from .benchmark_responses import BenchmarkResponse
@@ -261,8 +262,8 @@ from .stats._benchmark_dose_flags import checked_flag_sets
 from .stats._benchmark_dose_search import search_settings
 from .stats._dose_curve_models import curve_values, model_of
 from .stats._dose_curve_search import fitter_settings
-from .stats.distributions import t_ppf
 from .stats._mean_variance_trend import voom_log_cpm
+from .stats.distributions import t_ppf
 from .stats.dose_curves import (
     CONSTANT,
     VARIANCES,
@@ -302,6 +303,10 @@ from .stats.potency import (
 from .stats.smoothing import NaturalSplineBasis
 from .stats.trend_tests import williams_trend_test
 from .table import Table
+
+if TYPE_CHECKING:
+    from .permutation_checks import PermutationCheck
+    from .transcriptomic_points_of_departure import PointsOfDeparture
 
 __all__ = ["DoseResponseResult", "dose_response"]
 
@@ -845,7 +850,17 @@ class DoseResponseResult:
         with ``bmr``, ``benchmark_doses`` how BMDs and their bounds are searched. With
         ``rules``, each cell type's ``rule_set`` holds its status, the samples and
         doses it read, the dose levels ETAP's minimums left out, the genes kept, the
-        genes that pass each step and the seed of Williams' permutations.
+        genes that pass each step and the seed of Williams' permutations. Each cell
+        type's ``run_time`` gives the seconds of each of its stages that ran
+        (``linear_model``, which also computes the fit again for the multiple contrast
+        tests and the curves, ``multiple_contrast_tests``, ``gate``, which with a fold
+        change computes the fit again too, ``curves``, ``benchmark_doses`` and
+        ``rule_set``, which holds the rule set's curves and benchmark doses); the
+        provenance's ``run_time`` gives the start (``started_at``, UTC), the seconds of
+        the design check (``design_check``) and of the whole run (``total``); and
+        ``environment`` the computer that ran it: the operating system, the machine,
+        Python's implementation, llvmlite's version, numpy's BLAS and the instruction
+        sets numpy uses (``cpu_features``), and numba's threads.
         """
         record: dict[str, Any] = json.loads(self._record)
         return record
@@ -910,6 +925,11 @@ class DoseResponseResult:
         if found is not None:
             return found
         if name == RULE_SET:
+            if self.settings.get("rules") is None:
+                raise KeyError(
+                    "dose_response ran without a rule set, so no cell type has the "
+                    "table 'rule_set'; pass rules='ntp_2018' or 'etap_2024'"
+                )
             record = next(
                 e for e in self.provenance["groups"] if e["group_id"] == group
             )["rule_set"]
@@ -1478,7 +1498,7 @@ class DoseResponseResult:
         axis = self.dose
         tested = int(np.count_nonzero(self._summary["tested"]))
         n_groups = len(self._summary)
-        dose = "  dose: " + _axis_text(axis, settings["spline_basis"])
+        dose = "  dose: " + axis_text(axis, settings["spline_basis"])
         if LINEAR_TREND in self.tests:
             dose += f"; linear_trend slopes {_slope_unit(axis)}"
         direction = settings.get("direction")
@@ -1631,6 +1651,110 @@ class DoseResponseResult:
                 [found.get(row.setting, "") for row in rows]
             )
         return Table(columns)
+
+    def record(
+        self,
+        group: str | None = None,
+        *,
+        points_of_departure: "PointsOfDeparture | None" = None,
+        permutation_check: "PermutationCheck | None" = None,
+        study_conditions: Mapping[str, str] | None = None,
+    ) -> dict[str, Any]:
+        """Return the dose-response record of one cell type: what a reviewer needs to
+        judge its analysis and run it again, as a new dict that JSON writes.
+
+        The record answers the reporting items of OECD's module for benchmark-dose
+        analyses of omics data (OECD 2023, module 4.3, with items 4.1.4.2 and
+        4.1.5.3 on the covariance of samples and the effects model), keyed by their
+        numbers, with what the run did for each, or ``"NA"`` and the reason where a
+        step did not run. It adds what the module has no field for: the cells pooled
+        per profile, voom's weights, the moderation's prior and random effects; which
+        of the rules of the Regulatory Omics Data Analysis Framework (R-ODAF) the
+        genes the run selected meet; with ``rules``, the rule set's
+        settings, minimums and departures; the run time of each stage; and the
+        arguments that run the analysis again. A NaN is written as null, with its
+        status or reason beside it, and an infinity as ``"Inf"`` or ``"-Inf"``.
+        https://docs.nygen.io/CytePool/reference/dose-response-records lists every
+        key, and :func:`~cytepool.write_dose_response_records` writes the records of
+        every cell type with the tables behind them.
+
+        Args:
+            group: A cell type; it may be left out when one cell type was checked.
+            points_of_departure: The :class:`~cytepool.PointsOfDeparture` of this
+                result, for the items of gene sets and the cell type's points of
+                departure.
+            permutation_check: The :class:`~cytepool.PermutationCheck` of this
+                result, for how often its gate passes genes with the doses permuted.
+            study_conditions: What the samples cannot show, as the analyst states it:
+                text for any of ``"species"``, ``"strain"``, ``"sex"``, ``"age"``,
+                ``"route"``, ``"exposure"`` and ``"tissue"``; under
+                ``rules="etap_2024"`` each is set beside ETAP's study conditions.
+
+        Returns:
+            A dict with the keys ``format``, ``format_version``, ``group_id``,
+            ``status``, ``tested``, ``reason``, ``scope``, ``oecd_2023``,
+            ``pseudobulk``, ``r_odaf``, ``rule_set``, ``permutation_check``,
+            ``results``, ``run_time``, ``rerun`` and ``study_conditions``. The items
+            are in ``record["oecd_2023"]["items"]``, by number: each holds ``item``,
+            its title, and ``report``, or ``report`` ``"NA"`` with a ``reason``.
+
+        Raises:
+            TypeError: If an argument has the wrong type.
+            ValueError: If ``group`` is left out and several cell types were checked,
+                ``points_of_departure`` or ``permutation_check`` come from another
+                run, or ``study_conditions`` names an unknown key.
+            KeyError: If the cell type was not checked.
+        """
+        # The records module reads this one's results, so it is imported here.
+        from ._dose_response_records import checked_extras, dose_response_record
+
+        stated = checked_extras(
+            self, points_of_departure, permutation_check, study_conditions
+        )
+        return dose_response_record(
+            self,
+            self._group(group),
+            points_of_departure=points_of_departure,
+            permutation_check=permutation_check,
+            study_conditions=stated,
+        )
+
+    def methods_text(
+        self,
+        *,
+        points_of_departure: "PointsOfDeparture | None" = None,
+        permutation_check: "PermutationCheck | None" = None,
+    ) -> str:
+        """Return a methods paragraph for a paper or report, and its references.
+
+        One paragraph names CytePool and its version, the pooling and the samples
+        left out, the design check, the model and its moderation, the gate, the
+        multiple contrast tests, the curves, the benchmark responses and bounds, the
+        rule set, the points of departure, the permutation check and the seeds, each
+        sentence present when the run used that step, with the works it cites; then
+        a blank line, "References" and one reference per line, for exactly the works
+        cited. The versions of the other libraries are in each :meth:`record`.
+
+        Args:
+            points_of_departure: The :class:`~cytepool.PointsOfDeparture` of this
+                result, to describe them.
+            permutation_check: The :class:`~cytepool.PermutationCheck` of this
+                result, to describe it.
+
+        Raises:
+            TypeError: If an argument has the wrong type.
+            ValueError: If ``points_of_departure`` or ``permutation_check`` come from
+                another run.
+        """
+        # The records module reads this one's results, so it is imported here.
+        from ._dose_response_records import checked_extras, methods_text
+
+        checked_extras(self, points_of_departure, permutation_check, None)
+        return methods_text(
+            self,
+            points_of_departure=points_of_departure,
+            permutation_check=permutation_check,
+        )
 
     def _curve_text(self, group: str) -> str:
         """The best models of a cell type's curves and its turning best fits, for
@@ -2070,6 +2194,7 @@ def dose_response(
             analysis raise.
         KeyError: If a group is not in the cube.
     """
+    clock = RunTimes()
     given = _tests_setting(tests)
     side = _direction_setting(direction, given)
     asked = _signed_gate(_gate_setting(gate), side)
@@ -2133,18 +2258,19 @@ def dose_response(
             "them itself; build the design without contrasts, and test other "
             "contrasts with limma_voom"
         )
-    report = check_dose_design(
-        data,
-        design,
-        dose=dose,
-        batch=batch,
-        rules=ETAP_2024
-        if rule_set is not None and rule_set.name == ETAP_2024
-        else None,
-        min_cells=min_cells,
-        min_counts=min_counts,
-        groups=groups,
-    )
+    with clock.stage("design_check"):
+        report = check_dose_design(
+            data,
+            design,
+            dose=dose,
+            batch=batch,
+            rules=ETAP_2024
+            if rule_set is not None and rule_set.name == ETAP_2024
+            else None,
+            min_cells=min_cells,
+            min_counts=min_counts,
+            groups=groups,
+        )
     # The check refused data that are neither a cube nor scores.
     source = cast(Cube, data) if scores is None else scores
     levels = np.unique(report.doses["dose"])
@@ -2187,27 +2313,28 @@ def dose_response(
                 extra[VEHICLE_MEAN] = _vehicle_mean_weights(
                     model, used.tolist(), _indicator_columns(dose, levels)
                 )
-            if isinstance(source, Cube):
-                fit = _fit_cell_type(
-                    source,
-                    model,
-                    group,
-                    comparison,
-                    analysis,
-                    min_cells=min_cells,
-                    min_counts=min_counts,
-                    options=options,
-                    extra_contrasts=extra,
-                )
-            else:
-                fit = _fit_scores(
-                    source,
-                    model,
-                    report.samples.filter(group_id=group),
-                    comparison,
-                    options,
-                    extra,
-                )
+            with clock.stage("linear_model", group):
+                if isinstance(source, Cube):
+                    fit = _fit_cell_type(
+                        source,
+                        model,
+                        group,
+                        comparison,
+                        analysis,
+                        min_cells=min_cells,
+                        min_counts=min_counts,
+                        options=options,
+                        extra_contrasts=extra,
+                    )
+                else:
+                    fit = _fit_scores(
+                        source,
+                        model,
+                        report.samples.filter(group_id=group),
+                        comparison,
+                        options,
+                        extra,
+                    )
             if fit.result is not None:
                 if side is not None:
                     for test in ONE_CONTRAST_TESTS:
@@ -2216,25 +2343,31 @@ def dose_response(
                 # The first stage, computed once for the tests and the curves.
                 needed = comparison.contrast_tests or model_set is not None
                 if needed and isinstance(fit.result, DifferentialExpressionResult):
-                    fit = replace(fit, stage=_first_stage(fit.result.fit(group), dose))
+                    with clock.stage("linear_model", group):
+                        first = _first_stage(fit.result.fit(group), dose)
+                    fit = replace(fit, stage=first)
                 if comparison.contrast_tests:
-                    _run_contrast_tests(fit, seed, options.get("n_threads"), side)
-                # The gate reads the tests in their direction.
-                _run_gate(fit, chosen, method)
+                    with clock.stage("multiple_contrast_tests", group):
+                        _run_contrast_tests(fit, seed, options.get("n_threads"), side)
+                # The gate reads the tests in their direction; with a fold change it
+                # computes the fit again.
+                with clock.stage("gate", group):
+                    _run_gate(fit, chosen, method)
             fits.append(fit)
         if model_set is not None:
-            found, curve_records[group] = _cell_type_curves(
-                source,
-                design,
-                model,
-                report,
-                fits[-1],
-                dose,
-                model_set,
-                variance,
-                analysis,
-                options,
-            )
+            with clock.stage("curves", group):
+                found, curve_records[group] = _cell_type_curves(
+                    source,
+                    design,
+                    model,
+                    report,
+                    fits[-1],
+                    dose,
+                    model_set,
+                    variance,
+                    analysis,
+                    options,
+                )
             if found is not None:
                 curves[group] = found
                 # BMDS's recommendation reads each model's BMDL, which a cell type
@@ -2243,28 +2376,33 @@ def dose_response(
                     selection is None or status == INFERENTIAL
                 ):
                     genes = found[0]
-                    doses_of[group] = replace(
-                        benchmark_doses(
-                            found[1],
-                            responses,
-                            model=BEST if selection is None else selection,
-                            bounds=status == INFERENTIAL,
-                            n_threads=options.get("n_threads"),
-                        ),
-                        feature_ids=read_only(
-                            np.asarray(genes[genes.columns[0]].tolist(), dtype=object)
-                        ),
-                    )
+                    with clock.stage("benchmark_doses", group):
+                        doses_of[group] = replace(
+                            benchmark_doses(
+                                found[1],
+                                responses,
+                                model=BEST if selection is None else selection,
+                                bounds=status == INFERENTIAL,
+                                n_threads=options.get("n_threads"),
+                            ),
+                            feature_ids=read_only(
+                                np.asarray(
+                                    genes[genes.columns[0]].tolist(), dtype=object
+                                )
+                            ),
+                        )
         if rule_set is not None:
-            # The rule sets refuse scores, so the data are a cube here.
-            table, modelled, rule_records[group] = _cell_type_rule_set(
-                cast(Cube, source),
-                report,
-                fits[-1],
-                rule_set,
-                seed,
-                options.get("n_threads"),
-            )
+            # The rule sets refuse scores, so the data are a cube here. Their stage
+            # holds the rule set's curves and benchmark doses.
+            with clock.stage("rule_set", group):
+                table, modelled, rule_records[group] = _cell_type_rule_set(
+                    cast(Cube, source),
+                    report,
+                    fits[-1],
+                    rule_set,
+                    seed,
+                    options.get("n_threads"),
+                )
             if table is not None:
                 rule_tables[group] = table
             if modelled is not None:
@@ -2289,6 +2427,7 @@ def dose_response(
         side,
         (responses, flag_sets, doses_of),
         (rule_set, selection, rule_tables, rule_records),
+        clock,
     )
 
 
@@ -3816,7 +3955,7 @@ def _descriptive_values(
 
     ``samples`` are the cell type's rows of the check's sample table, and
     ``defaults`` the analysis's defaults of the options that change values."""
-    sample_ids, doses, counts = _used_samples(cube, samples, g)
+    sample_ids, doses, counts = used_samples(cube, samples, g)
     row_of = {sample: row for row, sample in enumerate(model.samples["sample_id"])}
     design_rows = np.array([row_of[sample] for sample in sample_ids], dtype=np.intp)
     x = model.matrix[design_rows]
@@ -3842,12 +3981,12 @@ def _descriptive_values(
     return doses, np.asarray(values), np.flatnonzero(keep)
 
 
-def _used_samples(
+def used_samples(
     cube: Cube, samples: Table, group: str | int
 ) -> tuple[list[str], FloatArray, FloatArray]:
     """The ids, doses and counts, samples x genes, of the samples of a cell type that
     the check used, in the cube's order; ``samples`` are the cell type's rows of the
-    check's sample table."""
+    check's sample table. The rule sets and the dose-response records read them."""
     used = np.asarray(samples["used"], dtype=bool)
     sample_ids = samples["sample_id"][used].tolist()
     position = {sample: i for i, sample in enumerate(cube.samples["sample_id"])}
@@ -3890,6 +4029,7 @@ def _result(
     rule_parts: tuple[
         RuleSet | None, str | None, dict[str, Table], dict[str, dict[str, Any]]
     ],
+    clock: RunTimes,
 ) -> DoseResponseResult:
     model_set, variance, curves, curve_records = curve_parts
     responses, flag_sets, doses_of = benchmark_parts
@@ -3966,10 +4106,14 @@ def _result(
                 "curves": curve_records.get(fit.group),
                 "benchmark_doses": _benchmark_record(doses_of.get(fit.group)),
                 "rule_set": rule_records.get(fit.group),
+                "run_time": clock.group_record(fit.group),
             }
             for fit in fits
         ],
+        "environment": computing_environment(),
     }
+    # The tables and fits below take microseconds; the cube's digests are in.
+    provenance["run_time"] = clock.record()
     tables = {
         (fit.group, name): table for fit in fits for name, table in fit.tables.items()
     }
@@ -4308,8 +4452,8 @@ def _id_column(table: Table) -> str:
 # Printouts.
 
 
-def _axis_text(axis: DoseAxis, basis: Mapping[str, Any] | None) -> str:
-    """The axis and the spline's knots, in doses, for the printout."""
+def axis_text(axis: DoseAxis, basis: Mapping[str, Any] | None) -> str:
+    """The axis and the spline's knots, in doses, for the printout and the records."""
     scale = "log10" if axis.scale == "log10" else "linear"
     vehicle = (
         "the vehicle in a group of its own"
@@ -4454,7 +4598,7 @@ def _cell_type_rule_set(
         record["status"] = f"not analysed: the cell type was {fit.status}: {fit.reason}"
         return None, None, record
     samples = report.samples.filter(group_id=fit.group)
-    ids, doses, counts = _used_samples(cube, samples, fit.group)
+    ids, doses, counts = used_samples(cube, samples, fit.group)
     if rule_set.name == ETAP_2024:
         keep, short = etap_dose_levels(doses)
         ids, doses, counts = (

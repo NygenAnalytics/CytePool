@@ -327,6 +327,11 @@ _CHECKS: dict[str, tuple[_Check, ...]] = {
 }
 
 
+def check_texts(flag_set: str) -> list[str]:
+    """The text of each check of a set, as its failures print."""
+    return [check.text for check in _CHECKS[flag_set]]
+
+
 def _above_or_infinite(values: FloatArray, threshold: float) -> BoolArray:
     with np.errstate(invalid="ignore"):
         return np.asarray(~np.isnan(values) & (values > threshold))

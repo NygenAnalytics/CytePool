@@ -52,6 +52,7 @@ from ._options import checked_choice, checked_flag, integral_number, recorded_se
 from ._ranked_genes import gene_set_collection
 from ._reruns import design_of, dose_response_arguments
 from .benchmark_responses import BenchmarkResponse
+from ._run_environment import RunTimes
 from .cube import Cube
 from .dose_responses import (
     BENCHMARK_DOSES,
@@ -303,7 +304,10 @@ class PointsOfDeparture:
         (its cube's fingerprint and settings); and, for each cell type
         (``groups``), whether it was analysed and why not, its doses, lowest and top
         dose, the features that entered, those without an id, the genes they gave,
-        the genes of several features, and the genes in a gene set.
+        the genes of several features, the genes in a gene set, and the seconds the
+        cell type took (``run_time``). It also holds the run's ``run_time``: its
+        start (``started_at``, UTC), the seconds of the runs without the top dose
+        (``without_top_dose``, when asked for) and of the whole call (``total``).
         """
         record: dict[str, Any] = json.loads(self._record)
         return record
@@ -1327,11 +1331,14 @@ def points_of_departure(
         raise ValueError(f"n_random_collections must be at least 0, got {collections}")
     seed = recorded_seed(rng)
     assert result.cube is not None
+    clock = RunTimes()
     reading = _Reading.of(result.cube, id_column, collection)
-    cells = [
-        _cell_type(result, group, rule_set, reading, chosen, collections, seed)
-        for group in result.groups
-    ]
+    cells = []
+    for group in result.groups:
+        with clock.stage("points_of_departure", group):
+            cells.append(
+                _cell_type(result, group, rule_set, reading, chosen, collections, seed)
+            )
     rows = [row for cell in cells for row in cell.rows]
     summary = _summary(rows)
     tables = _tables(cells)
@@ -1346,12 +1353,16 @@ def points_of_departure(
         "seed": seed,
         "top_dose_left_out": None,
     }
+    without = None
+    if top:
+        with clock.stage("without_top_dose"):
+            without = _without_top_dose(
+                result, rule_set, reading, collection, cells, settings
+            )
     provenance = _provenance(result, settings, reading, collection, cells)
-    without = (
-        _without_top_dose(result, rule_set, reading, collection, cells, settings)
-        if top
-        else None
-    )
+    for entry in provenance["groups"]:
+        entry["run_time"] = clock.group_record(entry["group_id"])
+    provenance["run_time"] = clock.record()
     return PointsOfDeparture(
         summary,
         tables,

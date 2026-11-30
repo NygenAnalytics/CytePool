@@ -66,6 +66,8 @@ description: The terms the CytePool documentation uses, each in one sentence, wi
 
 **Dose group.** The samples given one dose, the vehicle's included; in a cell type, the samples of a dose group that pass the cell type's filter of samples. [What a number of dose groups supports](../statistics/dose_response.md#dose-groups)
 
+**Dose-response record.** The record of one cell type's dose-response analysis that a reviewer receives: the answers to the reporting items of module 4.3 of the OECD Omics Reporting Framework, by number, with the cells pooled per profile, the moderation, a statement on R-ODAF's rules, the run time and the arguments that run the analysis again. [Record each cell type's analysis](../statistics/potency.md#dose-response-records)
+
 **Dunnett's test.** The comparison of each treatment or dose with the control at one family-wise error rate, which refers the largest of the contrasts' correlated t-statistics to the multivariate t distribution. [Dunnett's and Williams-type contrasts](../statistics/multiple_testing.md#dunnett-and-williams-contrasts)
 
 **EC50.** The dose that gives half of a curve's change from its level at dose 0 to its plateau at high doses, the relative EC50; the IC50 of an inhibitor is the EC50 of a fall. [EC50s, Hill slopes and plateaus](../statistics/potency.md#ec50s)
@@ -154,6 +156,8 @@ description: The terms the CytePool documentation uses, each in one sentence, wi
 
 **Normalized enrichment score.** A GSEA score divided by the mean of the scores of random sets of its sign, so that sets of different sizes compare. [p-values from random sets](../statistics/over_representation_and_gsea.md#gsea-p-values)
 
+**OECD Omics Reporting Framework (OORF).** The OECD's guidance on what a study that uses omics data for regulatory toxicology reports, whose module 4.3 lists 31 items of a benchmark-dose analysis, from the input data and software to the models, BMRs and files (OECD 2023). [Record each cell type's analysis](../statistics/potency.md#dose-response-records)
+
 **One-sided test.** A test of a change in one stated direction, such as a fall with dose, which spends its whole error rate on that direction; for one t-statistic its p-value is half the two-sided one when t points the stated way, and 1 minus half of it otherwise. [Tests in one direction](../statistics/dose_response.md#one-sided-dose-tests)
 
 **Optimal contrast.** The contrast of group means that best detects an expected shape, the one whose t-statistic has the largest non-centrality: for independent groups, each group's weight is proportional to its samples times the difference between the shape's mean in the group and the shape's mean weighted by the groups' samples. [Trends, doses against the vehicle and candidate shapes](../statistics/dose_response.md#dose-response-contrasts)
@@ -197,6 +201,8 @@ description: The terms the CytePool documentation uses, each in one sentence, wi
 **Residual degrees of freedom.** What a fit leaves to estimate the variance: the number of samples it uses minus the number of coefficients, or, in a mixed model, an approximation between $n - p$ and $n$ minus the rank of the fixed and random effects together. [REML](../statistics/mixed_models.md#mixed-model-reml)
 
 **Robust moderation.** Empirical Bayes moderation whose prior is estimated so that genes with outlying variances count less and keep more of their own variance. [Estimating the prior](../statistics/empirical_bayes.md#estimating-the-prior)
+
+**R-ODAF.** The Regulatory Omics Data Analysis Framework, a workflow and rules for RNA-seq data in a regulatory application: checks of each sample's reads, and filters of each gene called, its relevance at 1 CPM, no spurious spike in one replicate and medians beyond the other group's third quartile (Verheijen et al. 2022). [Record each cell type's analysis](../statistics/potency.md#dose-response-records)
 
 **Rotation test.** A test that compares a statistic with its values under random rotations of a linear model's residual space, which leave the distribution of the data, the correlation between genes included, unchanged under the null hypothesis. [The effects of each gene](../statistics/gene_set_tests.md#gene-effects)
 

@@ -34,12 +34,10 @@ References:
 """
 
 import os
-import re
 import secrets
 import shutil
 import warnings
 from collections import Counter
-from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
 
@@ -54,6 +52,7 @@ from ..cube.cube import (
 )
 from ..table import Table
 from ._files import file_stamp, local_path, same_file
+from ._writes import portable_names, rename_into_place, staging_directory
 from .zarr import (
     METADATA_FILE,
     ZarrArray,
@@ -82,12 +81,6 @@ LAYER_CHUNK_BYTES = 2**28
 _TABLE_AXES = ("samples", "groups", "features")
 _ROOT_ATTRIBUTES = ("axes", "layers", "has_n_cells", "normalization", "provenance")
 _MAX_CHUNK_ELEMENTS = 2**20  # for table columns and n_cells
-_PORTABLE_NAME = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_.-]{0,63}")
-_POSITIONAL_NAME = re.compile(r"column_[0-9]+", re.IGNORECASE)
-_WINDOWS_DEVICE_NAMES = frozenset(
-    {"CON", "PRN", "AUX", "NUL"}
-    | {f"{prefix}{digit}" for prefix in ("COM", "LPT") for digit in range(10)}
-)
 
 
 def write_cube(
@@ -143,19 +136,9 @@ def write_cube(
     if not target.parent.is_dir():
         raise FileNotFoundError(f"the directory {target.parent} does not exist")
     _check_target(target, overwrite)
-    while True:
-        staging = target.with_name(f".{target.name}.partial-{secrets.token_hex(4)}")
-        try:
-            staging.mkdir()
-            break
-        except FileExistsError:
-            continue
-    try:
+    with staging_directory(target) as staging:
         _write_store(cube, staging, compression, level)
         _move_into_place(staging, target, overwrite)
-    except BaseException:
-        shutil.rmtree(staging, ignore_errors=True)
-        raise
 
 
 def read_cube(path: str | os.PathLike[str]) -> Cube:
@@ -285,15 +268,7 @@ def _is_cube_file(path: Path) -> bool:
 
 def _move_into_place(staging: Path, target: Path, overwrite: bool) -> None:
     if not (overwrite and os.path.lexists(target)):
-        try:
-            os.rename(staging, target)
-        except OSError as error:
-            if os.path.lexists(target):
-                raise FileExistsError(
-                    f"{target} appeared while the cube was being written; nothing "
-                    "was replaced"
-                ) from error
-            raise
+        rename_into_place(staging, target, "the cube")
         return
     _check_target(target, overwrite=True)  # it may have changed during the write
     backup = target.with_name(f".{target.name}.replaced-{secrets.token_hex(4)}")
@@ -372,7 +347,7 @@ def _write_table(
     directory: Path, table: Table, axis: str, compression: str | None, level: int | None
 ) -> None:
     names = list(table.columns)
-    arrays = _array_names(names)
+    arrays = portable_names(names, "column_", 0)
     write_group(directory, {"columns": names, "arrays": arrays})
     chunks = (max(min(len(table), _MAX_CHUNK_ELEMENTS), 1),)
     for name, array in zip(names, arrays, strict=True):
@@ -413,29 +388,6 @@ def _layer_chunks(
     features = max(min(n_features, FEATURES_PER_CHUNK), 1)
     samples = min(max(n_samples, 1), LAYER_CHUNK_BYTES // (features * itemsize))
     return 1, samples, features
-
-
-def _array_names(columns: Sequence[str]) -> list[str]:
-    """Name each column's array: the column name if portable, else by position."""
-    portable = [_is_portable(name) for name in columns]
-    folded = Counter(
-        name.lower() for name, ok in zip(columns, portable, strict=True) if ok
-    )
-    return [
-        name if ok and folded[name.lower()] == 1 else f"column_{position}"
-        for position, (name, ok) in enumerate(zip(columns, portable, strict=True))
-    ]
-
-
-def _is_portable(name: str) -> bool:
-    return (
-        _PORTABLE_NAME.fullmatch(name) is not None
-        and not name.startswith("__")
-        and not name.endswith(".")
-        and name.lower() != METADATA_FILE
-        and name.split(".")[0].upper() not in _WINDOWS_DEVICE_NAMES
-        and _POSITIONAL_NAME.fullmatch(name) is None
-    )
 
 
 class _GroupsOfLayer:

@@ -262,3 +262,19 @@ Mueller-Dott S, Tsirvouli E, Vazquez M, Ramirez Flores RO, Badia-i-Mompel P, Fal
 Schubert M, Klinger B, Kluenemann M, Sieber A, Uhlitz F, Sauer S, Garnett MJ, Bluethgen N, Saez-Rodriguez J (2018). Perturbation-response genes reveal signaling footprints in cancer gene expression. Nature Communications 9, 20. doi:10.1038/s41467-017-02391-6
 
 Holland CH, Szalai B, Saez-Rodriguez J (2020). Transfer of regulatory knowledge from human to mouse for functional genomics analysis. Biochimica et Biophysica Acta (BBA) - Gene Regulatory Mechanisms 1863, 194431. doi:10.1016/j.bbagrm.2019.194431
+
+### OECD Omics Reporting Framework, items of modules 4.1 and 4.3 (OECD 2023)
+
+`tests/data/dose_response_records/oecd_2023_items.json` lists the numbers, titles and pages of the 31 reporting items of module 4.3 and of items 4.1.4.2 (Covariance) and 4.1.5.3 (Effects Model) of the OECD Omics Reporting Framework, each with the sentence that says when to indicate NA, extracted with pypdf from the PDF of ENV/CBC/MONO(2023)41 (SHA-256 133cb6c381cc51efc453e2bda8a9c35fb7934c967de0e9269682ef87347d5358). `cytepool/_dose_response_records.py` uses the same numbers and titles as the keys of a record. Nothing else of the document is reproduced.
+
+OECD (2023). OECD Omics Reporting Framework (OORF): Guidance on reporting elements for the regulatory use of omics data from laboratory-based toxicology studies. OECD Series on Testing and Assessment, No. 390. doi:10.1787/6bb2e6ce-en
+
+Terms: "© OECD 2023". The document states that applications for permission to reproduce or translate all or part of it are made to OECD's Head of Publications Service.
+
+### R-ODAF of Health Canada
+
+`validation/dose_response_records.py` downloads `R.ODAF.utils/R/get_DESeq_results.R` of the repository R-ODAF/R-ODAF_Health_Canada at commit 8a56ccd480dbf42df5a8d26a8d2d3fbc07be2a2b (https://github.com/R-ODAF/R-ODAF_Health_Canada; SHA-256 e265920e0540e7736f17c16def15c2b35adee2328539a6536077cb98f844b1c5, checked) into a temporary directory and runs its function `apply_relevance_filter` as a reference for R-ODAF's relevance rule. No code of it is in the repository or adapted into CytePool; `cytepool/normalization.py` implements the rules from Verheijen et al. (2022), Sec. 4.2 and Fig. 2, published under CC BY 4.0, which `cytepool/_dose_response_records.py` checks on the genes a run selected, and `tests/data/dose_response_records/r_odaf.json` holds simulated counts with the verdicts of the same rules coded in R for the validation.
+
+Verheijen MCT, Meier MJ, Asensio JO, Gant TW, Tong W, Yauk CL, Caiment F (2022). R-ODAF: omics data analysis framework for regulatory application. Regulatory Toxicology and Pharmacology 131, 105143. doi:10.1016/j.yrtph.2022.105143
+
+Licence of the code: MIT License, Copyright (c) His Majesty the King in Right of Canada, as represented by the Minister of Health, 2023.

@@ -40,9 +40,10 @@ question they answer, the default first:
   :class:`PointsOfDeparture`, and gene sets' benchmark doses,
   :func:`gene_set_benchmark_doses`; whether its true doses pass more genes through
   its gate, or give lower points of departure, than permuted doses,
-  :func:`permutation_check`, :class:`PermutationCheck`;
-  simulated dose series with known curves, :func:`simulate_dose_series`,
-  :class:`DoseTruth`.
+  :func:`permutation_check`, :class:`PermutationCheck`; each cell type's analysis
+  recorded for a reviewer, in the shape of OECD's reporting module for benchmark-dose
+  analyses, :func:`write_dose_response_records`; simulated dose series with known
+  curves, :func:`simulate_dose_series`, :class:`DoseTruth`.
 
 The building blocks, which work on arrays, are in ``cytepool.stats`` (linear and
 mixed models, empirical Bayes moderation, voom, count models, multiple testing,
@@ -88,6 +89,7 @@ from .differential_expression import (  # noqa: E402
 from .dose_axes import DoseAxis  # noqa: E402
 from .dose_designs import DoseDesignReport, check_dose_design  # noqa: E402
 from .dose_responses import DoseResponseResult, dose_response  # noqa: E402
+from .io.dose_response_record_files import write_dose_response_records  # noqa: E402
 from .gene_set_enrichment import gsea  # noqa: E402
 from .gene_set_tests import camera, fry  # noqa: E402
 from .gene_sets import GeneSets, read_gmt, write_gmt  # noqa: E402
@@ -208,6 +210,7 @@ __all__ = [
     "gene_set_benchmark_doses",
     "permutation_check",
     "PermutationCheck",
+    "write_dose_response_records",
     "simulate_dose_series",
     "DoseTruth",
     # The version.

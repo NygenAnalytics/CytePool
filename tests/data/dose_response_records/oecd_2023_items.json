@@ -1,0 +1,210 @@
+{
+ "source": {
+  "document": "OECD Omics Reporting Framework (OORF): Guidance on reporting elements for the regulatory use of omics data from laboratory-based toxicology studies, Series on Testing and Assessment No. 390, ENV/CBC/MONO(2023)41",
+  "doi": "10.1787/6bb2e6ce-en",
+  "copyright": "OECD 2023",
+  "pdf_sha256": "133cb6c381cc51efc453e2bda8a9c35fb7934c967de0e9269682ef87347d5358",
+  "pages": "108 to 110 and 117 to 124",
+  "extracted_with": "pypdf 6.1.1: item lines of the page text, a title continued on the next line when that line does not start with a space; the sentence of each item that says when to indicate NA, or 'If applicable'"
+ },
+ "items": [
+  {
+   "number": "4.1.4.2",
+   "title": "Covariance",
+   "page": 109,
+   "condition": null
+  },
+  {
+   "number": "4.1.5.3",
+   "title": "Effects Model",
+   "page": 109,
+   "condition": null
+  },
+  {
+   "number": "4.3.1.1",
+   "title": "Data Input",
+   "page": 117,
+   "condition": null
+  },
+  {
+   "number": "4.3.1.2",
+   "title": "Metadata Input",
+   "page": 117,
+   "condition": null
+  },
+  {
+   "number": "4.3.2.1",
+   "title": "Software",
+   "page": 117,
+   "condition": null
+  },
+  {
+   "number": "4.3.2.2",
+   "title": "Operating System",
+   "page": 117,
+   "condition": null
+  },
+  {
+   "number": "4.3.2.3",
+   "title": "Additional Libraries Used",
+   "page": 118,
+   "condition": null
+  },
+  {
+   "number": "4.3.2.4",
+   "title": "Software Availability",
+   "page": 118,
+   "condition": null
+  },
+  {
+   "number": "4.3.3.1",
+   "title": "Dose Levels",
+   "page": 118,
+   "condition": null
+  },
+  {
+   "number": "4.3.3.2",
+   "title": "Annotation for Model Substrate Data (MSD)",
+   "page": 119,
+   "condition": null
+  },
+  {
+   "number": "4.3.3.3",
+   "title": "Version of Platform Annotation that Corresponds to Technology",
+   "page": 119,
+   "condition": null
+  },
+  {
+   "number": "4.3.4.1",
+   "title": "Statistical Test Performed to Identify Dose-Responsive MSD",
+   "page": 119,
+   "condition": "If additional filtering was not applied indicate NA (not applicable)"
+  },
+  {
+   "number": "4.3.4.2",
+   "title": "Statistical Threshold Applied",
+   "page": 120,
+   "condition": null
+  },
+  {
+   "number": "4.3.4.3",
+   "title": "Statistical Multiple Testing Correction Method",
+   "page": 120,
+   "condition": "If no correction was applied, indicate NA (not applicable)."
+  },
+  {
+   "number": "4.3.4.4",
+   "title": "Additional Statistical Test Parameters",
+   "page": 120,
+   "condition": null
+  },
+  {
+   "number": "4.3.4.5",
+   "title": "Additional Filtering",
+   "page": 120,
+   "condition": "If no additional filtering was applied, indicate NA (not applicable)."
+  },
+  {
+   "number": "4.3.5.1",
+   "title": "BMD Modelling Approach",
+   "page": 121,
+   "condition": null
+  },
+  {
+   "number": "4.3.5.2",
+   "title": "Method for Final Estimation of MSD BMD",
+   "page": 121,
+   "condition": null
+  },
+  {
+   "number": "4.3.5.3",
+   "title": "List of Models Fit to the Data",
+   "page": 121,
+   "condition": null
+  },
+  {
+   "number": "4.3.5.4",
+   "title": "Model Averaging Approach",
+   "page": 121,
+   "condition": "If model averaging is not employed, indicate NA (not applicable) in this section."
+  },
+  {
+   "number": "4.3.5.5",
+   "title": "Method for Determining Benchmark Response (BMR; a.k.a. BMR Type)",
+   "page": 121,
+   "condition": null
+  },
+  {
+   "number": "4.3.5.6",
+   "title": "Benchmark Response (BMR, a.k.a. BMR factor)",
+   "page": 121,
+   "condition": null
+  },
+  {
+   "number": "4.3.5.7",
+   "title": "Number of Filtering Iterations",
+   "page": 122,
+   "condition": "If applicable, report the maximum number of iterations that were employed."
+  },
+  {
+   "number": "4.3.5.8",
+   "title": "Confidence Interval of the BMD (a.k.a. Confidence Level)",
+   "page": 122,
+   "condition": null
+  },
+  {
+   "number": "4.3.5.9",
+   "title": "Power Parameter Restriction",
+   "page": 122,
+   "condition": null
+  },
+  {
+   "number": "4.3.5.10",
+   "title": "Variance Assumption",
+   "page": 122,
+   "condition": null
+  },
+  {
+   "number": "4.3.5.11",
+   "title": "Model Selection",
+   "page": 122,
+   "condition": "If a best model approach is not applied (e.g. non -parametric modelling or model averaging, indicate NA (not applicable))."
+  },
+  {
+   "number": "4.3.5.12",
+   "title": "Criteria to Identify Models that Extrapolate Outside the Dose Range",
+   "page": 122,
+   "condition": null
+  },
+  {
+   "number": "4.3.6.1",
+   "title": "Biological Entity or Biological Set Annotation Used for the Analysis",
+   "page": 123,
+   "condition": null
+  },
+  {
+   "number": "4.3.6.2",
+   "title": "MSD Acceptance Criteria for Use in Biological Entity or Set Analysis",
+   "page": 123,
+   "condition": null
+  },
+  {
+   "number": "4.3.6.3",
+   "title": "Criteria for Identification of “Active” Biological Sets",
+   "page": 124,
+   "condition": null
+  },
+  {
+   "number": "4.3.6.4",
+   "title": "Method of Estimating the BMD, BMDL and BMDU of the Individual Biological Entity or Biological Sets",
+   "page": 124,
+   "condition": null
+  },
+  {
+   "number": "4.3.7.1",
+   "title": "Output and Supporting Files",
+   "page": 124,
+   "condition": null
+  }
+ ]
+}

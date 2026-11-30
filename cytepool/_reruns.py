@@ -50,6 +50,20 @@ def recorded_options(
     return options
 
 
+def recorded_arguments(result: DoseResponseResult) -> dict[str, Any]:
+    """Every keyword argument that runs :func:`~cytepool.dose_response` again as the
+    result ran it, as JSON values, the same cube and design given: the dose axis, the
+    candidate shapes and the BMRs as their ``to_dict()`` give them, the analysis by
+    name, the recorded seed as ``rng`` and the analysis's options as it recorded them.
+    The candidate shapes are those the MCP step used, given or spread, and the gate is
+    the one chosen, so that both come back the same.
+    """
+    settings = result.settings
+    arguments = {name: settings[name] for name in _SETTINGS}
+    arguments["rng"] = settings["seed"]
+    return arguments | _analysis_options(result)
+
+
 def dose_response_arguments(
     result: DoseResponseResult, *, potency: bool
 ) -> dict[str, Any]:
@@ -62,7 +76,6 @@ def dose_response_arguments(
     each dose runs that test.
     """
     settings, gate = result.settings, result.gate
-    analysis = ANALYSES[result.method]
     test = gate["test"]
     arguments: dict[str, Any] = {
         "tests": [DOSE_GROUPS if test == EACH_DOSE else test],
@@ -70,14 +83,10 @@ def dose_response_arguments(
         "spline_df": settings["spline_df"],
         "candidates": result.candidates if test == MCP else None,
         "gate": gate,
-        "analysis": analysis,
+        "analysis": ANALYSES[result.method],
         "min_cells": settings["min_cells"],
         "min_counts": settings["min_counts"],
-        **recorded_options(
-            analysis,
-            result.provenance["analysis_settings"] or {},
-            set_by_caller=SET_BY_DOSE_RESPONSE,
-        ),
+        **_analysis_options(result),
     }
     if potency and settings["rules"] is not None:
         arguments["rules"] = settings["rules"]
@@ -90,6 +99,42 @@ def dose_response_arguments(
             "selection": settings["selection"],
         }
     return arguments
+
+
+def _analysis_options(result: DoseResponseResult) -> dict[str, Any]:
+    """The analysis's options as the result recorded them; none for scores, whose
+    fit takes no analysis."""
+    analysis = ANALYSES.get(result.method)
+    if analysis is None:
+        return {}
+    return recorded_options(
+        analysis,
+        result.provenance["analysis_settings"] or {},
+        set_by_caller=SET_BY_DOSE_RESPONSE,
+    )
+
+
+# The arguments of dose_response that its settings record, apart from the options of
+# the analysis.
+_SETTINGS = (
+    "dose",
+    "tests",
+    "direction",
+    "spline_df",
+    "candidates",
+    "gate",
+    "models",
+    "variance",
+    "bmr",
+    "flags",
+    "selection",
+    "rules",
+    "analysis",
+    "batch",
+    "groups",
+    "min_cells",
+    "min_counts",
+)
 
 
 def design_of(design: Design, samples: Table) -> Design:

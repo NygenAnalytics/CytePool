@@ -3571,6 +3571,26 @@ NO_ARRAY_INPUT = {
         ("group",),
         "a cell type, looked up",
     ),
+    "cytepool.dose_responses.DoseResponseResult.record": (
+        ("group", "points_of_departure", "permutation_check", "study_conditions"),
+        "a cell type, looked up, results that were checked when they were built, "
+        "and text that the analyst states",
+    ),
+    "cytepool.dose_responses.DoseResponseResult.methods_text": (
+        ("points_of_departure", "permutation_check"),
+        "results that were checked when they were built",
+    ),
+    "cytepool.io.dose_response_record_files.write_dose_response_records": (
+        (
+            "result",
+            "directory",
+            "points_of_departure",
+            "permutation_check",
+            "study_conditions",
+        ),
+        "results that were checked when they were built, a path and text that the "
+        "analyst states",
+    ),
     "cytepool.dose_responses.DoseResponseResult.fit": (
         ("group",),
         "a cell type, looked up",
@@ -3701,12 +3721,33 @@ RECORDS = {
 }
 
 # Callables that modules with __all__ define but do not export.
+_R_ODAF = (
+    "R-ODAF's filters on arrays that a run already checked, which the dose-response "
+    "records read on the genes the run selected"
+)
 NOT_EXPORTED = {
     "cytepool.design.checks.check_design": "takes a Design; Design.check is public",
     "cytepool.dose_responses.gate_text": (
         "words a recorded gate for the printouts of DoseResponseResult and "
         "PermutationCheck"
     ),
+    "cytepool.dose_responses.axis_text": (
+        "words a recorded dose axis and its knots for the printout of "
+        "DoseResponseResult and the dose-response records"
+    ),
+    "cytepool.dose_responses.used_samples": (
+        "reads the counts of the samples that a checked design report kept, for the "
+        "rule sets and the dose-response records"
+    ),
+    "cytepool.permutation_checks.checked_result": (
+        "what a permutation check records of the result it checked, by which the "
+        "dose-response records pair the two"
+    ),
+    "cytepool.normalization.spike_threshold": _R_ODAF,
+    "cytepool.normalization.relevant": _R_ODAF,
+    "cytepool.normalization.spiked": _R_ODAF,
+    "cytepool.normalization.separated": _R_ODAF,
+    "cytepool.normalization.first_failed_rule": _R_ODAF,
 }
 COMPILED_SCALAR = "_scalar"  # the compiled routine behind each distribution function
 

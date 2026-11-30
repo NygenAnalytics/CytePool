@@ -240,17 +240,19 @@ class PermutationCheck:
 
         It holds the versions of the software; the settings; the result checked
         (``result``): its cube's fingerprint, its gate and its seed, which every run
-        takes; and, for every cell type (``groups``), whether it was checked and why
-        not, and the genes its gate passes with the true doses. A cell type whose
-        units were read also records the kind of units permuted (``"samples"``,
-        ``"whole units"`` or ``"doses within units"``) and the random effect's
-        grouping (``unit``), the samples used, in the order of the fit, the doses,
-        each sample's dose as an index into them (``labels``), the blocks of units,
-        each unit given by its samples, and the number of assignments as an exact
-        integer; a cell type checked, whether the runs were every other assignment,
-        each run's assignment (``assignments``), each sample's dose index in the
-        order of ``samples``, and the runs whose gate gives the true doses' p-values
-        up to rounding (``tied_runs``, numbered from 1).
+        takes, and its settings and the analysis's settings, by which
+        :meth:`DoseResponseResult.record <cytepool.DoseResponseResult.record>` pairs
+        the check with its run; and, for every cell type (``groups``), whether it was
+        checked and why not, and the genes its gate passes with the true doses. A
+        cell type whose units were read also records the kind of units permuted
+        (``"samples"``, ``"whole units"`` or ``"doses within units"``) and the random
+        effect's grouping (``unit``), the samples used, in the order of the fit, the
+        doses, each sample's dose as an index into them (``labels``), the blocks of
+        units, each unit given by its samples, and the number of assignments as an
+        exact integer; a cell type checked, whether the runs were every other
+        assignment, each run's assignment (``assignments``), each sample's dose index
+        in the order of ``samples``, and the runs whose gate gives the true doses'
+        p-values up to rounding (``tied_runs``, numbered from 1).
         """
         record: dict[str, Any] = json.loads(self._record)
         return record
@@ -365,6 +367,20 @@ def _row_text(summary: Table, row: int, entry: Mapping[str, Any]) -> str:
     if smallest > 0.05:
         return text + f"; the smallest these runs can give is {smallest:.2g}"
     return text
+
+
+def checked_result(result: DoseResponseResult) -> dict[str, Any]:
+    """What a check records of the result it checks: its cube's fingerprint, its
+    gate, its seed, its settings and the analysis's settings, which pair the check
+    with its run."""
+    provenance = result.provenance
+    return {
+        "cube": provenance["cube"]["fingerprint"],
+        "gate": result.gate,
+        "seed": result.settings["seed"],
+        "settings": result.settings,
+        "analysis_settings": provenance["analysis_settings"],
+    }
 
 
 def permutation_check(
@@ -486,11 +502,7 @@ def permutation_check(
             "groups": None if groups is None else list(asked),
             "seed": seed,
         },
-        "result": {
-            "cube": result.provenance["cube"]["fingerprint"],
-            "gate": result.gate,
-            "seed": rerun.seed,
-        },
+        "result": checked_result(result),
         "groups": records,
     }
     if stage is None:

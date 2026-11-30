@@ -730,6 +730,8 @@ NO_PUBLISHED_WORK = {
     "cytepool._options": "checks flags and choices among names",
     "cytepool._reruns": "reads back the options that CytePool's own records of an "
     "analysis hold",
+    "cytepool._run_environment": "times the stages of an analysis and names the "
+    "computer that ran it, with the standard library and numpy's own report",
     "cytepool._version": "holds the version that the build writes",
     "cytepool.cube": "the package's namespace; its modules cite their sources",
     "cytepool.cube._axes": "reads the axis tables, cell numbers and cell labels of "
@@ -744,6 +746,8 @@ NO_PUBLISHED_WORK = {
     "cytepool.io": "the package's namespace; its modules cite their sources",
     "cytepool.io._files": "names local files and notices their changes with the "
     "standard library",
+    "cytepool.io._writes": "names files portably and renames finished directories into "
+    "place with the standard library",
     "cytepool.stats": "the package's namespace; its modules cite their sources",
     "cytepool.stats._result_tables": "lays out the tests of fits in the columns of "
     "CytePool's own result tables",
