@@ -628,8 +628,7 @@ def benchmark_doses(
     BMD, its bounds and where each lies.
 
     Bootstrap bounds cost one fit of the set per resample: 1,000 resamples of a gene
-    take about as long as fitting its curves to 1,000 genes, about 4 s with ``"epa"``
-    on 2 threads.
+    take about 1 s with ``"epa"`` and 0.2 s with ``"dosefinding"`` on 2 threads.
 
     Args:
         fits: Curves of named models, from
@@ -2356,8 +2355,7 @@ def target_doses(
     how to read them.
 
     The intervals cost one fit of the set per resample and gene: 1,000 resamples of a
-    gene take about as long as fitting its curves to 1,000 genes, about 1 s with
-    ``"dosefinding"`` and 4 s with ``"epa"`` on 2 threads. Several changes in one call
+    gene take about 0.2 s with ``"dosefinding"`` and 1 s with ``"epa"`` on 2 threads. Several changes in one call
     share the resamples' fits; pass fits of the genes you need.
 
     Args:

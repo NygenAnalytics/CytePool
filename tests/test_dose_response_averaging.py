@@ -378,3 +378,82 @@ def test_bounds_that_miss_the_bmd_are_reported_as_they_are() -> None:
     )
     with pytest.raises(ValueError, match="at most the BMD"):
         gene_set_benchmark_doses(genes, {"a": [gene]}, measured_genes=[gene])
+
+
+def test_the_chapter_s_examples_of_averaged_curves_and_target_doses() -> None:
+    """The potency chapter's examples of averaged curves and target doses, on the
+    series of its first example, and the numbers its text states."""
+    import re
+    from pathlib import Path
+
+    chapter = (
+        Path(__file__).parents[1] / "docs" / "source" / "statistics" / "potency.md"
+    )
+    text = chapter.read_text()
+    words = " ".join(text.split())
+    blocks = re.findall(r"```python\n(.*?)```", text, re.S)
+    namespace: dict = {}
+    exec(blocks[0], namespace)  # noqa: S102
+    exec(next(b for b in blocks if 'averaging="akaike"' in b and "bmr" in b), namespace)  # noqa: S102
+    averaged = namespace["averaged"]
+    printed = " ".join(repr(averaged).split())
+    line = (
+        "BMDs at a change of 0.584963: 127 within the doses, 1 below the lowest dose, "
+        "688 above the top dose, 1 not reached"
+    )
+    assert line in printed and f"`{line}`" in words
+    assert "bootstrap bounds for 88 genes that pass the gate" in printed
+    doses = namespace["doses"]
+    best = namespace["result"].benchmark_doses("hepatocyte")
+    found = doses.bounded & np.isfinite(doses.bmd[0]) & np.isfinite(doses.bmdl[0])
+    assert (
+        f"Of the {int(doses.bounded.sum())} genes that pass the gate, {int(found.sum())} have an averaged BMD with both bounds"
+        in words
+    )
+    with np.errstate(divide="ignore"):
+        widths = [
+            np.log10(doses.bmdu[0][found] / doses.bmdl[0][found]),
+            np.log10(best.bmdu[1][found] / best.bmdl[1][found]),
+        ]
+    medians = [f"{np.median(w[np.isfinite(w)]):.2f}" for w in widths]
+    ratio = f"{np.median(doses.bmd[0][found] / best.bmd[1][found]):.2f}"
+    assert f"a median of {ratio} times their best models' BMDs" in words
+    assert f"a median of {medians[0]} log10 units, against {medians[1]}" in words
+    infinite = [
+        int(np.isinf(doses.bmdu[0][found]).sum()),
+        int(np.isinf(best.bmdu[1][found]).sum()),
+    ]
+    assert f"with {infinite[0]} BMDUs infinite against {infinite[1]}" in words
+    truth = namespace["truth"]
+    ids = [doses.feature_ids[g] for g in np.flatnonzero(found)]
+    true = truth.benchmark_doses("hepatocyte", ids, log2_change=np.log2(1.5))
+    inside = np.isfinite(true) & (true >= 0.01) & (true <= 30)
+    held = [
+        int(np.sum((lower[inside] <= true[inside]) & (true[inside] <= upper[inside])))
+        for lower, upper in (
+            (doses.bmdl[0][found], doses.bmdu[0][found]),
+            (best.bmdl[1][found], best.bmdu[1][found]),
+        )
+    ]
+    assert (
+        f"Of the {int(inside.sum())} of them whose true BMD lies within the doses, BMDL to BMDU holds it for {held[0]}, the best models' profile bounds for {held[1]}"
+        in words
+    )
+    exec(next(b for b in blocks if "target_doses" in b), namespace)  # noqa: S102
+    clinical, targets = namespace["clinical"], namespace["targets"]
+    gated = int(np.count_nonzero(clinical.table("hepatocyte", "gate")["passes_gate"]))
+    assert f"The MCP step passes {gated} of the hepatocytes' genes" in words
+    printed = repr(targets)
+    for i in range(2):
+        line = printed.splitlines()[1 + i].strip()
+        assert f"`{line}`" in words
+    within = targets.status[0] == "within the doses"
+    closed = (
+        within
+        & np.isfinite(targets.target_dose_upper[0])
+        & (targets.target_dose_lower[0] > 0)
+    )
+    assert (
+        f"Of the {int(within.sum())} rises within the doses, {int(closed.sum())} have an interval closed at both ends"
+        in words
+    )

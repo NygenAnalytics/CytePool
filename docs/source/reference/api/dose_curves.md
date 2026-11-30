@@ -1,7 +1,7 @@
 ---
 myst:
   html_meta:
-    description: Dose-response curves of named models fitted to every gene by CytePool, the eight models of BMDS, drc's four-parameter log-logistic curve and DRomics' models with their Gauss-probit curves, with AICc, Akaike weights, lack-of-fit tests, scaled residuals and the dose groups that drive turns.
+    description: Dose-response curves of named models fitted to every gene by CytePool, the eight models of BMDS, drc's four-parameter log-logistic curve, DRomics' models with their Gauss-probit curves and DoseFinding's models of MCP-Mod, with AICc, Akaike weights, lack-of-fit tests, scaled residuals and the dose groups that drive turns.
 ---
 
 # Dose curves

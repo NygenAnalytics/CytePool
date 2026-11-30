@@ -1401,9 +1401,8 @@ class DoseResponseResult:
         ``averaging="akaike"`` and on its best curve otherwise, with the result's
         resamples (``n_resamples``) and the cell type's seed of the bootstrap, so
         that a gene's interval is the same whether it is named or passes the gate.
-        Each resample refits the set, so the intervals cost about as much as fitting
-        the curves to ``n_resamples`` genes per gene: about 1 s per gene with
-        ``"dosefinding"`` and 4 s with ``"epa"`` at 1,000 resamples on 2 threads.
+        Each resample refits every model of the set: at 1,000 resamples, about
+        0.2 s per gene with ``"dosefinding"`` and 1 s with ``"epa"`` on 2 threads.
         Several changes in one call share the resamples' fits; ``genes`` keeps the
         cost small. A cell type that supports only description gets target doses
         without intervals.
@@ -2257,10 +2256,10 @@ def dose_response(
         n_resamples: The resamples of the bootstrap of each gene's curves, for the
             bounds of averaged curves and the intervals of target doses; None gives
             1,000, DRomics' least number and DoseFinding's default. Each resample
-            refits the set: a gene's 1,000 resamples take about as long as fitting
-            its curves to 1,000 genes, about 4 s with ``"epa"`` and 1 s with
-            ``"dosefinding"`` on 2 threads, so a cell type of 200 genes that pass the
-            gate takes about 13 minutes with ``"epa"``. Needs ``models``.
+            refits every model of the set: a gene's 1,000 resamples take about 1 s
+            with ``"epa"`` and 0.2 s with ``"dosefinding"`` on 2 threads, so a cell
+            type of 200 genes that pass the gate takes about 3 minutes with
+            ``"epa"``. Needs ``models``.
         rules: ``"ntp_2018"`` or ``"etap_2024"`` to run that document's workflow in
             every cell type that supports tests, as BMDExpress 2.30.520 runs it:
             log2(CPM + 1) values of the genes with a mean count of at least 5, the
