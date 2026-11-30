@@ -538,9 +538,6 @@ def filter_by_expression(
     return keep & (totals >= min_total_count - _FILTER_SLACK)
 
 
-# Argument checks
-
-
 # R-ODAF's three filters of genes on arrays (Verheijen et al. 2022, Sec. 4.2), which the
 # dose-response records check on the genes a run selected, each read on a treatment
 # and its control: relevance, 75% or more of a condition's replicates at 1 CPM or
@@ -656,6 +653,9 @@ def first_failed_rule(
         [MEETS, RELEVANCE, SPURIOUS_SPIKE],
         THIRD_QUARTILE,
     ).astype(np.intp)
+
+
+# Argument checks
 
 
 def _fraction(value: object, name: str) -> float:

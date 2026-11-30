@@ -7,15 +7,15 @@ what a benchmark-dose analysis of omics data reports in the 31 items of its modu
 4.3, from the input data and the software to the models, the benchmark responses and
 a manifest of the files handed over, with the meaning of each table's rows and
 columns (OECD 2023); US EPA's ETAP reports carry it as an appendix (US EPA 2024, Sec.
-3.7). :func:`~cytepool.write_dose_response_records` writes a record of each cell type in the
-shape of module 4.3, keyed by the items' numbers, with what the module has no field
-for: the cells pooled per profile, voom's weights, the moderation's prior, random
-effects, the run time of each stage, the arguments that run the analysis again, and
-which of the rules of R-ODAF, the Regulatory Omics Data Analysis Framework
-(Verheijen et al. 2022), the genes the run selected meet. Beside the records it
-writes the tables of samples, gate calls, benchmark doses, rule-set verdicts, points
-of departure and permutation checks as tab-separated text, the methods paragraph and
-``manifest.json``.
+3.7). :func:`~cytepool.write_dose_response_records` writes a record of each cell type
+in the shape of module 4.3, keyed by the items' numbers, with what the module has no
+field for: the cells pooled per profile, voom's weights, the moderation's prior,
+random effects, the run time of each stage, the arguments that run the analysis
+again, and which of the rules of R-ODAF, the Regulatory Omics Data Analysis
+Framework (Verheijen et al. 2022), the genes the run selected meet. Beside the
+records it writes the tables of samples, gate calls, benchmark doses, rule-set
+verdicts, points of departure and permutation checks as tab-separated text, the
+methods paragraph and ``manifest.json``.
 https://docs.nygen.io/CytePool/reference/dose-response-records specifies the files
 and keys, and
 https://docs.nygen.io/CytePool/statistics/potency#dose-response-records shows how to
@@ -502,11 +502,10 @@ def _json_bytes(value: Any) -> bytes:
 def _tsv_bytes(columns: dict[str, tuple[str, list[str]]]) -> bytes:
     """Columns, as their types and fields, as tab-separated UTF-8 text, as R's
     ``write.table`` writes it and R and pandas read it: a header row, ``\\n`` line
-    ends; floats as the shortest text
-    that reads back as the same float, NaN as ``NA``, infinities as ``Inf`` and
-    ``-Inf``; integers as digits; booleans as ``TRUE`` and ``FALSE``; missing text as
-    ``NA``; a field that holds a tab, a line end or a double quote quoted, its
-    quotes doubled."""
+    ends; floats as the shortest text that reads back as the same float, NaN as
+    ``NA``, infinities as ``Inf`` and ``-Inf``; integers as digits; booleans as
+    ``TRUE`` and ``FALSE``; missing text as ``NA``; a field that holds a tab, a line
+    end or a double quote quoted, its quotes doubled."""
     buffer = io.StringIO(newline="")
     writer = csv.writer(
         buffer, delimiter="\t", lineterminator="\n", quoting=csv.QUOTE_MINIMAL

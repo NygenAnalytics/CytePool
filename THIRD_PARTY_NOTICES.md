@@ -273,9 +273,8 @@ Terms: "© OECD 2023". The document states that applications for permission to r
 
 ### R-ODAF of Health Canada
 
-`validation/dose_response_records.py` downloads `R.ODAF.utils/R/get_DESeq_results.R` of the repository R-ODAF/R-ODAF_Health_Canada at commit 8a56ccd480dbf42df5a8d26a8d2d3fbc07be2a2b (https://github.com/R-ODAF/R-ODAF_Health_Canada; SHA-256 e265920e0540e7736f17c16def15c2b35adee2328539a6536077cb98f844b1c5, checked) into a temporary directory and runs its function `apply_relevance_filter` as a reference for R-ODAF's relevance rule. No code of it is in the repository or adapted into CytePool; `cytepool/_dose_response_records.py` implements the rules from Verheijen et al. (2022), Sec. 4.2 and Fig. 2, published under CC BY 4.0, and `tests/data/dose_response_records/r_odaf.json` holds simulated counts with the verdicts of the same rules coded in R for the validation.
+`validation/dose_response_records.py` downloads `R.ODAF.utils/R/get_DESeq_results.R` of the repository R-ODAF/R-ODAF_Health_Canada at commit 8a56ccd480dbf42df5a8d26a8d2d3fbc07be2a2b (https://github.com/R-ODAF/R-ODAF_Health_Canada; SHA-256 e265920e0540e7736f17c16def15c2b35adee2328539a6536077cb98f844b1c5, checked) into a temporary directory and runs its function `apply_relevance_filter` as a reference for R-ODAF's relevance rule. No code of it is in the repository or adapted into CytePool; `cytepool/normalization.py` implements the rules from Verheijen et al. (2022), Sec. 4.2 and Fig. 2, published under CC BY 4.0, which `cytepool/_dose_response_records.py` checks on the genes a run selected, and `tests/data/dose_response_records/r_odaf.json` holds simulated counts with the verdicts of the same rules coded in R for the validation.
 
 Verheijen MCT, Meier MJ, Asensio JO, Gant TW, Tong W, Yauk CL, Caiment F (2022). R-ODAF: omics data analysis framework for regulatory application. Regulatory Toxicology and Pharmacology 131, 105143. doi:10.1016/j.yrtph.2022.105143
 
 Licence of the code: MIT License, Copyright (c) His Majesty the King in Right of Canada, as represented by the Minister of Health, 2023.
-
