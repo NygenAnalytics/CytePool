@@ -553,14 +553,13 @@ def compare_potency(
     9 dose groups x 3 with changes of 6 to 12 SDs, in 6% to 7% at 2 replicates or 5
     doses, and in 10% to 12% with changes of 2 to 4 SDs, where the free shapes' test
     rejected in 3% or less; for weak responses, read a shared fit's p-value near 0.05
-    as borderline. The
-    curves are fitted together, so the cross-covariance moves each cell type's EC50s:
-    the free shapes' EC50s equal each cell type's own only when the cell types share
-    no sample, and where a curve misses its means they can move far from them, so
-    compare them with ``table(group, "ec50s")`` before reading them as each cell
-    type's own. With ``equivalence_fold``, the two one-sided tests of a ratio within
-    [1/fold, fold] (Schuirmann 1987), each from the deviance over its null region,
-    and their larger p-value (Berger and Hsu 1996).
+    as borderline. The curves are fitted together, so the covariance between the cell
+    types moves each cell type's EC50s: the free shapes' EC50s equal each cell type's
+    own only when the cell types share no sample, and where a curve misses its means
+    they can move far from them, so compare them with ``table(group, "ec50s")``
+    before reading them as each cell type's own. With ``equivalence_fold``, the two
+    one-sided tests of a ratio within [1/fold, fold] (Schuirmann 1987), each from the
+    deviance over its null region, and their larger p-value (Berger and Hsu 1996).
 
     The tests and intervals read F(1, df), df the smaller of the two cell types'
     degrees of freedom and, with shared samples, of the correlation's
