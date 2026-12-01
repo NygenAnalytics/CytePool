@@ -56,7 +56,7 @@ import numpy as np
 
 from ._messages import close_matches, listing
 from ._reruns import recorded_arguments
-from ._sample_scores import VALUE_KINDS
+from ._sample_scores import value_kind
 from ._rule_sets import (
     ANOVA_FDR,
     BY_NAME,
@@ -305,13 +305,12 @@ def checked_extras(
             "result must be a DoseResponseResult, from dose_response, got "
             f"{type(result).__name__}"
         )
-    scores = result.provenance["scores"]
-    if scores is not None and VALUE_KINDS[scores["type"]].rows_are_cell_types:
+    kind = value_kind(result.provenance["scores"])
+    if kind is not None and kind.rows_are_cell_types:
         raise ValueError(
             "the dose-response records describe the analysis of pseudobulk profiles "
-            "of a cell type, and this result tests "
-            f"{VALUE_KINDS[scores['type']].description}, from composition_dose_response; "
-            "its tables, settings and provenance describe it"
+            f"of a cell type, and this result tests {kind.description}, from "
+            "composition_dose_response; its tables, settings and provenance describe it"
         )
     if points_of_departure is not None:
         if not isinstance(points_of_departure, PointsOfDeparture):
@@ -492,8 +491,8 @@ def _has_cells(provenance: Mapping[str, Any]) -> bool:
 
 def _row_word(provenance: Mapping[str, Any]) -> str:
     """What a row of the tests is: a gene, or for scores a gene set or a source."""
-    scores = provenance["scores"]
-    return "gene" if scores is None else VALUE_KINDS[scores["type"]].noun
+    kind = value_kind(provenance["scores"])
+    return "gene" if kind is None else kind.noun
 
 
 def _random_effects(result: DoseResponseResult) -> list[str]:
@@ -504,7 +503,9 @@ def _random_effects(result: DoseResponseResult) -> list[str]:
 
 def _scores_text(scores: Mapping[str, Any]) -> str:
     """Scores tested in place of genes, in words."""
-    what = VALUE_KINDS[scores["type"]].description
+    kind = value_kind(scores)
+    assert kind is not None  # the record of scores
+    what = kind.description
     return (
         f"the {what} of one cell type's samples, by {_SCORE_METHODS[scores['method']]}"
     )

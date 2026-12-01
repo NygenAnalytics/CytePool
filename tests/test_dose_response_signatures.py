@@ -121,12 +121,14 @@ def assert_scaled(ours: Any, theirs: Any, tolerance: float = 1e-10) -> None:
 
 
 def assert_p_values(ours: Any, theirs: Any, tolerance: float = 1e-10) -> None:
-    """p-values, to a tolerance relative to p max(1, |log p|), NaN where R has NA."""
+    """p-values, to a tolerance relative to p max(1, |log p|), NaN where R has NA; a
+    p-value of R's at 0, below the smallest double, scales as 1e-300."""
     a, b = np.asarray(ours, dtype=float), np.asarray(theirs, dtype=float)
     assert a.shape == b.shape
     assert_array_equal(np.isnan(a), np.isnan(b))
     keep = ~np.isnan(b)
-    scale = b[keep] * np.maximum(1.0, np.abs(np.log(b[keep])))
+    floor = np.maximum(b[keep], 1e-300)
+    scale = floor * np.maximum(1.0, np.abs(np.log(floor)))
     assert np.all(np.abs(a[keep] - b[keep]) <= tolerance * scale)
 
 
@@ -818,7 +820,10 @@ def test_scores_refuse_what_applies_to_a_cube() -> None:
         dose_response(twice, design, dose=AXIS)
     with pytest.raises(ValueError, match="scores have no fold change"):
         dose_response(scores, design, dose=AXIS, gate={"fold_change": 1.5})
-    with pytest.raises(ValueError, match="this result tests pathway scores"):
+    with pytest.raises(
+        ValueError,
+        match="tests gene-set scores, which it does not keep; check the genes",
+    ):
         permutation_check(job_result("ladder"))
     result = job_result("ladder")
     for genes in (5, {"falling": 1}):

@@ -97,7 +97,7 @@ import numpy as np
 import numpy.typing as npt
 
 from ._analysis_records import cube_samples, only_key
-from ._columns import missing_mask, text_column
+from ._columns import checked_sample_column, missing_mask, text_column
 from ._doses import column_doses, distinct_doses, dose_text, is_axis_column
 from ._expression_values import MIN_CELLS
 from ._group_fits import (
@@ -109,7 +109,7 @@ from ._group_fits import (
 )
 from ._linear_algebra import column_space
 from ._masked_arrays import reject_masked
-from ._messages import close_matches, fitted_lines, listing, quoted
+from ._messages import fitted_lines, listing, quoted
 from ._options import checked_choice
 from ._rule_sets import (
     ETAP_2024,
@@ -121,7 +121,7 @@ from ._rule_sets import (
     ETAP_STEP_TOLERANCE,
     ETAP_VEHICLE_SAMPLES,
 )
-from ._sample_scores import SampleScores, design_rows, sample_scores
+from ._sample_scores import VALUE_KINDS, SampleScores, design_rows, sample_scores
 from .activity import Activities
 from .cube import Cube
 from .design import Design
@@ -190,7 +190,9 @@ class DoseDesignReport:
 
     ``design_check`` is :meth:`Design.check` of the design given, and ``settings``
     the settings of the check, the dose axis as :meth:`DoseAxis.to_dict` gives it,
-    with None for ``min_cells`` and ``min_counts`` for scores.
+    with None for ``min_cells`` and ``min_counts`` for scores, and ``values``, the
+    kind of values of samples checked, as a result's ``provenance["scores"]["type"]``
+    names it, or None for a cube.
     https://docs.nygen.io/CytePool/statistics/dose-response#dose-design-check
     explains how to read the report.
 
@@ -311,8 +313,9 @@ class DoseDesignReport:
     def settings(self) -> dict[str, Any]:
         """The settings of the check as a new dict, with ``dose``, the axis as
         :meth:`DoseAxis.to_dict` gives it, which ``DoseAxis(**settings["dose"])``
-        rebuilds, and ``batch``, ``rules``, ``sex``, ``min_cells``, ``min_counts`` and
-        ``groups``, as given."""
+        rebuilds, ``batch``, ``rules``, ``sex``, ``min_cells``, ``min_counts`` and
+        ``groups``, as given, and ``values``, the kind of values of samples checked,
+        None for a cube."""
         settings: dict[str, Any] = json.loads(self._settings)
         return settings
 
@@ -365,10 +368,16 @@ class DoseDesignReport:
         settings = self.settings
         unit = settings["dose"]["unit"]
         doses = np.unique(self._doses["dose"])
+        # The one group of a composition is its cell types, not a cell type.
+        kind = None if settings["values"] is None else VALUE_KINDS[settings["values"]]
+        checked = (
+            kind.description
+            if kind is not None and kind.rows_are_cell_types
+            else _count(len(self._summary), "cell type")
+        )
         header = (
-            f"DoseDesignReport: {_count(len(self._summary), 'cell type')}, "
-            f"{_count(doses.size, 'dose group')} from {doses[0]:g} to {doses[-1]:g} "
-            f"{unit}"
+            f"DoseDesignReport: {checked}, {_count(doses.size, 'dose group')} from "
+            f"{doses[0]:g} to {doses[-1]:g} {unit}"
         )
         if settings["batch"] is not None:
             header += f", batch {settings['batch']!r}"
@@ -441,7 +450,7 @@ class DoseDesignReport:
 
 
 def check_dose_design(
-    data: Cube | PathwayScores | Activities | SampleScores,
+    data: Cube | PathwayScores | Activities,
     design: Design,
     *,
     dose: DoseAxis,
@@ -542,6 +551,7 @@ def check_dose_design(
         "min_cells": inputs.min_cells,
         "min_counts": inputs.min_counts,
         "groups": None if groups is None else [check.group_id for check in checks],
+        "values": None if inputs.scores is None else inputs.scores.record["type"],
     }
     return DoseDesignReport(
         _summary_table(checks, minimums),
@@ -720,18 +730,7 @@ def _refuse_dose_terms(design: Design, axis: DoseAxis) -> None:
 
 def _labels(samples: Table, column: Any, argument: str) -> list[str]:
     """The values of a column of the design's samples, as labels."""
-    if not isinstance(column, str):
-        raise TypeError(
-            f"{argument} must name a column of the design's samples (str), got "
-            f"{type(column).__name__}"
-        )
-    if column not in samples:
-        raise ValueError(
-            f"{argument} names {column!r}, which is not a column of the design's "
-            f"samples{close_matches(column, samples.columns)}; columns are: "
-            f"{listing([repr(name) for name in samples.columns])}"
-        )
-    values = samples[column]
+    values = checked_sample_column(samples, column, argument)
     missing = np.flatnonzero(missing_mask(values))
     if missing.size:
         # The design's samples were matched to the cube's by their text ids.

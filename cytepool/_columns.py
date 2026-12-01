@@ -1,4 +1,5 @@
-"""Columns of tables: text columns for results, missing values and equality.
+"""Columns of tables: text columns for results, missing values, equality, and the
+column of a design's samples that an argument names.
 
 A ``Table`` and the cubes, designs and conversions that build on it read columns the
 same way: None, NaN and NaT mark missing values, two columns are equal where their
@@ -7,8 +8,15 @@ attributes it has, without importing pandas.
 """
 
 from collections.abc import Sequence
+from typing import TYPE_CHECKING, Any
 
 import numpy as np
+
+from ._masked_arrays import reject_masked
+from ._messages import close_matches, listing
+
+if TYPE_CHECKING:
+    from .table import Table
 
 
 def text_column(values: Sequence[str | None]) -> np.ndarray:
@@ -70,3 +78,28 @@ def with_missing(column: np.ndarray, mask: np.ndarray) -> np.ndarray:
         result[mask] = np.nan
     result.flags.writeable = False
     return result
+
+
+def checked_sample_column(samples: "Table", column: Any, argument: str) -> np.ndarray:
+    """The column of a design's samples that an argument names, such as the ``batch``
+    of check_dose_design.
+
+    Raises:
+        TypeError: If ``column`` is not a string, or is a numpy masked array.
+        ValueError: If ``column`` is not a column of ``samples``; the message lists
+            the columns.
+    """
+    if not isinstance(column, str):
+        reject_masked(column, argument)
+        raise TypeError(
+            f"{argument} must name a column of the design's samples (str), got "
+            f"{type(column).__name__}"
+        )
+    if column not in samples:
+        raise ValueError(
+            f"{argument} names {column!r}, which is not a column of the design's "
+            f"samples{close_matches(column, samples.columns)}; columns are: "
+            f"{listing([repr(name) for name in samples.columns])}"
+        )
+    found: np.ndarray = samples[column]
+    return found

@@ -58,12 +58,18 @@ import numpy as np
 from ._analysis_records import (
     cube_record,
     design_record,
-    matched_samples,
     only_key,
     software_versions,
 )
-from ._cell_numbers import OFFSET, SAMPLE_ID, cell_number_cube, exact_totals
-from ._cell_numbers import ratio_to_others
+from ._cell_numbers import (
+    OFFSET,
+    SAMPLE_ID,
+    cell_number_cube,
+    design_cells,
+    exact_totals,
+    ratio_to_others,
+    with_cells,
+)
 from ._columns import text_column
 from ._masked_arrays import reject_masked
 from ._messages import fitted_lines, listing, quoted
@@ -452,17 +458,7 @@ def propeller(
         "trend": checked_flag(trend, "trend"),
         "f_tests": _factor_names(f_tests),
     }
-    named = "the cube" if given == "cube" else "the table of cell numbers"
-    cube_rows, design_rows = matched_samples(
-        cube,
-        design,
-        no_ids="the design's sample table has no 'sample_id' column, so its rows cannot "
-        f"be matched to the samples of {named}; build the Design from a table whose "
-        f"'sample_id' column holds the sample ids of {named}",
-        text_ids=f"the sample ids of {named} are",
-        data=named,
-        data_ids=f"sample ids of {named}",
-    )
+    cells, cube_rows, design_rows = design_cells(cube, given, design)
     # make_contrasts refuses contrasts that are or hold a numpy masked array.
     tested = (
         design.contrasts if contrasts is None else make_contrasts(contrasts, design)
@@ -484,11 +480,10 @@ def propeller(
             f"columns are: {', '.join(design.columns)}"
         )
 
-    assert cube.n_cells is not None  # cell_number_cube refuses a cube without them
     sample_ids = cube.samples[SAMPLE_ID][cube_rows]
     group_ids = cube.groups["group_id"]
     fit = _fit(
-        cube.n_cells[cube_rows],  # the design's samples, in the data's order
+        cells,  # the design's samples, in the data's order
         design.matrix[design_rows],
         design,
         settings["transform"],
@@ -582,23 +577,13 @@ class _Fit:
 def _fit(cells: np.ndarray, matrix: np.ndarray, design: Design, transform: str) -> _Fit:
     """Leave out the samples and groups without cells, transform, and fit."""
     totals = exact_totals(cells, "propeller needs exact proportions")
-    # Samples and groups without cells are left out. speckle keeps an unused level of
-    # a factor of labels: it tests an unused group, whose half cells change the logits
-    # of the others, and gives an unused sample the logit of 1 / (number of groups)
-    # in every group, or NaN with the arcsine, which limma leaves out (found by
-    # probing).
-    used = totals > 0.0
-    group_cells = cells[used].sum(axis=0)
-    tested = group_cells > 0
-    n_tested = int(np.count_nonzero(tested))
-    if n_tested < 2:
-        raise ValueError(
-            f"{n_tested} group{'' if n_tested == 1 else 's'} of the data "
-            f"{'has' if n_tested == 1 else 'have'} cells in the samples of the "
-            "design, and a test of composition compares the proportions of at least "
-            "two groups"
-        )
-    counts = np.ascontiguousarray(cells[np.ix_(used, tested)])
+    used, tested = with_cells(
+        cells,
+        totals,
+        "group",
+        "a test of composition compares the proportions of at least two groups",
+    )
+    counts = cells[np.ix_(used, tested)]
     x = counts.astype(np.float64)
     n = totals[used][:, np.newaxis]
     if transform == "logit":
@@ -625,7 +610,7 @@ def _fit(cells: np.ndarray, matrix: np.ndarray, design: Design, transform: str) 
         used=used,
         tested=tested,
         sample_cells=cells.sum(axis=1),
-        group_cells=group_cells,
+        group_cells=cells[used].sum(axis=0),
         cells=counts,
         proportions=x / n,
         transformed=transformed,

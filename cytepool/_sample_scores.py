@@ -19,6 +19,7 @@ References:
 """
 
 from collections import Counter
+from collections.abc import Mapping
 from typing import Any, NamedTuple
 
 import numpy as np
@@ -59,6 +60,10 @@ class ValueKind(NamedTuple):
     rows_are_cell_types: bool
 
 
+COMPOSITION, RECOVERY = "composition", "recovery"
+"""The kinds of values of cell numbers, and the group each result tests them as: each
+cell type's cells per other cell, and its cells recovered per cell loaded."""
+
 VALUE_KINDS: dict[str, ValueKind] = {
     "PathwayScores": ValueKind(
         "gene_set",
@@ -78,7 +83,7 @@ VALUE_KINDS: dict[str, ValueKind] = {
         "every score of this sample is missing",
         False,
     ),
-    "composition": ValueKind(
+    COMPOSITION: ValueKind(
         "cell_type",
         "cell type",
         "cell type",
@@ -87,7 +92,7 @@ VALUE_KINDS: dict[str, ValueKind] = {
         "no cells in any cell type",
         True,
     ),
-    "recovery": ValueKind(
+    RECOVERY: ValueKind(
         "cell_type",
         "cell type",
         "cell type",
@@ -98,6 +103,19 @@ VALUE_KINDS: dict[str, ValueKind] = {
     ),
 }
 """Each kind of values of samples, by the type its record names."""
+
+
+def value_kind(scores: Mapping[str, Any] | None) -> ValueKind | None:
+    """The kind of a result's values of samples, from their record (a result's
+    ``provenance["scores"]``); None for a cube's genes, which have no such record."""
+    return None if scores is None else VALUE_KINDS[scores["type"]]
+
+
+def tests_cell_types(scores: Mapping[str, Any] | None) -> bool:
+    """Whether a result's rows are the cell types of a composition or of their
+    recovery, from the record of its values of samples."""
+    kind = value_kind(scores)
+    return kind is not None and kind.rows_are_cell_types
 
 
 class SampleScores(NamedTuple):

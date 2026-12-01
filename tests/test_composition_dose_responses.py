@@ -29,6 +29,7 @@ from cytepool import (
     Design,
     DoseAxis,
     DoseResponseResult,
+    Network,
     Table,
     cell_loss_flags,
     composition_dose_response,
@@ -38,10 +39,12 @@ from cytepool import (
     points_of_departure,
     propeller,
     simulate_dose_series,
+    ulm,
     write_dose_response_records,
 )
 from cytepool.composition_dose_responses import _cell_type_values
 from cytepool.stats.potency import benchmark_doses
+from test_dose_response_signatures import assert_p_values, assert_scaled, numbers
 
 DATA = Path(__file__).parent / "data" / "composition_dose_response"
 AXIS = DoseAxis("dose", unit="ug/kg", metric="administered")
@@ -54,46 +57,6 @@ LADDER = [0.0, 0.1, 0.3, 1.0, 3.0, 10.0]
 def reference(name: str) -> dict[str, Any]:
     found: dict[str, Any] = json.loads((DATA / name).read_text())
     return found
-
-
-def numbers(value: Any) -> np.ndarray:
-    """R's numbers as float64, with its NA, NaN and Inf, which it writes as text."""
-
-    def floats(item: Any) -> Any:
-        if isinstance(item, list):
-            return [floats(x) for x in item]
-        if item is None or item in ("NA", "NaN"):
-            return math.nan
-        if isinstance(item, str):
-            return float(item.replace("Inf", "inf"))
-        return item
-
-    return np.array(floats(value), dtype=np.float64)
-
-
-def assert_scaled(ours: Any, theirs: Any, tolerance: float = 1e-10) -> None:
-    """Differences over max(|reference|, 1), with NaN where the reference has it."""
-    a, b = np.asarray(ours, dtype=float), np.asarray(theirs, dtype=float)
-    assert a.shape == b.shape
-    assert_array_equal(np.isnan(a), np.isnan(b))
-    keep = ~np.isnan(b)
-    same = a[keep] == b[keep]  # infinities alike
-    with np.errstate(invalid="ignore"):
-        difference = np.where(same, 0.0, np.abs(a[keep] - b[keep]))
-    assert np.all(difference <= tolerance * np.maximum(np.abs(b[keep]), 1.0))
-
-
-def assert_p_values(ours: Any, theirs: Any, tolerance: float = 1e-10) -> None:
-    """p-values within tolerance relative to p max(1, |log p|)."""
-    a, b = np.asarray(ours, dtype=float), np.asarray(theirs, dtype=float)
-    assert a.shape == b.shape
-    assert_array_equal(np.isnan(a), np.isnan(b))
-    keep = ~np.isnan(b)
-    a, b = a[keep], b[keep]
-    scale = np.maximum(b, 1e-300) * np.maximum(
-        1.0, np.abs(np.log(np.maximum(b, 1e-300)))
-    )
-    assert np.all(np.abs(a - b) <= tolerance * scale)
 
 
 def cells_cube(n_cells: Any, sample_ids: list[str], cell_types: list[str]) -> Cube:
@@ -225,11 +188,19 @@ def assert_matches_limma(
         assert_p_values(table["adjusted_p_value"], numbers(values["adj"]), tolerance)
     each = result.table(name="each_dose")
     k = len(entry["doses"]) - 1
-    for column, key in (("estimate", "estimate"), ("standard_error", "se"), ("t", "t")):
+    for column, key in (
+        ("estimate", "estimate"),
+        ("standard_error", "se"),
+        ("t", "t"),
+        ("log_odds", "B"),
+    ):
         mine = np.asarray(each[column], dtype=float).reshape(k, -1).T
         assert_scaled(mine, np.atleast_2d(numbers(theirs["each_dose"][key])), tolerance)
-    mine = np.asarray(each["p_value"], dtype=float).reshape(k, -1).T
-    assert_p_values(mine, np.atleast_2d(numbers(theirs["each_dose"]["p"])), tolerance)
+    for column, key in (("p_value", "p"), ("adjusted_p_value", "adj")):
+        mine = np.asarray(each[column], dtype=float).reshape(k, -1).T
+        assert_p_values(
+            mine, np.atleast_2d(numbers(theirs["each_dose"][key])), tolerance
+        )
 
 
 @pytest.mark.parametrize(
@@ -267,6 +238,14 @@ def test_the_moderation_is_propellers_by_default() -> None:
     assert float(ordinary.summary["df_prior"][0]) < 0.5 * float(
         result.summary["df_prior"][0]
     )
+
+
+def test_a_trend_of_the_prior_matches_limma() -> None:
+    # eBayes(trend = TRUE, robust = TRUE): the prior variance follows the mean value of
+    # the 12 cell types, which limma solves to a tolerance.
+    result = run("many", trend=True)
+    assert result.provenance["analysis_settings"] == {"trend": True, "robust": True}
+    assert_matches_limma(result, "many_trend", 1e-6)
 
 
 def test_each_dose_and_dose_groups_route_as_propeller_tests_them() -> None:
@@ -337,6 +316,85 @@ def test_the_cells_loaded_move_only_the_level() -> None:
     assert_allclose(b["bmd"], a["bmd"], rtol=1e-6)
 
 
+def test_exponential_models_move_with_the_unit_of_the_cells_loaded() -> None:
+    # The same loading for every sample, in cells and in thousands of cells: the tests
+    # and the curves of the location-free models do not move, while the exponential
+    # models, whose means must lie above 0, fit only the values of more cells recovered
+    # than loaded, so their fits depend on the unit.
+    options = {"cells_loaded": "cells_loaded", "models": "epa", "bmr": FALL}
+    found = {}
+    for loaded in (5.0, 5000.0):
+        cube, design = recovery_case(loaded=np.full(18, loaded))
+        found[loaded] = composition_dose_response(cube, design, dose=AXIS, **options)
+    thousands, cells = found[5.0], found[5000.0]
+    assert_allclose(
+        thousands.table(name="spline")["p_value"],
+        cells.table(name="spline")["p_value"],
+        rtol=1e-12,
+    )
+    for model in ("linear", "polynomial_2", "power", "hill"):
+        a = benchmark_doses(thousands.curve_fits(), FALL, model=model)
+        b = benchmark_doses(cells.curve_fits(), FALL, model=model)
+        for bound in ("bmd", "bmdl", "bmdu"):
+            assert_allclose(getattr(a, bound), getattr(b, bound), rtol=1e-6)
+    reasons = {
+        loaded: result.table(name="curves").filter(
+            result.table(name="curves")["model"] == "exponential_3"
+        )["not_fitted_reason"]
+        for loaded, result in found.items()
+    }
+    assert (reasons[5.0] == "").all()
+    assert all(
+        r.startswith("a dose-group mean is at or below 0") for r in reasons[5000.0]
+    )
+
+
+def test_recovery_reads_each_samples_cells_loaded_by_id() -> None:
+    # The design lists the samples in another order than the data: each sample's
+    # cells loaded still divide its own cells.
+    cube, design, _, _ = case("recovery")
+    order = np.random.default_rng(7).permutation(len(design.samples))
+    shuffled = Design(
+        {k: np.asarray(v)[order] for k, v in design.samples.to_dict().items()}, "~ 1"
+    )
+    loaded = dict(
+        zip(
+            design.samples["sample_id"].tolist(),
+            np.asarray(design.samples["cells_loaded"], dtype=float).tolist(),
+            strict=True,
+        )
+    )
+    per_row = np.array([loaded[s] for s in cube.samples["sample_id"].tolist()])
+    cells = np.asarray(cube.n_cells, dtype=float)
+    found = _cell_type_values(cube, shuffled, "cells_loaded")
+    assert_allclose(found.values, np.log2((cells + 0.5) / per_row[:, None]), rtol=1e-15)
+    one = composition_dose_response(
+        cube, design, dose=AXIS, cells_loaded="cells_loaded"
+    )
+    other = composition_dose_response(
+        cube, shuffled, dose=AXIS, cells_loaded="cells_loaded"
+    )
+    assert_allclose(
+        other.table(name="spline")["p_value"],
+        one.table(name="spline")["p_value"],
+        rtol=1e-12,
+    )
+
+
+def test_cells_loaded_as_whole_numbers() -> None:
+    # Cells seeded are counted in whole numbers: an integer column reads as its floats.
+    cube, design, _, _ = case("recovery")
+    columns = design.samples.to_dict()
+    whole = np.asarray(columns["cells_loaded"]).round().astype(np.int64)
+    integers = _cell_type_values(
+        cube, Design(columns | {"n": whole}, "~ 1"), "n"
+    ).values
+    floats = _cell_type_values(
+        cube, Design(columns | {"n": whole.astype(float)}, "~ 1"), "n"
+    ).values
+    assert_array_equal(integers, floats)
+
+
 def test_equal_loading_gives_differences_of_mean_log2_cells() -> None:
     cube, design = recovery_case(loaded=np.full(18, 5000.0))
     result = composition_dose_response(
@@ -377,6 +435,20 @@ def test_samples_without_cells() -> None:
     assert recovery.provenance["scores"]["left_out"] == {
         "absent": "no cells in any sample"
     }
+
+
+def test_the_printout_names_the_cell_types_left_out_and_counts_cell_types() -> None:
+    cube, design, _, _ = case("sparse")
+    text = repr(composition_dose_response(cube, design, dose=AXIS))
+    assert "left out: 'absent', no cells in the samples used" in text
+    assert "left out" not in repr(run("ladder"))
+    averaged = run(
+        "ladder", models="epa", bmr=FALL, averaging="akaike", n_resamples=20, rng=1
+    )
+    passed = int(np.count_nonzero(averaged.table(name="gate")["passes_gate"]))
+    assert f"bootstrap bounds for {passed} cell types that pass the gate" in " ".join(
+        repr(averaged).split()
+    )
 
 
 def test_more_cells_recovered_than_loaded_are_kept() -> None:
@@ -531,8 +603,10 @@ def test_order_and_a_table_give_the_same_rows() -> None:
         name: cells[:, g] for g, name in enumerate(names)
     }
     expected = result.table(name="spline")
-    for data in (shuffled, Table(table)):
-        found = composition_dose_response(data, design, dose=AXIS).table(name="spline")
+    for data, given in ((shuffled, "cube"), (Table(table), "table")):
+        fitted = composition_dose_response(data, design, dose=AXIS)
+        assert fitted.provenance["scores"]["settings"]["input"] == given
+        found = fitted.table(name="spline")
         order = [
             found["cell_type"].tolist().index(c) for c in expected["cell_type"].tolist()
         ]
@@ -554,6 +628,25 @@ def test_the_cell_types_held_change_every_other_value() -> None:
     assert not np.allclose(some.values, every.values[:, :3])
 
 
+def test_samples_outside_the_design_change_nothing() -> None:
+    # The data hold three samples the design does not name, and a cell type with cells
+    # only there: it is left out and does not count among the I cell types.
+    cube, design, _, _ = case("ladder")
+    cells = np.asarray(cube.n_cells)
+    held = np.column_stack([cells, np.zeros(len(cells), dtype=np.int64)])
+    extra = np.array([[900, 100, 100, 100, 50, 5, 40]] * 3)
+    bigger = cells_cube(
+        np.vstack([held, extra]),
+        [*cube.samples["sample_id"].tolist(), "x1", "x2", "x3"],
+        [*cube.groups["group_id"].tolist(), "only_outside"],
+    )
+    found = _cell_type_values(bigger, design, None)
+    expected = _cell_type_values(cube, design, None)
+    assert found.ids.tolist() == expected.ids.tolist()
+    assert found.record["left_out"] == {"only_outside": "no cells in the samples used"}
+    assert_array_equal(found.values, expected.values)
+
+
 # The result.
 
 
@@ -570,7 +663,7 @@ def test_the_result_names_cell_types_and_records_the_values() -> None:
     assert record["scores"] == {
         "type": "composition",
         "method": "composition_dose_response",
-        "settings": {"offset": 0.5, "cells_loaded": None, "input": "cube"},
+        "settings": {"cells_added": 0.5, "cells_loaded": None, "input": "cube"},
         "names": ["major", "falling", "rising", "steady", "minor", "rare"],
         "left_out": {},
     }
@@ -580,28 +673,63 @@ def test_the_result_names_cell_types_and_records_the_values() -> None:
     assert "the composition of cell types" in text
     assert "Benjamini-Hochberg over the cell types" in text
     assert "6 cell types" in text
+    assert repr(result.design_report).startswith(
+        "DoseDesignReport: the composition of cell types, 6 dose groups"
+    )
+    assert result.design_report.settings["values"] == "composition"
     with pytest.raises(
         ValueError, match="this result tests the composition of cell types"
     ):
         result.fit()
     curve = result.curve(genes="falling")
     assert curve.columns[:3] == ("cell_type", "dose", "estimate")
+    # A cell type is a row of the one group, not a group: the message says how to
+    # read it.
+    for call in (
+        lambda: result.table("falling", "spline"),
+        lambda: result.curve("falling"),
+    ):
+        with pytest.raises(KeyError, match="'falling' is a row of this result's one"):
+            call()
+    with pytest.raises(KeyError, match="no cell type 'gone' was checked"):
+        result.table("gone", "spline")
 
 
 def test_scores_keep_their_record_and_columns() -> None:
+    # The record of pathway scores and activities moved into the reading of their
+    # values: it keeps what computed them, settings included.
     cube, _ = simulate_dose_series(
         LADDER, replicates=3, cell_types=1, cells=200.0, n_genes=200, rng=4
     )
-    sets = {"first": cube.features["feature_id"][:30].tolist()}
-    scores = gsva(cube, sets)
-    result = dose_response(scores, Design(cube.samples, "~ 1"), dose=AXIS)
-    assert set(result.provenance["scores"]) == {"type", "method", "settings", "names"}
-    assert result.provenance["cube"] == scores.provenance["cube"]
-    assert "adjusted_p_value_across_groups" in result.table(name="spline").columns
-    assert (
-        result.provenance["gate_adjustment"]
-        == "Benjamini-Hochberg within each cell type"
+    genes = cube.features["feature_id"].tolist()
+    group = cube.groups["group_id"][0]
+    design = Design(cube.samples, "~ 1")
+    network = Network(
+        {
+            "up": {gene: 1.0 for gene in genes[60:120]},
+            "mixed": {gene: (-1.0) ** j for j, gene in enumerate(genes[120:200])},
+        }
     )
+    activities = ulm(cube, network, group=group)
+    for data, names in (
+        (gsva(cube, {"first": genes[:30]}), ["first"]),
+        (activities, list(activities.sources)),
+    ):
+        assert data.settings
+        result = dose_response(data, design, dose=AXIS)
+        assert result.provenance["scores"] == {
+            "type": type(data).__name__,
+            "method": data.method,
+            "settings": dict(data.settings),
+            "names": names,
+        }
+        assert result.provenance["cube"] == data.provenance["cube"]
+        assert result.design_report.settings["values"] == type(data).__name__
+        assert "adjusted_p_value_across_groups" in result.table(name="spline").columns
+        assert (
+            result.provenance["gate_adjustment"]
+            == "Benjamini-Hochberg within each cell type"
+        )
 
 
 def test_the_figure_draws_cell_types() -> None:
@@ -622,11 +750,12 @@ def test_the_figure_draws_cell_types() -> None:
 def test_later_steps_refuse_the_composition(tmp_path: Path) -> None:
     result = ladder_bmds()
     with pytest.raises(
-        ValueError, match="or the composition of cell types, which it does not keep"
+        ValueError, match="tests the composition of cell types, which it does not keep$"
     ):
         permutation_check(result)
     with pytest.raises(
-        ValueError, match="or the composition of cell types, whose curves"
+        ValueError,
+        match="the composition of cell types, whose curves are one per cell type",
     ):
         points_of_departure(result)
     for call in (
@@ -699,8 +828,11 @@ def test_refusals() -> None:
         composition_dose_response(bulk, design, dose=AXIS)
     with pytest.raises(TypeError, match="data must be a Cube with cell numbers"):
         composition_dose_response(np.ones((n, 2)), design, dose=AXIS)
-    with pytest.raises(ValueError, match="runs TREAT on the fit of a cube's cell type"):
-        composition_dose_response(cube, design, dose=AXIS, gate={"fold_change": 1.25})
+    for gate in ({"fold_change": 1.25}, {"test": "spline", "fold_change": 1.25}):
+        with pytest.raises(
+            ValueError, match="runs TREAT on the fit of a cube's cell type"
+        ):
+            composition_dose_response(cube, design, dose=AXIS, gate=gate)
     with pytest.raises(TypeError, match="unexpected keyword argument 'groups'"):
         composition_dose_response(cube, design, dose=AXIS, groups=["major"])  # type: ignore[call-arg]
 
@@ -823,9 +955,23 @@ def with_bmdl(
     return rebuild(*args[:6], found, *args[7:])
 
 
+def with_gate(
+    result: DoseResponseResult, cell_type: str, passes: bool
+) -> DoseResponseResult:
+    """The composition with one cell type's call by the gate set to ``passes``."""
+    rebuild, args = result.__reduce__()
+    tables = dict(args[1])
+    (key,) = [key for key in tables if key[1] == "gate"]
+    gate = tables[key]
+    calls = np.array(gate["passes_gate"], copy=True)
+    calls[gate["cell_type"].tolist().index(cell_type)] = passes
+    tables[key] = gate.with_columns({"passes_gate": calls})
+    return rebuild(args[0], tables, *args[2:])
+
+
 def test_flags_read_the_bmdl_of_a_fall() -> None:
     composition, genes, _ = flag_series()
-    flags = cell_loss_flags(genes, "lost", composition=composition)
+    flags = cell_loss_flags(genes, "lost", abundance=composition)
     rows = composition.table(name="benchmark_doses")
     row = rows.filter((rows["cell_type"] == "lost") & (rows["bmr"] == FALL.label))
     assert row["direction"][0] == "down"
@@ -839,11 +985,11 @@ def test_flags_read_the_bmdl_of_a_fall() -> None:
     bmd = np.asarray(flags["bmd"], dtype=float)
     g = int(np.flatnonzero(np.isfinite(bmd))[0])
     at = cell_loss_flags(
-        genes, "lost", composition=with_bmdl(composition, "lost", bmd[g])
+        genes, "lost", abundance=with_bmdl(composition, "lost", bmd[g])
     )
     assert at["in_loss_range"][g]
     above = with_bmdl(composition, "lost", float(np.nextafter(bmd[g], np.inf)))
-    assert not cell_loss_flags(genes, "lost", composition=above)["in_loss_range"][g]
+    assert not cell_loss_flags(genes, "lost", abundance=above)["in_loss_range"][g]
     # Genes without a BMD are never in the range.
     assert not np.asarray(flags["in_loss_range"])[~np.isfinite(bmd)].any()
 
@@ -853,19 +999,170 @@ def test_no_loss_range_where_a_cell_type_rises_or_is_not_reached() -> None:
     rows = composition.table(name="benchmark_doses")
     steady = rows.filter((rows["cell_type"] == "steady") & (rows["bmr"] == FALL.label))
     assert steady["direction"][0] == "up"
-    flags = cell_loss_flags(genes, "steady", composition=composition)
+    flags = cell_loss_flags(genes, "steady", abundance=composition)
     assert np.isnan(flags["loss_bmdl"]).all() and not flags["in_loss_range"].any()
     rising = with_bmdl(composition, "lost", 0.01, direction="up")
-    assert not cell_loss_flags(genes, "lost", composition=rising)["in_loss_range"].any()
+    assert not cell_loss_flags(genes, "lost", abundance=rising)["in_loss_range"].any()
     unbounded = with_bmdl(composition, "lost", math.nan)
-    found = cell_loss_flags(genes, "lost", composition=unbounded)
+    found = cell_loss_flags(genes, "lost", abundance=unbounded)
     assert np.isnan(found["loss_bmdl"]).all() and not found["in_loss_range"].any()
+
+
+def test_no_loss_range_where_the_abundance_fails_its_gate() -> None:
+    # The fall of a cell type whose change the gate does not call starts no range.
+    composition, genes, cube = flag_series()
+    rows = composition.table(name="benchmark_doses")
+    lost = rows.filter((rows["cell_type"] == "lost") & (rows["bmr"] == FALL.label))
+    assert lost["passes_gate"][0] and lost["direction"][0] == "down"
+    failed = cell_loss_flags(
+        genes, "lost", abundance=with_gate(composition, "lost", False)
+    )
+    assert np.isnan(failed["loss_bmdl"]).all() and not failed["in_loss_range"].any()
+    # Cell numbers drawn with no change in any cell type, for the same samples: the
+    # best model's curve of 'lost' falls, with a BMDL, as it does for about half of
+    # the cell types of such series, and the gate does not call it.
+    rng = np.random.default_rng(0)
+    shape = (len(cube.samples), 3)
+    cells = rng.poisson(300.0 * np.exp(0.3 * rng.standard_normal(shape)))
+    null = composition_dose_response(
+        cells_cube(
+            cells, cube.samples["sample_id"].tolist(), ["lost", "steady", "other"]
+        ),
+        Design(cube.samples, "~ 1"),
+        dose=AXIS,
+        models="epa",
+        bmr=FALL,
+    )
+    rows = null.table(name="benchmark_doses")
+    row = rows.filter((rows["cell_type"] == "lost") & (rows["bmr"] == FALL.label))
+    assert not row["passes_gate"][0] and row["direction"][0] == "down"
+    assert np.isfinite(row["bmdl"][0])
+    flags = cell_loss_flags(genes, "lost", abundance=null)
+    assert np.isnan(flags["loss_bmdl"]).all() and not flags["in_loss_range"].any()
+
+
+def test_flags_of_a_cell_type_whose_abundance_does_not_vary() -> None:
+    # A cell type with the same few cells in every sample of a dose group, under equal
+    # loading, is tested but fitted as missing: no curve, no call by the gate, and so
+    # no loss range, without an error.
+    _, genes, cube = flag_series()
+    cells = np.asarray(cube.n_cells).copy()
+    names = cube.groups["group_id"].tolist()
+    doses = np.asarray(cube.samples["dose"], dtype=float)
+    cells[:, names.index("steady")] = np.select(
+        [doses == 1.0, doses == 10.0], [1, 2], 0
+    )
+    samples = cube.samples.with_columns(loaded=np.full(len(cells), 1000.0))
+    recovery = composition_dose_response(
+        cells_cube(cells, cube.samples["sample_id"].tolist(), names),
+        Design(samples, "~ 1"),
+        dose=AXIS,
+        cells_loaded="loaded",
+        models="epa",
+        bmr=FALL,
+    )
+    assert recovery.provenance["scores"]["names"] == names
+    assert list(recovery.provenance["groups"][0]["fit"]["scores_not_tested"]) == [
+        "steady"
+    ]
+    assert "steady" not in recovery.table(name="benchmark_doses")["cell_type"].tolist()
+    flags = cell_loss_flags(genes, "steady", abundance=recovery)
+    assert np.isnan(flags["loss_bmdl"]).all() and not flags["in_loss_range"].any()
+
+
+def test_flags_read_the_one_cell_type_of_a_result_without_group() -> None:
+    # A cell type's pathway scores, and a result of one cell type's genes: group may be
+    # left out, and the flags read that cell type's loss range.
+    composition, genes, cube = flag_series()
+    design = Design(cube.samples, "~ 1")
+    features = cube.features["feature_id"].tolist()
+    scores = dose_response(
+        gsva(cube, {"first": features[:20], "second": features[20:45]}, group="lost"),
+        design,
+        dose=AXIS,
+        models="epa",
+        bmr=BenchmarkResponse.absolute(0.2),
+    )
+    one = dose_response(
+        cube.select(groups=["lost"]),
+        design,
+        dose=AXIS,
+        models="epa",
+        bmr=BenchmarkResponse.absolute(math.log2(1.5)),
+    )
+    rows = composition.table(name="benchmark_doses")
+    lost = rows.filter((rows["cell_type"] == "lost") & (rows["bmr"] == FALL.label))
+    for result in (scores, one):
+        flags = cell_loss_flags(result, abundance=composition)
+        assert_array_equal(flags["loss_bmdl"], np.full(len(flags), lost["bmdl"][0]))
+        bmd = np.asarray(flags["bmd"], dtype=float)
+        assert_array_equal(flags["in_loss_range"], bmd >= lost["bmdl"][0])
+    assert cell_loss_flags(scores, abundance=composition).columns[0] == "gene_set"
+    assert_array_equal(
+        cell_loss_flags(one, abundance=composition)["in_loss_range"],
+        cell_loss_flags(genes, "lost", abundance=composition)["in_loss_range"],
+    )
+
+
+def test_flags_read_an_averaged_composition() -> None:
+    # The docs read loss ranges from curves averaged over the models, whose bootstrap
+    # bounds only the cell types that pass the gate get.
+    _, genes, cube = flag_series()
+    averaged = composition_dose_response(
+        cube,
+        Design(cube.samples, "~ 1"),
+        dose=AXIS,
+        models="epa",
+        bmr=FALL,
+        averaging="akaike",
+        n_resamples=50,
+        rng=1,
+    )
+    rows = averaged.table(name="benchmark_doses")
+    rows = rows.filter(rows["bmr"] == FALL.label)
+    lost = rows.filter(rows["cell_type"] == "lost")
+    assert lost["passes_gate"][0] and lost["direction"][0] == "down"
+    flags = cell_loss_flags(genes, "lost", abundance=averaged)
+    assert_array_equal(flags["loss_bmdl"], np.full(len(flags), lost["bmdl"][0]))
+    bmd = np.asarray(flags["bmd"], dtype=float)
+    assert_array_equal(flags["in_loss_range"], bmd >= lost["bmdl"][0])
+    steady = rows.filter(rows["cell_type"] == "steady")
+    assert not steady["passes_gate"][0] and np.isnan(steady["bmdl"][0])
+    found = cell_loss_flags(genes, "steady", abundance=averaged)
+    assert np.isnan(found["loss_bmdl"]).all() and not found["in_loss_range"].any()
+
+
+def test_recovery_is_tested_over_its_cell_types() -> None:
+    result = run("recovery", models="epa", bmr=FALL)
+    assert "adjusted_p_value_across_groups" not in result.table(name="spline").columns
+    assert (
+        result.provenance["gate_adjustment"] == "Benjamini-Hochberg over the cell types"
+    )
+    assert result.provenance["groups"][0]["curves"]["data"] == (
+        "each cell type's values in the fit, against the samples' doses"
+    )
+    # A recovery result marks loss ranges as a composition does.
+    _, genes, cube = flag_series()
+    samples = cube.samples.with_columns(loaded=np.full(len(cube.samples), 1000.0))
+    recovery = composition_dose_response(
+        cube,
+        Design(samples, "~ 1"),
+        dose=AXIS,
+        cells_loaded="loaded",
+        models="epa",
+        bmr=FALL,
+    )
+    rows = recovery.table(name="benchmark_doses")
+    lost = rows.filter((rows["cell_type"] == "lost") & (rows["bmr"] == FALL.label))
+    assert lost["passes_gate"][0] and lost["direction"][0] == "down"
+    flags = cell_loss_flags(genes, "lost", abundance=recovery)
+    assert_array_equal(flags["loss_bmdl"], np.full(len(flags), lost["bmdl"][0]))
 
 
 def test_a_bmdl_of_0_flags_every_bmd() -> None:
     composition, genes, _ = flag_series()
     flags = cell_loss_flags(
-        genes, "lost", composition=with_bmdl(composition, "lost", 0.0)
+        genes, "lost", abundance=with_bmdl(composition, "lost", 0.0)
     )
     bmd = np.asarray(flags["bmd"], dtype=float)
     assert_array_equal(flags["in_loss_range"], np.isfinite(bmd))
@@ -877,7 +1174,7 @@ def test_flags_read_the_bmr_given_not_the_1_sd_comparison() -> None:
     lost = rows.filter(rows["cell_type"] == "lost")
     assert lost["bmr"].tolist() == [FALL.label, "1 SD"]
     assert lost["bmdl"][0] != lost["bmdl"][1]
-    flags = cell_loss_flags(genes, "lost", composition=composition)
+    flags = cell_loss_flags(genes, "lost", abundance=composition)
     assert flags["loss_bmdl"][0] == lost["bmdl"][0]
     two = composition_dose_response(
         cube,
@@ -889,23 +1186,23 @@ def test_flags_read_the_bmr_given_not_the_1_sd_comparison() -> None:
     with pytest.raises(
         ValueError, match="benchmark doses at 2 BMRs, 'change of 0.321928'"
     ):
-        cell_loss_flags(genes, "lost", composition=two)
+        cell_loss_flags(genes, "lost", abundance=two)
 
 
 def test_flag_refusals() -> None:
     composition, genes, cube = flag_series()
     design = Design(cube.samples, "~ 1")
-    with pytest.raises(TypeError, match="composition must be a DoseResponseResult"):
-        cell_loss_flags(genes, "lost", composition=genes.table("lost", "gate"))  # type: ignore[arg-type]
+    with pytest.raises(TypeError, match="abundance must be a DoseResponseResult"):
+        cell_loss_flags(genes, "lost", abundance=genes.table("lost", "gate"))  # type: ignore[arg-type]
     with pytest.raises(TypeError, match="result must be a DoseResponseResult"):
-        cell_loss_flags(None, "lost", composition=composition)  # type: ignore[arg-type]
+        cell_loss_flags(None, "lost", abundance=composition)  # type: ignore[arg-type]
     with pytest.raises(ValueError, match="result tests the composition of cell types"):
-        cell_loss_flags(composition, "lost", composition=composition)
-    with pytest.raises(ValueError, match="composition must be a result of composition"):
-        cell_loss_flags(genes, "lost", composition=genes)
+        cell_loss_flags(composition, "lost", abundance=composition)
+    with pytest.raises(ValueError, match="abundance must be a result of composition"):
+        cell_loss_flags(genes, "lost", abundance=genes)
     plain = composition_dose_response(cube, design, dose=AXIS, models="epa")
-    with pytest.raises(ValueError, match="composition has no benchmark doses"):
-        cell_loss_flags(genes, "lost", composition=plain)
+    with pytest.raises(ValueError, match="abundance has no benchmark doses"):
+        cell_loss_flags(genes, "lost", abundance=plain)
     for axis, part in (
         (DoseAxis("dose", unit="mg/kg", metric="administered"), "unit"),
         (DoseAxis("dose", unit="ug/kg", metric="internal"), "metric"),
@@ -914,22 +1211,20 @@ def test_flag_refusals() -> None:
             cube, design, dose=axis, models="epa", bmr=FALL
         )
         with pytest.raises(ValueError, match=f"the dose axes differ in {part}"):
-            cell_loss_flags(genes, "lost", composition=other)
+            cell_loss_flags(genes, "lost", abundance=other)
     single = cube.select(samples=[f"d{k}_r1" for k in range(6)])
     descriptive = composition_dose_response(
         single, Design(single.samples, "~ 1"), dose=AXIS, models="epa", bmr=FALL
     )
     with pytest.raises(ValueError, match="have no bounds"):
-        cell_loss_flags(genes, "lost", composition=descriptive)
+        cell_loss_flags(genes, "lost", abundance=descriptive)
     doubled = dict(cube.samples.to_dict())
     doubled["dose"] = np.asarray(doubled["dose"], dtype=float) * 2.0
     moved = composition_dose_response(
         cube, Design(doubled, "~ 1"), dose=AXIS, models="epa", bmr=FALL
     )
-    with pytest.raises(
-        ValueError, match="has dose 0.1 in result and 0.2 in composition"
-    ):
-        cell_loss_flags(genes, "lost", composition=moved)
+    with pytest.raises(ValueError, match="has dose 0.1 in result and 0.2 in abundance"):
+        cell_loss_flags(genes, "lost", abundance=moved)
     fewer = cube.select(samples=cube.samples["sample_id"][1:].tolist())
     part = composition_dose_response(
         fewer, Design(fewer.samples, "~ 1"), dose=AXIS, models="epa", bmr=FALL
@@ -937,11 +1232,11 @@ def test_flag_refusals() -> None:
     with pytest.raises(
         ValueError, match="sample 'd0_r1' of 'lost' in result is not a sample"
     ):
-        cell_loss_flags(genes, "lost", composition=part)
+        cell_loss_flags(genes, "lost", abundance=part)
     with pytest.raises(KeyError, match="no cell type 'gone' was checked"):
-        cell_loss_flags(genes, "gone", composition=composition)
+        cell_loss_flags(genes, "gone", abundance=composition)
     with pytest.raises(ValueError, match="name one with group"):
-        cell_loss_flags(genes, composition=composition)
+        cell_loss_flags(genes, abundance=composition)
     some = composition_dose_response(
         cube.select(groups=["steady", "other"]),
         design,
@@ -950,6 +1245,6 @@ def test_flag_refusals() -> None:
         bmr=FALL,
     )
     with pytest.raises(
-        KeyError, match="'lost' is not among the cell types of composition"
+        KeyError, match="'lost' is not among the cell types of abundance"
     ):
-        cell_loss_flags(genes, "lost", composition=some)
+        cell_loss_flags(genes, "lost", abundance=some)

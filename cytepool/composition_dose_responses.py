@@ -2,12 +2,13 @@
 lie where a cell type is lost.
 
 A dose changes which cells a tissue holds, as well as what each cell expresses: after
-TCDD, macrophages overtook 68% of the hepatocyte nuclei that the controls held (Nault
-et al. 2023). :func:`~cytepool.composition_dose_response` tests each cell type's cells
-per other cell of its sample along dose, speckle's logit of its proportion (Phipson et
-al. 2022) in log2 units, or with ``cells_loaded`` its cells recovered per cell
-loaded, the viability readout of hashed screens (Srivatsan et al. 2020), with the
-tests, gate, curves and benchmark doses of :func:`~cytepool.dose_response`
+TCDD, hepatocytes fell from 69% of mouse liver nuclei in the controls to 14% at 30
+ug/kg, while macrophages rose from 10% to 39% (Nault et al. 2023).
+:func:`~cytepool.composition_dose_response` tests each cell type's cells per other cell
+of its sample along dose, speckle's logit of its proportion (Phipson et al. 2022) in
+log2 units, or with ``cells_loaded`` its cells recovered per cell loaded, the viability
+readout of hashed screens (Srivatsan et al. 2020), with the tests, gate, curves and
+benchmark doses of :func:`~cytepool.dose_response`
 (https://docs.nygen.io/CytePool/statistics/composition#composition-along-dose).
 :func:`~cytepool.cell_loss_flags` marks the gene benchmark doses of a cell type that
 lie at or above the lower bound of the dose at which its abundance falls: in vitro,
@@ -64,26 +65,39 @@ from typing import Any
 import numpy as np
 import numpy.typing as npt
 
-from ._analysis_records import cube_record, matched_samples
+from ._analysis_records import cube_record
 from ._cell_numbers import (
     OFFSET,
     SAMPLE_ID,
     cell_number_cube,
+    design_cells,
     exact_totals,
     ratio_to_others,
+    with_cells,
 )
-from ._columns import text_column
-from ._masked_arrays import reject_masked
-from ._messages import close_matches, listing, quoted
+from ._columns import checked_sample_column, text_column
+from ._messages import close_matches, quoted
 from ._options import checked_flag
-from ._sample_scores import VALUE_KINDS, SampleScores
+from ._sample_scores import (
+    COMPOSITION,
+    RECOVERY,
+    SampleScores,
+    tests_cell_types,
+    value_kind,
+)
 from .benchmark_responses import BenchmarkResponse
 from .candidate_shapes import CandidateShapes
 from .cube import Cube
 from .design import Design
 from .design._design_matrices import refuse_random_effects
 from .dose_axes import DoseAxis
-from .dose_responses import BENCHMARK_DOSES, DoseResponseResult, dose_response
+from .dose_responses import (
+    BENCHMARK_DOSES,
+    DOWN,
+    GATE,
+    DoseResponseResult,
+    dose_response,
+)
 from .stats.dose_curves import CONSTANT
 from .table import Table
 
@@ -91,10 +105,7 @@ __all__ = ["cell_loss_flags", "composition_dose_response"]
 
 FloatArray = npt.NDArray[np.float64]
 
-COMPOSITION, RECOVERY = "composition", "recovery"
-"""The kinds of values, and the group each result tests them as."""
 _CALLER = "composition_dose_response"
-_DOWN = "down"
 
 
 def composition_dose_response(
@@ -146,7 +157,11 @@ def composition_dose_response(
     dose_response's own default for scores is not robust. With fewer than 10 cell
     types the robust prior equals the ordinary one, and two cell types are not
     moderated. The tests, the gate, the curves of ``models``, their benchmark doses
-    at ``bmr`` and the result's methods are dose_response's.
+    at ``bmr`` and the result's methods are dose_response's. With a few cell types
+    and 2 or 3 replicates per dose, the gate calls more cell types that do not change
+    than its FDR allows, most of them cell types of a few cells per sample: on
+    simulated series of 6 cell types, none changing, it called one or more in 14.6%,
+    10.7% and 6.4% of series at 2, 3 and 4 replicates, against the 5% it targets.
 
     The benchmark dose of a cell type's abundance: ``bmr=BenchmarkResponse.absolute(
     numpy.log2(1.25))`` reads the dose at which the cell type's cells per other cell,
@@ -156,17 +171,26 @@ def composition_dose_response(
     depends on which cell types the data hold, since every other cell type counts
     towards the denominator. NTP caps an in vitro study's top concentration at a 20%
     loss of viability (NTP 2018), a cap and not a benchmark response for abundance.
-    Its bounds hold the true BMD less often than they claim: on simulated series
-    where a dominant cell type's ratio falls along a Hill curve, the best model's
-    BMDL of a 20% fall held it in 83% to 87% of series at 2 to 4 replicates when the
-    replicates varied as little as the hepatocytes of TCDD-dosed mouse livers, and in
-    22% to 69% when they varied three times as much, where curves averaged over the
-    models (``averaging="akaike"``) held it in 47% to 77%; read a composition BMD as
-    an order of magnitude.
-    Exponential models need dose-group means above 0, so a cell type with fewer cells
-    than all the others together, whose values lie below 0, gets the linear,
-    polynomial 2, power and Hill curves of ``"epa"``, and the reason for the others
-    in the column ``not_fitted_reason`` of the table ``"curves"``.
+    The dose of a 50% loss of recovery is the BMD of
+    ``BenchmarkResponse.absolute(1.0)``, a halving; the EC50 of the table
+    ``"ec50s"`` lies midway between the Hill curve's plateaus in log2 units, which is
+    not that dose. The bounds hold the true BMD less often than they claim: on
+    simulated series where a dominant cell type's ratio falls along a Hill curve, the
+    best model's BMDL of a 20% fall held it in 83% to 87% of series at 2 to 4
+    replicates when the replicates varied as little as the hepatocytes of TCDD-dosed
+    mouse livers, and in 22% to 69% when they varied three times as much, where
+    curves averaged over the models (``averaging="akaike"``) held it in 47% to 77%;
+    read a composition BMD as an order of magnitude.
+
+    Exponential models need every dose-group mean above 0, so they are declined for a
+    cell type whose mean log2 ratio is at or below 0 at any dose, which includes a
+    dominant cell type that falls below half of the cells, and for recovery wherever a
+    dose group recovers fewer cells than were loaded; the column ``not_fitted_reason``
+    of the table ``"curves"`` gives the reason. Their fits change with a shift of the
+    values, so they depend on the unit of ``cells_loaded``, which counts cells. The
+    tests, and the curves of the linear, polynomial 2, power and Hill models, do not
+    depend on the cells loaded when every sample is loaded alike: the cells loaded
+    then move only the curves' level.
 
     Samples and cell types: the design's samples are matched to those of the data by
     ``sample_id`` and must all be among them. For composition, a sample without cells
@@ -177,6 +201,12 @@ def composition_dose_response(
     sample is left out. To test the composition of some cell types, such as one
     lineage, select them first (``Cube.select(groups=...)``), which changes every
     other cell type's values.
+
+    dose_response's ``rules``, ``flags`` and ``selection`` are not taken: they apply
+    guidance written for the curves of genes, and a composition BMD is a descriptive
+    potency. Nor are ``analysis``, which reads counts, or ``groups``, ``min_cells``
+    and ``min_counts``, which choose a cube's cell types: select those first with
+    ``Cube.select(groups=...)``.
 
     Args:
         data: The number of cells of every sample in every cell type, as whole
@@ -192,10 +222,10 @@ def composition_dose_response(
             ``"moderated"``, which fit the dose-group means adjusted for them.
         dose: The :class:`~cytepool.DoseAxis` of the series.
         cells_loaded: None (default) to test composition; or the name of a numeric
-            column of the design's samples holding the cells loaded into each
-            sample, such as the cells seeded into its well or loaded onto its
-            channel, finite and above 0, to test recovery. A sample may recover more
-            cells than were loaded, when they divide during the assay.
+            column of the design's samples holding the number of cells loaded into
+            each sample, in cells, such as the cells seeded into its well or loaded
+            onto its channel, finite and above 0, to test recovery. A sample may
+            recover more cells than were loaded, when they divide during the assay.
         tests: The tests, as in :func:`~cytepool.dose_response`; None (default) for
             the spline, nonlinearity, linear trend and dose-group tests the design
             supports.
@@ -236,15 +266,21 @@ def composition_dose_response(
         ``"recovery"`` with ``cells_loaded``, whose tables have one row per cell type
         tested, named in the column ``cell_type``, with the columns dose_response
         gives scores: ``estimate``, the change from the vehicle in log2 units, and
-        ``average``, the mean value over the samples fitted. Benjamini-Hochberg
-        adjusts each test over the cell types, so the tables have no
-        ``adjusted_p_value_across_groups``. ``provenance["scores"]`` records the
-        values: ``type`` (``"composition"`` or ``"recovery"``), ``method``
-        (``"composition_dose_response"``), ``settings`` (the half cell added,
-        ``offset``; ``cells_loaded``; and ``input``, ``"cube"`` or ``"table"``),
-        ``names``, the cell types tested, and ``left_out``, those without cells,
-        with the reason; ``provenance["cube"]`` identifies the cube, or the table as
-        the cube without features that holds it.
+        ``average``, the mean value over the samples fitted. The cell types are rows
+        of that group, so pass them as ``genes`` to
+        :meth:`~cytepool.DoseResponseResult.curve` and
+        :func:`~cytepool.plotting.plot_dose_response`; the summary's
+        ``n_genes_passing_gate`` counts the cell types that pass the gate, and the
+        table of :meth:`~cytepool.DoseResponseResult.target_doses` names them in
+        ``feature_id``. Benjamini-Hochberg adjusts each test over the cell types, so
+        the tables have no ``adjusted_p_value_across_groups``.
+        ``provenance["scores"]`` records the values: ``type`` (``"composition"`` or
+        ``"recovery"``), ``method`` (``"composition_dose_response"``), ``settings``
+        (``cells_added``, the half cell added to every count; ``cells_loaded``; and
+        ``input``, ``"cube"`` or ``"table"``), ``names``, the cell types tested, and
+        ``left_out``, those without cells, with the reason, which the printout lists
+        too; ``provenance["cube"]`` identifies the cube, or the table as the cube
+        without features that holds it.
 
     Raises:
         TypeError: If ``data`` is not a cube with cell numbers or a table of them, a
@@ -261,9 +297,18 @@ def composition_dose_response(
     """
     checked_flag(robust, "robust")
     checked_flag(trend, "trend")
+    if isinstance(gate, Mapping) and gate.get("fold_change") is not None:
+        raise ValueError(
+            "a gate with a fold change runs TREAT on the fit of a cube's cell type, "
+            "which dose_response computes for genes, not for the cell types of a "
+            "composition; gate on a test without a fold change, and read the size of "
+            "each cell type's change from its benchmark doses, with models and bmr"
+        )
     scores = _cell_type_values(data, design, cells_loaded)
     return dose_response(
-        scores,
+        # dose_response takes these values through its path for scores, whose type is
+        # private and so left out of its public annotation.
+        scores,  # type: ignore[arg-type]
         design,
         dose=dose,
         tests=tests,
@@ -302,38 +347,42 @@ def _cell_type_values(data: Any, design: Any, cells_loaded: Any) -> SampleScores
             f"Design(cube.samples, '~ 1'), got {type(design).__name__}"
         )
     refuse_random_effects(design, _CALLER)
-    named = "the cube" if given == "cube" else "the table of cell numbers"
-    cube_rows, design_rows = matched_samples(
-        cube,
-        design,
-        no_ids="the design's sample table has no 'sample_id' column, so its rows cannot "
-        f"be matched to the samples of {named}; build the Design from a table whose "
-        f"'sample_id' column holds the sample ids of {named}",
-        text_ids=f"the sample ids of {named} are",
-        data=named,
-        data_ids=f"sample ids of {named}",
-    )
-    assert cube.n_cells is not None  # cell_number_cube refuses a cube without them
-    cells = np.asarray(cube.n_cells[cube_rows], dtype=np.int64)
+    cells, cube_rows, design_rows = design_cells(cube, given, design)
     totals = exact_totals(cells, f"{_CALLER} needs exact cell numbers")
     if cells_loaded is None:
-        kind = COMPOSITION
-        values, tested = _composition_values(cells, totals)
+        kind, reason = COMPOSITION, "no cells in the samples used"
+        used, tested = with_cells(
+            cells,
+            totals,
+            "cell type",
+            "composition compares a cell type's cells with those of the others; test "
+            "the cells recovered per cell loaded with cells_loaded=",
+        )
+        # A sample without cells has no composition: NaN, which the fit leaves out.
+        values = np.full((cells.shape[0], int(np.count_nonzero(tested))), np.nan)
+        values[used] = np.log2(
+            ratio_to_others(cells[np.ix_(used, tested)], totals[used])
+        )
     else:
-        kind = RECOVERY
+        kind, reason = RECOVERY, "no cells in any sample"
         loaded = _cells_loaded(design, cells_loaded, design_rows)
-        values, tested = _recovery_values(cells, loaded)
+        tested = cells.sum(axis=0) > 0
+        if not tested.any():
+            raise ValueError(
+                "no cell type of the data has cells in the samples of the design, so "
+                "no recovery can be tested"
+            )
+        values = np.log2((cells[:, tested] + OFFSET) / loaded[:, np.newaxis])
     cell_types = cube.groups["group_id"].tolist()
     names = [name for name, kept in zip(cell_types, tested, strict=True) if kept]
-    reason = (
-        "no cells in the samples used"
-        if kind == COMPOSITION
-        else "no cells in any sample"
-    )
     record = {
         "type": kind,
         "method": _CALLER,
-        "settings": {"offset": OFFSET, "cells_loaded": cells_loaded, "input": given},
+        "settings": {
+            "cells_added": OFFSET,
+            "cells_loaded": cells_loaded,
+            "input": given,
+        },
         "names": names,
         "left_out": {
             name: reason
@@ -351,61 +400,9 @@ def _cell_type_values(data: Any, design: Any, cells_loaded: Any) -> SampleScores
     )
 
 
-def _composition_values(
-    cells: npt.NDArray[np.int64], totals: FloatArray
-) -> tuple[FloatArray, np.ndarray]:
-    """Each cell type's log2 cells per other cell, samples x cell types tested, NaN in
-    the samples without cells, and which cell types of the data are tested: those
-    with cells in the samples used."""
-    used = totals > 0.0
-    tested = cells[used].sum(axis=0) > 0
-    n_tested = int(np.count_nonzero(tested))
-    if n_tested < 2:
-        raise ValueError(
-            f"{n_tested} cell type{'' if n_tested == 1 else 's'} of the data "
-            f"{'has' if n_tested == 1 else 'have'} cells in the samples of the "
-            "design, and composition compares a cell type's cells with those of the "
-            "others; test the cells recovered per cell loaded with cells_loaded="
-        )
-    values = np.full((cells.shape[0], n_tested), np.nan)
-    values[used] = np.log2(
-        ratio_to_others(np.ascontiguousarray(cells[np.ix_(used, tested)]), totals[used])
-    )
-    return values, tested
-
-
-def _recovery_values(
-    cells: npt.NDArray[np.int64], loaded: FloatArray
-) -> tuple[FloatArray, np.ndarray]:
-    """Each cell type's log2 cells recovered per cell loaded, samples x cell types
-    tested, and which cell types of the data are tested: those with cells in a
-    sample."""
-    tested = cells.sum(axis=0) > 0
-    if not tested.any():
-        raise ValueError(
-            "no cell type of the data has cells in the samples of the design, so no "
-            "recovery can be tested"
-        )
-    kept = cells[:, tested].astype(np.float64)
-    return np.log2((kept + OFFSET) / loaded[:, np.newaxis]), tested
-
-
 def _cells_loaded(design: Design, column: Any, rows: np.ndarray) -> FloatArray:
     """The cells loaded into each of the design's samples at ``rows``, checked."""
-    if not isinstance(column, str):
-        reject_masked(column, "cells_loaded")
-        raise TypeError(
-            "cells_loaded must name a column of the design's samples (str) that holds "
-            f"the cells loaded into each sample, got {type(column).__name__}"
-        )
-    samples = design.samples
-    if column not in samples:
-        raise ValueError(
-            f"cells_loaded names {column!r}, which is not a column of the design's "
-            f"samples{close_matches(column, samples.columns)}; columns are: "
-            f"{listing([repr(name) for name in samples.columns])}"
-        )
-    values = samples[column]
+    values = checked_sample_column(design.samples, column, "cells_loaded")
     if values.dtype.kind not in "iuf":
         raise TypeError(
             f"cells_loaded names {column!r}, which must hold numbers of cells, and "
@@ -414,7 +411,7 @@ def _cells_loaded(design: Design, column: Any, rows: np.ndarray) -> FloatArray:
     loaded: FloatArray = np.asarray(values, dtype=np.float64)[rows]
     bad = np.flatnonzero(~(np.isfinite(loaded) & (loaded > 0.0)))
     if bad.size:
-        sample = samples[SAMPLE_ID][rows[bad[0]]]
+        sample = design.samples[SAMPLE_ID][rows[bad[0]]]
         raise ValueError(
             f"cells_loaded ({column!r}) is {loaded[bad[0]]:g} for sample {sample!r}; "
             "the cells loaded into a sample must be finite and above 0"
@@ -426,7 +423,7 @@ def cell_loss_flags(
     result: DoseResponseResult,
     group: str | None = None,
     *,
-    composition: DoseResponseResult,
+    abundance: DoseResponseResult,
 ) -> Table:
     """Flag the benchmark doses of a cell type's genes that lie where the cell type
     is lost.
@@ -437,12 +434,16 @@ def cell_loss_flags(
     viability assays activated a median of 12% of 815 assay endpoints against 1.3%
     for the others (Judson et al. 2016). The loss range of a cell type starts at the
     BMDL, the lower bound, of its abundance's BMD in a
-    :func:`~cytepool.composition_dose_response` result, where that BMD is a fall; a
-    gene's BMD at or above it lies in the loss range, a dose at which the data cannot
-    rule out that the cell type has lost cells. That BMDL holds the true BMD less
-    often than it claims, so a range can start late: read it from a composition of
-    curves averaged over the models (``averaging="akaike"``), whose bounds hold it
-    more often where replicates vary much.
+    :func:`~cytepool.composition_dose_response` result, of its composition or, with
+    ``cells_loaded``, of its recovery, where the cell type passes that result's gate
+    and its BMD is a fall; a gene's BMD at or above it lies in the loss range, a dose
+    at which the data cannot rule out that the cell type has lost cells. The gate
+    keeps out the falls that the tests do not find: curves are fitted to every cell
+    type, and on simulated series where no cell type changed, the best model's BMDL
+    marked a fall for half of them. That BMDL holds the true BMD less often than it
+    claims, so a range can start late: read it from curves averaged over the models
+    (``averaging="akaike"``), whose bounds hold it more often where replicates vary
+    much.
     https://docs.nygen.io/CytePool/statistics/potency#cell-loss-flags explains how to
     read the flags.
 
@@ -451,8 +452,9 @@ def cell_loss_flags(
             cube's genes or of a cell type's pathway scores or activities.
         group: A cell type of ``result``; it may be left out when the result checked
             one.
-        composition: The :func:`~cytepool.composition_dose_response` result of the
-            same samples, with benchmark doses at one BMR, such as
+        abundance: The :func:`~cytepool.composition_dose_response` result of the same
+            samples, of the composition or, with ``cells_loaded``, of the recovery,
+            with benchmark doses at one BMR, such as
             ``BenchmarkResponse.absolute(numpy.log2(1.25))``, and their bounds, on a
             dose axis of the same unit and metric, among whose cell types is
             ``group``.
@@ -460,81 +462,92 @@ def cell_loss_flags(
     Returns:
         The table ``"benchmark_doses"`` of ``group`` in ``result``, with two columns
         more: ``loss_bmdl``, the BMDL of the cell type's abundance at the BMR of
-        ``composition`` where its BMD is a fall (direction ``"down"``), NaN where the
-        abundance rises, does not reach the BMR or has no bound; and
-        ``in_loss_range``, whether the row's BMD is at or above ``loss_bmdl``, False
-        where either is NaN.
+        ``abundance`` where the cell type passes the gate of ``abundance`` and its BMD
+        is a fall (direction ``"down"``), NaN where it does not pass that gate, rises,
+        does not reach the BMR or has no bound; and ``in_loss_range``, whether the
+        row's BMD is at or above ``loss_bmdl``, False where either is NaN.
 
     Raises:
-        TypeError: If ``result`` or ``composition`` is not a DoseResponseResult, or
+        TypeError: If ``result`` or ``abundance`` is not a DoseResponseResult, or
             ``group`` is not a string.
-        ValueError: If ``result`` tests the composition of cell types, ``composition``
-            does not or has no benchmark doses, more than one BMR or no bounds, the
-            two dose axes differ in unit or metric, a sample of ``group`` in
-            ``result`` is not a sample of ``composition`` at the same dose, or
-            ``group`` is left out and ``result`` checked several cell types.
+        ValueError: If ``result`` tests the composition or recovery of cell types,
+            ``abundance`` does not or has no benchmark doses, more than one BMR or
+            no bounds, the two dose axes differ in unit or metric, a sample of
+            ``group`` in ``result`` is not a sample of ``abundance`` at the same
+            dose, or ``group`` is left out and ``result`` checked several cell
+            types.
         KeyError: If ``group`` was not checked in ``result`` or has no benchmark
-            doses there, or is not among the cell types of ``composition``; the
-            message lists them.
+            doses there, the gate did not run in ``abundance``, or ``group`` is not
+            among the cell types ``abundance`` tested; the message lists them.
     """
-    for name, value in (("result", result), ("composition", composition)):
+    for name, value in (("result", result), ("abundance", abundance)):
         if not isinstance(value, DoseResponseResult):
             raise TypeError(
                 f"{name} must be a DoseResponseResult, got {type(value).__name__}"
             )
-    if _tests_composition(result):
+    kind = value_kind(result.provenance["scores"])
+    if kind is not None and kind.rows_are_cell_types:
         raise ValueError(
-            "result tests the composition of cell types; pass the result of a cube's "
-            "genes, or of a cell type's scores, whose benchmark doses to flag, as "
-            "result, and the composition as composition"
+            f"result tests {kind.description}; pass the result of a cube's genes, or "
+            "of a cell type's scores, whose benchmark doses to flag, as result, and "
+            "the composition or recovery as abundance"
         )
-    if not _tests_composition(composition):
+    if not tests_cell_types(abundance.provenance["scores"]):
         raise ValueError(
-            "composition must be a result of composition_dose_response, whose "
+            "abundance must be a result of composition_dose_response, whose "
             "benchmark doses mark where each cell type's abundance falls"
         )
-    found = composition.settings["bmr"]
+    found = abundance.settings["bmr"]
     if found is None:
         raise ValueError(
-            "composition has no benchmark doses: run composition_dose_response with "
+            "abundance has no benchmark doses: run composition_dose_response with "
             "models and bmr, such as models='epa', "
             "bmr=BenchmarkResponse.absolute(numpy.log2(1.25))"
         )
     labels = [BenchmarkResponse(**item).label for item in found]
     if len(labels) > 1:
         raise ValueError(
-            f"composition has benchmark doses at {len(labels)} BMRs, {quoted(labels)}, "
+            f"abundance has benchmark doses at {len(labels)} BMRs, {quoted(labels)}, "
             "and the loss range reads one; run composition_dose_response with the "
             "BMR that defines the loss"
         )
-    doses = composition.benchmark_doses()
-    if not doses.bounds:
+    if not abundance.benchmark_doses().bounds:
         raise ValueError(
-            "composition's benchmark doses have no bounds, since its design supports "
+            "abundance's benchmark doses have no bounds, since its design supports "
             "only description, and the loss range starts at a BMDL; give each dose "
             "group replicates"
         )
     for part in ("unit", "metric"):
-        mine, theirs = getattr(result.dose, part), getattr(composition.dose, part)
+        mine, theirs = getattr(result.dose, part), getattr(abundance.dose, part)
         if mine != theirs:
             raise ValueError(
                 f"the dose axes differ in {part}: {mine!r} in result and {theirs!r} "
-                "in composition; benchmark doses compare on the same axis"
+                "in abundance; benchmark doses compare on the same axis"
             )
     table = result.table(group, BENCHMARK_DOSES)
     name = result.groups[0] if group is None else group
-    _check_same_samples(result, name, composition)
-    rows = composition.table(name=BENCHMARK_DOSES)
-    cell_types = list(dict.fromkeys(rows["cell_type"].tolist()))
-    if name not in cell_types:
-        raise KeyError(
-            f"{name!r} is not among the cell types of composition, "
-            f"{quoted(cell_types)}{close_matches(name, cell_types)}"
+    _check_same_samples(result, name, abundance)
+    # The gate's call of every cell type tested, those fitted as missing included.
+    gate = abundance.table(name=GATE)
+    passes = dict(
+        zip(
+            gate["cell_type"].tolist(),
+            np.asarray(gate["passes_gate"], dtype=bool).tolist(),
+            strict=True,
         )
-    row = rows.filter((rows["cell_type"] == name) & (rows["bmr"] == labels[0]))
-    bmdl = float(row["bmdl"][0])
-    falls = row["direction"][0] == _DOWN and np.isfinite(bmdl)
-    loss_bmdl = bmdl if falls else np.nan
+    )
+    if name not in passes:
+        raise KeyError(
+            f"{name!r} is not among the cell types of abundance, "
+            f"{quoted(list(passes))}{close_matches(name, list(passes))}"
+        )
+    loss_bmdl = np.nan
+    if passes[name]:
+        rows = abundance.table(name=BENCHMARK_DOSES)
+        row = rows.filter((rows["cell_type"] == name) & (rows["bmr"] == labels[0]))
+        bmdl = float(row["bmdl"][0])
+        if row["direction"][0] == DOWN and np.isfinite(bmdl):
+            loss_bmdl = bmdl
     bmd = np.asarray(table["bmd"], dtype=np.float64)
     return table.with_columns(
         {
@@ -544,20 +557,14 @@ def cell_loss_flags(
     )
 
 
-def _tests_composition(result: DoseResponseResult) -> bool:
-    """Whether a result tests the composition of cell types, or their recovery."""
-    scores = result.provenance["scores"]
-    return scores is not None and VALUE_KINDS[scores["type"]].rows_are_cell_types
-
-
 def _check_same_samples(
-    result: DoseResponseResult, group: str, composition: DoseResponseResult
+    result: DoseResponseResult, group: str, abundance: DoseResponseResult
 ) -> None:
-    """Refuse a composition of other samples than those of the cell type's genes, or
+    """Refuse an abundance of other samples than those of the cell type's genes, or
     of the same samples at other doses."""
     samples = result.design_report.samples.filter(group_id=group)
     used = np.asarray(samples["used"], dtype=bool)
-    theirs = composition.design_report.samples
+    theirs = abundance.design_report.samples
     dose_of = dict(
         zip(theirs["sample_id"].tolist(), theirs["dose"].tolist(), strict=True)
     )
@@ -569,12 +576,12 @@ def _check_same_samples(
         if sample not in dose_of:
             raise ValueError(
                 f"sample {sample!r} of {group!r} in result is not a sample of "
-                "composition; flag a cell type's genes with the composition of the "
+                "abundance; flag a cell type's genes with the composition of the "
                 "same samples"
             )
         if dose_of[sample] != dose:
             raise ValueError(
                 f"sample {sample!r} has dose {dose:g} in result and "
-                f"{dose_of[sample]:g} in composition; flag a cell type's genes with "
+                f"{dose_of[sample]:g} in abundance; flag a cell type's genes with "
                 "the composition of the same samples and doses"
             )

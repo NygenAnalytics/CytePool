@@ -3,9 +3,11 @@ composition_dose_response read them.
 
 The cells come from a cube that records them (``Cube.n_cells``), or from a table with
 one row per sample, a text column ``sample_id`` and one column of whole numbers per
-cell type, which becomes a cube without features so that it has a fingerprint. A cell
-type's cells per other cell of its sample, with half a cell added to every count, are
-the odds of speckle's logit transform (Phipson et al. 2022).
+cell type, which becomes a cube without features so that it has a fingerprint. The
+design's samples are matched to the data's by ``sample_id``, and the samples and cell
+types without cells are left out, as speckle never sees them. A cell type's cells per
+other cell of its sample, with half a cell added to every count, are the odds of
+speckle's logit transform (Phipson et al. 2022).
 
 References:
     Phipson B, Sim CB, Porrello ER, Hewitt AW, Powell J, Oshlack A (2022). propeller:
@@ -20,10 +22,12 @@ from typing import Any
 import numpy as np
 import numpy.typing as npt
 
+from ._analysis_records import matched_samples
 from ._columns import is_data_frame, text_column
 from ._masked_arrays import reject_masked, unmasked_array
 from ._messages import quoted
 from .cube import Cube
+from .design import Design
 from .table import Table
 
 SAMPLE_ID = "sample_id"
@@ -69,6 +73,61 @@ def cell_number_cube(data: Any, reads: str) -> tuple[Cube, str]:
         n_cells=n_cells,
     )
     return cube, "table"
+
+
+def design_cells(
+    cube: Cube, given: str, design: Design
+) -> tuple[npt.NDArray[np.int64], np.ndarray, np.ndarray]:
+    """The cells of the design's samples, in the data's order, x cell types, with the
+    rows of those samples in the cube and in the design. ``given`` is what the data
+    were, as :func:`cell_number_cube` returns it.
+
+    Raises:
+        TypeError, ValueError: If the design's sample ids are missing, not text or
+            repeated, or name samples the data do not have.
+    """
+    named = "the cube" if given == "cube" else "the table of cell numbers"
+    cube_rows, design_rows = matched_samples(
+        cube,
+        design,
+        no_ids="the design's sample table has no 'sample_id' column, so its rows cannot "
+        f"be matched to the samples of {named}; build the Design from a table whose "
+        f"'sample_id' column holds the sample ids of {named}",
+        text_ids=f"the sample ids of {named} are",
+        data=named,
+        data_ids=f"sample ids of {named}",
+    )
+    assert cube.n_cells is not None  # cell_number_cube refuses a cube without them
+    return np.asarray(cube.n_cells[cube_rows], dtype=np.int64), cube_rows, design_rows
+
+
+def with_cells(
+    cells: npt.NDArray[np.int64], totals: npt.NDArray[np.float64], noun: str, needs: str
+) -> tuple[np.ndarray, np.ndarray]:
+    """The samples with cells, and the cell types with cells in those samples, each as
+    a boolean mask; at least two cell types.
+
+    speckle keeps an unused level of a factor of labels: it tests an unused cell type,
+    whose half cells change the logits of the others, and gives an unused sample the
+    logit of 1 / (number of cell types) in every cell type, or NaN with the arcsine,
+    which limma leaves out (found by probing). Both are left out here, as speckle never
+    sees them when it reads one label per cell.
+
+    Raises:
+        ValueError: If fewer than two cell types have cells; ``noun`` names a cell
+            type, and ``needs`` ends the message, such as "a test of composition
+            compares the proportions of at least two groups".
+    """
+    used = totals > 0.0
+    tested = cells[used].sum(axis=0) > 0
+    n_tested = int(np.count_nonzero(tested))
+    if n_tested < 2:
+        raise ValueError(
+            f"{n_tested} {noun}{'' if n_tested == 1 else 's'} of the data "
+            f"{'has' if n_tested == 1 else 'have'} cells in the samples of the "
+            f"design, and {needs}"
+        )
+    return used, tested
 
 
 def exact_totals(cells: npt.NDArray[np.int64], needs: str) -> npt.NDArray[np.float64]:
@@ -190,13 +249,6 @@ def _cell_numbers(values: Any, group: str, sample_ids: list[str]) -> np.ndarray:
         raise TypeError(
             f"{where} must hold whole numbers of cells, as integers, got dtype "
             f"{array.dtype}"
-        )
-    # A table's columns are 1-D and as long as its ids, and a repeated group, which a
-    # data frame would give as two columns, is refused before.
-    if array.shape != (len(sample_ids),):  # pragma: no cover - guarded above
-        raise ValueError(
-            f"{where} must hold one cell number per sample ({len(sample_ids)}), got "
-            f"shape {array.shape}"
         )
     for row, value in enumerate(items):
         if not 0 <= int(value) <= _INT64_MAX:

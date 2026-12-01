@@ -1578,9 +1578,11 @@ def test_the_printout_names_each_rule_s_value() -> None:
 def test_a_result_of_scores_is_refused() -> None:
     result = analysis()
     rebuild, args = result.__reduce__()
-    provenance = dict(args[4]) | {"scores": {"kind": "PathwayScores"}}
+    provenance = dict(args[4]) | {"scores": {"type": "PathwayScores"}}
     scored = rebuild(*args[:4], provenance, *args[5:])
-    with pytest.raises(ValueError, match="pathway scores or activities"):
+    with pytest.raises(
+        ValueError, match="tests gene-set scores, whose curves are one per gene set"
+    ):
         points_of_departure(scored)
 
 

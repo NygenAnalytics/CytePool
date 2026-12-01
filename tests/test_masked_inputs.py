@@ -2834,11 +2834,11 @@ ENTRY_POINTS: dict[str, Entry] = {
         lambda c: {
             "result": _benchmark_dose_result(),
             "group": "cell_type_1",
-            "composition": _cell_loss_composition(),
+            "abundance": _cell_loss_composition(),
         },
         {},
         options=("group",),
-        objects=("result", "composition"),
+        objects=("result", "abundance"),
     ),
     # Composition. A table of cell numbers takes no missing values; a cube would be
     # an object, built and checked before.
