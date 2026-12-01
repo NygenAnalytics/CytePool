@@ -531,8 +531,7 @@ def cell_loss_flags(
             f"{name!r} is not among the cell types of composition, "
             f"{quoted(cell_types)}{close_matches(name, cell_types)}"
         )
-    mine = (rows["cell_type"] == name) & (rows["bmr"] == labels[0])
-    row = rows.filter(mine)
+    row = rows.filter((rows["cell_type"] == name) & (rows["bmr"] == labels[0]))
     bmdl = float(row["bmdl"][0])
     falls = row["direction"][0] == _DOWN and np.isfinite(bmdl)
     loss_bmdl = bmdl if falls else np.nan
