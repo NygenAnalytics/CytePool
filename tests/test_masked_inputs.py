@@ -499,6 +499,27 @@ def _benchmark_dose_result() -> Any:
 
 
 @functools.cache
+def _hill_result() -> Any:
+    """The dose tests and log-logistic curves of two cell types of a small simulated
+    series, at five dose groups, the fewest at which the curve has a spare degree of
+    freedom."""
+    cube, _ = simulate_dose_series(
+        [0.0, 0.1, 1.0, 10.0, 100.0], replicates=2, cell_types=2, n_genes=20, rng=1
+    )
+    return dose_response(
+        cube, Design(cube.samples, "~ 1"), dose=DOSE_AXIS, models="ll4"
+    )
+
+
+def _potency_genes() -> list[str]:
+    """Two genes with Hill curves in both cell types of _hill_result."""
+    result = _hill_result()
+    second = set(result.table("cell_type_2", "curves")["feature_id"].tolist())
+    first = result.table("cell_type_1", "curves")["feature_id"].tolist()
+    return [gene for gene in first if gene in second][:2]
+
+
+@functools.cache
 def _averaged_dose_result() -> Any:
     """The dose tests and curves of a small simulated series, averaged over the
     models, with 20 resamples for the bootstrap."""
@@ -2807,6 +2828,19 @@ ENTRY_POINTS: dict[str, Entry] = {
     "cytepool.differential_expression.limma_trend[prior_weights]": Entry(
         _weighted_by_cells, {}, options=("prior_weights",)
     ),
+    # The comparison of potency between two cell types: the groups and genes, looked up
+    # as the tables of a result look them up, and the equivalence margin.
+    "cytepool.potency_comparisons.compare_potency": Entry(
+        lambda c: {
+            "result": _hill_result(),
+            "groups": ["cell_type_1", "cell_type_2"],
+            "genes": _potency_genes(),
+            "equivalence_fold": 3.0,
+        },
+        {"groups": None, "genes": None},
+        options=("equivalence_fold",),
+        objects=("result",),
+    ),
     # Composition along dose: a table of cell numbers, which takes no missing values,
     # and the names of tests and the gate's settings.
     "cytepool.composition_dose_responses.composition_dose_response": Entry(
@@ -3724,6 +3758,10 @@ NO_ARRAY_INPUT = {
         ("group",),
         "a cell type, looked up",
     ),
+    "cytepool.potency_comparisons.PotencyComparison.table": (
+        ("name",),
+        "a table name, looked up",
+    ),
     "cytepool.dose_responses.DoseResponseResult.table": (
         ("group", "name"),
         "a cell type and a table name, looked up",
@@ -3878,6 +3916,7 @@ RECORDS = {
     "cytepool.stats.dose_curves.DoseCurveFits",
     "cytepool.stats.potency.BenchmarkDoses",
     "cytepool.stats.potency.EC50s",
+    "cytepool.potency_comparisons.PotencyComparison",
     "cytepool.stats.potency.TargetDoses",
     "cytepool.stats.trend_tests.WilliamsTrendTest",
 }
@@ -3904,6 +3943,22 @@ NOT_EXPORTED = {
     "cytepool.permutation_checks.checked_result": (
         "what a permutation check records of the result it checked, by which the "
         "dose-response records pair the two"
+    ),
+    "cytepool.dose_responses.gene_rows": (
+        "the rows of the genes a cell type tested or fitted, named by feature id or "
+        "symbol, which compare_potency looks up as the tables of a result do"
+    ),
+    "cytepool.stats.potency.graphpad_terms": (
+        "the EC50, Hill slope and plateaus of Hill curves in GraphPad's form, which "
+        "compare_potency reports of its fits as ec50s does"
+    ),
+    "cytepool.stats.potency.hill_at_bounds": (
+        "the EC50s and slopes of Hill curves at their bounds, which compare_potency "
+        "flags in its fits as ec50s does"
+    ),
+    "cytepool.stats.potency.beyond_bends": (
+        "whether two doses lie beyond each bend of Hill curves, which compare_potency "
+        "reads of its fits as ec50s does"
     ),
     "cytepool.normalization.spike_threshold": _R_ODAF,
     "cytepool.normalization.relevant": _R_ODAF,
