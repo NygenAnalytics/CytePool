@@ -504,7 +504,7 @@ def compare_potency(
     degrees of freedom and, with shared samples, of tau, those of the correlation.
     Each call computes the two cell types' fits again (:meth:`DoseResponseResult.fit
     <cytepool.DoseResponseResult.fit>`, the time of their analyses), then takes
-    about 0.4 s of computing per gene on 2 threads for the three fits, their intervals
+    about 0.6 s of computing per gene on 2 threads for the three fits, their intervals
     and the equivalence test; the genes are shared among the analysis's threads, and
     results do not depend on the threads.
     https://docs.nygen.io/CytePool/statistics/potency#potency-between-cell-types
