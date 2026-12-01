@@ -191,7 +191,9 @@ def _cell_numbers(values: Any, group: str, sample_ids: list[str]) -> np.ndarray:
             f"{where} must hold whole numbers of cells, as integers, got dtype "
             f"{array.dtype}"
         )
-    if array.shape != (len(sample_ids),):
+    # A table's columns are 1-D and as long as its ids, and a repeated group, which a
+    # data frame would give as two columns, is refused before.
+    if array.shape != (len(sample_ids),):  # pragma: no cover - guarded above
         raise ValueError(
             f"{where} must hold one cell number per sample ({len(sample_ids)}), got "
             f"shape {array.shape}"

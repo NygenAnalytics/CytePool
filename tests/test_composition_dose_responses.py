@@ -705,6 +705,75 @@ def test_refusals() -> None:
         composition_dose_response(cube, design, dose=AXIS, groups=["major"])  # type: ignore[call-arg]
 
 
+@pytest.mark.parametrize(
+    ("change", "error", "message"),
+    [
+        (
+            {"B": [0.5, 1.5, 2.5]},
+            TypeError,
+            r"data\['B'\] must hold whole numbers .* dtype float64",
+        ),
+        (
+            {"sample_id": ["a", "", "c"]},
+            ValueError,
+            "data has an empty sample id in position 1",
+        ),
+        (
+            {"sample_id": [1, 2, 3]},
+            TypeError,
+            "the sample ids of data, in its column 'sample_id', must be text",
+        ),
+        ({"B": [2**53, 1, 1]}, ValueError, "a sample has 2\\*\\*53 cells or more"),
+        ({"B": [-1, 1, 1]}, ValueError, "has -1 cells for sample 'a'"),
+    ],
+)
+def test_cell_numbers_are_read_as_propeller_reads_them(
+    change: dict[str, Any], error: type, message: str
+) -> None:
+    table = {"sample_id": ["a", "b", "c"], "B": [5, 3, 9], "T": [4, 6, 2]} | change
+    design = Design({"sample_id": ["a", "b", "c"], "dose": [0.0, 1.0, 1.0]}, "~ 1")
+    with pytest.raises(error, match=message):
+        composition_dose_response(table, design, dose=AXIS)
+
+
+def test_a_data_frame_of_cell_numbers() -> None:
+    pandas = pytest.importorskip("pandas")
+    ids = ["a", "b", "c", "d"]
+    design = Design({"sample_id": ids, "dose": [0.0, 0.0, 1.0, 1.0]}, "~ 1")
+    columns = {"B": [5, 3, 9, 7], "T": [4, 6, 2, 3]}
+    expected = composition_dose_response(
+        {"sample_id": ids, **columns}, design, dose=AXIS
+    )
+    # Python integers in an object column, as pandas holds a column it cannot type.
+    frame = pandas.DataFrame(
+        {"B": pandas.Series(columns["B"], dtype=object, index=ids), "T": columns["T"]},
+        index=pandas.Index(ids),
+    )
+    found = composition_dose_response(frame, design, dose=AXIS)
+    assert_array_equal(
+        found.table(name="dose_groups")["p_value"],
+        expected.table(name="dose_groups")["p_value"],
+    )
+    frame["B"] = pandas.Series([5, None, 9, 7], dtype=object, index=frame.index)
+    with pytest.raises(TypeError, match="holds a missing or non-integer value"):
+        composition_dose_response(frame, design, dose=AXIS)
+    with pytest.raises(ValueError, match="has no group columns"):
+        composition_dose_response(
+            pandas.DataFrame(index=pandas.Index(ids)), design, dose=AXIS
+        )
+
+
+def test_recovery_needs_a_cell() -> None:
+    cube = cells_cube([[0, 0], [0, 0], [0, 0]], ["a", "b", "c"], ["x", "y"])
+    design = Design(
+        {"sample_id": ["a", "b", "c"], "dose": [0.0, 1.0, 1.0], "L": [9.0] * 3}, "~ 1"
+    )
+    with pytest.raises(ValueError, match="no cell type of the data has cells"):
+        composition_dose_response(cube, design, dose=AXIS, cells_loaded="L")
+    with pytest.raises(ValueError, match="0 cell types of the data have cells"):
+        composition_dose_response(cube, design, dose=AXIS)
+
+
 # The flags of gene benchmark doses where a cell type is lost.
 
 
