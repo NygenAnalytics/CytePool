@@ -51,6 +51,7 @@ from ._messages import close_matches, fitted_lines, listing, quoted
 from ._options import checked_choice, checked_flag, integral_number, recorded_seed
 from ._ranked_genes import gene_set_collection
 from ._reruns import design_of, dose_response_arguments
+from ._sample_scores import value_kind
 from .benchmark_responses import BenchmarkResponse
 from ._run_environment import RunTimes
 from .cube import Cube
@@ -1429,11 +1430,12 @@ def _checked_result(result: Any) -> str | None:
             "result must be a DoseResponseResult, from dose_response, got "
             f"{type(result).__name__}"
         )
-    if result.provenance.get("scores") is not None:
+    kind = value_kind(result.provenance.get("scores"))
+    if kind is not None:
         raise ValueError(
             "points_of_departure rolls up the benchmark doses of a cube's genes, and "
-            "this result tests pathway scores or activities, whose curves are one "
-            "per gene set already; read their benchmark doses with "
+            f"this result tests {kind.description}, whose curves are one per "
+            f"{kind.noun} already; read their benchmark doses with "
             "result.benchmark_doses(group)"
         )
     settings = result.settings

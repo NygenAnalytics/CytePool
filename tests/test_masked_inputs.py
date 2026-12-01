@@ -57,6 +57,7 @@ from cytepool import (
     StudyResults,
     Table,
     camera,
+    composition_dose_response,
     dose_response,
     dream_voom,
     from_bulk,
@@ -388,6 +389,59 @@ def _dose_response(context: Context) -> dict[str, Any]:
         # An option of the analysis, which dose_response passes on.
         "expression_filter": {"min_count": 5},
     }
+
+
+def _composition_dose_response(context: Context) -> dict[str, Any]:
+    """The cells recovered per cell loaded of a table of cell numbers, two cell types
+    and the samples of _dose_response, with every option of composition_dose_response."""
+    samples = {
+        "sample_id": SAMPLE_TABLE["sample_id"],
+        "dose": [0.0, 0.0, 1.0, 10.0],
+        "lane": ["a", "b", "a", "b"],
+        "loaded": [500.0, 450.0, 520.0, 480.0],
+    }
+    return {
+        "data": {
+            "sample_id": SAMPLE_TABLE["sample_id"],
+            "B": [120, 90, 60, 20],
+            "T": [210, 230, 205, 190],
+        },
+        "design": Design(samples, "~ 1"),
+        "dose": DOSE_AXIS,
+        "cells_loaded": "loaded",
+        "tests": ["linear_trend", "mcp"],
+        "direction": "up",
+        "spline_df": 1,
+        "candidates": CandidateShapes(emax=[1.0]),
+        "gate": {"test": "mcp", "fdr": 0.1},
+        "models": "epa",
+        "variance": "constant",
+        "bmr": BenchmarkResponse.absolute(0.3),
+        "averaging": "akaike",
+        "n_resamples": 20,
+        "robust": True,
+        "trend": False,
+        "batch": "lane",
+        "rng": 1,
+        "n_threads": 1,
+    }
+
+
+@functools.cache
+def _cell_loss_composition() -> Any:
+    """The recovery of the series of _benchmark_dose_result, with its BMDs."""
+    cube, _ = simulate_dose_series(
+        [0.0, 0.1, 1.0, 10.0], replicates=3, cell_types=1, n_genes=60, rng=1
+    )
+    samples = cube.samples.with_columns(loaded=np.full(12, 500.0))
+    return composition_dose_response(
+        cube,
+        Design(samples, "~ 1"),
+        dose=DOSE_AXIS,
+        cells_loaded="loaded",
+        models="epa",
+        bmr=BenchmarkResponse.absolute(0.3),
+    )
 
 
 @functools.cache
@@ -2752,6 +2806,39 @@ ENTRY_POINTS: dict[str, Entry] = {
     ),
     "cytepool.differential_expression.limma_trend[prior_weights]": Entry(
         _weighted_by_cells, {}, options=("prior_weights",)
+    ),
+    # Composition along dose: a table of cell numbers, which takes no missing values,
+    # and the names of tests and the gate's settings.
+    "cytepool.composition_dose_responses.composition_dose_response": Entry(
+        _composition_dose_response,
+        {"data": None, "tests": None, "gate": None},
+        options=(
+            "cells_loaded",
+            "spline_df",
+            "direction",
+            "models",
+            "variance",
+            "averaging",
+            "n_resamples",
+            "robust",
+            "trend",
+            "batch",
+            "rng",
+            "n_threads",
+        ),
+        objects=("design", "dose", "candidates", "bmr"),
+        keys={"data": "B"},
+    ),
+    # The flags of a cell type's benchmark doses where its recovery falls.
+    "cytepool.composition_dose_responses.cell_loss_flags": Entry(
+        lambda c: {
+            "result": _benchmark_dose_result(),
+            "group": "cell_type_1",
+            "abundance": _cell_loss_composition(),
+        },
+        {},
+        options=("group",),
+        objects=("result", "abundance"),
     ),
     # Composition. A table of cell numbers takes no missing values; a cube would be
     # an object, built and checked before.

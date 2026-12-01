@@ -61,6 +61,7 @@ from ._masked_arrays import reject_masked
 from ._messages import close_matches, fitted_lines, listing
 from ._options import positive_integer, recorded_seed
 from ._reruns import design_of, dose_response_arguments
+from ._sample_scores import value_kind
 from .cube import Cube
 from .design import Design
 from .dose_axes import DoseAxis
@@ -553,11 +554,17 @@ class _Rerun:
     @classmethod
     def of(cls, result: DoseResponseResult) -> "_Rerun":
         cube, design = result.cube, result.design
-        if result.provenance.get("scores") is not None:
+        kind = value_kind(result.provenance.get("scores"))
+        if kind is not None:
+            genes = (
+                ""
+                if kind.rows_are_cell_types
+                else "; check the genes of the cube they were scored from"
+            )
             raise ValueError(
                 "permutation_check runs a cube's analysis again with the doses "
-                "permuted, and this result tests pathway scores or activities, which "
-                "it does not keep; check the genes of the cube they were scored from"
+                f"permuted, and this result tests {kind.description}, which it does "
+                f"not keep{genes}"
             )
         if cube is None or design is None:
             raise ValueError(

@@ -666,6 +666,51 @@ What differs from the tests of genes:
 - **Curves of scores.** The exponential forms of `"epa"` need positive means, which scores centred on 0 rarely have, so those fits are declined; `"ll4"` and `"dromics"` fit scores of any sign.
 - **Scores of other assays.** A score measured by another assay, such as a TaqMan panel, enters through its genes' values: {api}`combined_z_scores` or {api}`gsva` of an array of samples x genes, with `feature_ids` and `sample_ids`, gives the scores of the cell type `"bulk"`. A score given as one value per sample, without its genes, is not taken yet.
 
+(proliferation-and-ambient-rna)=
+## Proliferating cells and ambient RNA
+
+Can a cell type's profile change along dose without its cells changing their expression? Two parts of a sample can move with dose and carry its profile along. In a screen of 188 compounds, dose effects estimated in the high- and low-proliferation fractions of the same cells disagreed for some compounds [@srivatsan2020], so a profile can follow a shift between cycling and resting cells. Ambient RNA, mostly from lysed cells, made up 3% to 35% of a cell's counts on average across the experiments that @janssen2023 examined, and an exposure that kills cells can release more of it [@filipovic2024], so the markers of an abundant cell type that is dying can leak into the others along dose.
+
+To follow proliferation, pool each cell type's cycling and resting cells apart, by a score each cell carries, and test the genes of each fraction and the fractions' composition:
+
+```python
+import numpy as np
+import cytepool as cp
+
+# Each cell's phase, such as scanpy's score_genes_cell_cycle writes to
+# adata.obs["phase"]: cells in G1 are resting, those in S or G2M cycling. mice is the
+# sample table, with sample_id and dose.
+state = np.where(adata.obs["phase"] == "G1", "resting", "cycling")
+fractions = adata.obs["cell_type"].astype(str) + " " + state
+# from_cells pools counts: pass the raw counts, here in the layer "counts", not the
+# log-normalized X that the scoring reads.
+cube = cp.from_cells(
+    adata.layers["counts"],
+    sample_labels=adata.obs["mouse"],
+    group_labels=fractions,
+    samples=mice,
+)
+axis = cp.DoseAxis("dose", unit="ug/kg", metric="administered")
+design = cp.Design(cube.samples, "~ 1")
+genes = cp.dose_response(cube, design, dose=axis)  # each fraction's genes
+hepatocytes = cube.select(groups=["Hepatocytes cycling", "Hepatocytes resting"])
+cycling = cp.composition_dose_response(hepatocytes, design, dose=axis)
+```
+
+With the two fractions of one cell type selected, the composition of the cycling fraction is its cycling cells per resting cell, so `cycling.table(name="spline")` tests whether proliferation changes along dose, and the genes of each fraction are tested apart from the shift ([Composition along dose](composition.md#composition-along-dose)).
+
+To follow ambient RNA, test each sample's estimated ambient fraction, such as SoupX's contamination fraction [@young2020], along log dose with {api}`limma`:
+
+```python
+# ambient holds each sample's ambient fraction, in the order of cube.samples.
+columns = cube.samples.to_dict()
+columns["log_dose"] = np.log10(np.asarray(columns["dose"]) + 0.03)
+trend = cp.Design(columns, "~ log_dose", contrasts={"ambient_trend": "log_dose"})
+cp.limma(ambient[:, None], trend, feature_ids=["ambient"])  # one value per sample
+```
+
+A trend is a warning, and the remedy is upstream: decontaminate the counts before pooling. Adding the ambient fraction to the design of {api}`dose_response` does not help when it trends with dose, since the term then takes the part of each gene's dose response that runs alongside it, the signal included.
+
 (one-sided-dose-tests)=
 ## Tests in one direction
 

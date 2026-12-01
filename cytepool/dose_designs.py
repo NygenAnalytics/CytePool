@@ -11,7 +11,8 @@ supports, and returns a :class:`~cytepool.DoseDesignReport`
    limma_voom: with at least ``min_cells`` cells there, when the cube records cells,
    some counts, and at least ``min_counts`` counts summed over all features. For the
    pathway scores or activities of one cell type's samples, a design sample enters
-   when the scores hold it with a score that is not missing.
+   when the scores hold it with a score that is not missing, and for the
+   composition of a cube's cell types, when it has cells.
    Filtering can leave a dose group without a sample in some cell types, as
    dreamlet's documentation warns for the time points of an ordered covariate
    (Hoffman et al. 2026).
@@ -108,7 +109,7 @@ from ._group_fits import (
 )
 from ._linear_algebra import column_space
 from ._masked_arrays import reject_masked
-from ._messages import close_matches, fitted_lines, listing, quoted
+from ._messages import fitted_lines, listing, quoted
 from ._options import checked_choice
 from ._rule_sets import (
     ETAP_2024,
@@ -120,7 +121,13 @@ from ._rule_sets import (
     ETAP_STEP_TOLERANCE,
     ETAP_VEHICLE_SAMPLES,
 )
-from ._sample_scores import SampleScores, design_rows, sample_scores
+from ._sample_scores import (
+    VALUE_KINDS,
+    SampleScores,
+    checked_sample_column,
+    design_rows,
+    sample_scores,
+)
 from .activity import Activities
 from .cube import Cube
 from .design import Design
@@ -189,7 +196,9 @@ class DoseDesignReport:
 
     ``design_check`` is :meth:`Design.check` of the design given, and ``settings``
     the settings of the check, the dose axis as :meth:`DoseAxis.to_dict` gives it,
-    with None for ``min_cells`` and ``min_counts`` for scores.
+    with None for ``min_cells`` and ``min_counts`` for scores, and ``values``, the
+    kind of values of samples checked, as a result's ``provenance["scores"]["type"]``
+    names it, or None for a cube.
     https://docs.nygen.io/CytePool/statistics/dose-response#dose-design-check
     explains how to read the report.
 
@@ -310,8 +319,9 @@ class DoseDesignReport:
     def settings(self) -> dict[str, Any]:
         """The settings of the check as a new dict, with ``dose``, the axis as
         :meth:`DoseAxis.to_dict` gives it, which ``DoseAxis(**settings["dose"])``
-        rebuilds, and ``batch``, ``rules``, ``sex``, ``min_cells``, ``min_counts`` and
-        ``groups``, as given."""
+        rebuilds, ``batch``, ``rules``, ``sex``, ``min_cells``, ``min_counts`` and
+        ``groups``, as given, and ``values``, the kind of values of samples checked,
+        None for a cube."""
         settings: dict[str, Any] = json.loads(self._settings)
         return settings
 
@@ -364,10 +374,16 @@ class DoseDesignReport:
         settings = self.settings
         unit = settings["dose"]["unit"]
         doses = np.unique(self._doses["dose"])
+        # The one group of a composition is its cell types, not a cell type.
+        kind = None if settings["values"] is None else VALUE_KINDS[settings["values"]]
+        checked = (
+            kind.description
+            if kind is not None and kind.rows_are_cell_types
+            else _count(len(self._summary), "cell type")
+        )
         header = (
-            f"DoseDesignReport: {_count(len(self._summary), 'cell type')}, "
-            f"{_count(doses.size, 'dose group')} from {doses[0]:g} to {doses[-1]:g} "
-            f"{unit}"
+            f"DoseDesignReport: {checked}, {_count(doses.size, 'dose group')} from "
+            f"{doses[0]:g} to {doses[-1]:g} {unit}"
         )
         if settings["batch"] is not None:
             header += f", batch {settings['batch']!r}"
@@ -541,6 +557,7 @@ def check_dose_design(
         "min_cells": inputs.min_cells,
         "min_counts": inputs.min_counts,
         "groups": None if groups is None else [check.group_id for check in checks],
+        "values": None if inputs.scores is None else inputs.scores.record["type"],
     }
     return DoseDesignReport(
         _summary_table(checks, minimums),
@@ -592,7 +609,7 @@ def _checked_inputs(
     groups: Any,
 ) -> _Inputs:
     reject_masked(groups, "groups")
-    scored = isinstance(data, PathwayScores | Activities)
+    scored = isinstance(data, PathwayScores | Activities | SampleScores)
     if not scored and not isinstance(data, Cube):
         raise TypeError(
             "data must be a Cube, or the PathwayScores or Activities of the samples of "
@@ -623,7 +640,13 @@ def _checked_inputs(
     cube: Cube | None
     scores: SampleScores | None
     if scored:
-        cube, scores = None, sample_scores(data, "check_dose_design")
+        # composition_dose_response passes the values it computed from cell numbers.
+        scores = (
+            data
+            if isinstance(data, SampleScores)
+            else sample_scores(data, "check_dose_design")
+        )
+        cube = None
         _refuse_cube_options(groups, min_cells, min_counts)
         cells, counts, positions = None, None, []
         group_ids = [scores.group]
@@ -713,18 +736,7 @@ def _refuse_dose_terms(design: Design, axis: DoseAxis) -> None:
 
 def _labels(samples: Table, column: Any, argument: str) -> list[str]:
     """The values of a column of the design's samples, as labels."""
-    if not isinstance(column, str):
-        raise TypeError(
-            f"{argument} must name a column of the design's samples (str), got "
-            f"{type(column).__name__}"
-        )
-    if column not in samples:
-        raise ValueError(
-            f"{argument} names {column!r}, which is not a column of the design's "
-            f"samples{close_matches(column, samples.columns)}; columns are: "
-            f"{listing([repr(name) for name in samples.columns])}"
-        )
-    values = samples[column]
+    values = checked_sample_column(samples, column, argument)
     missing = np.flatnonzero(missing_mask(values))
     if missing.size:
         # The design's samples were matched to the cube's by their text ids.
@@ -834,7 +846,7 @@ def _samples_of(inputs: _Inputs, k: int) -> _Samples:
     reasons = [
         ""
         if seen
-        else "every score of this sample is missing"
+        else scores.kind.missing
         if kept
         else "the scores do not hold this sample"
         for kept, seen in zip(held.tolist(), used.tolist(), strict=True)

@@ -215,6 +215,7 @@ from ._options import (
     positive_integer,
     real_number,
 )
+from ._sample_scores import value_kind
 from ._ranked_genes import (
     gene_set_collection,
     matched_positions,
@@ -2291,7 +2292,8 @@ def plot_dose_response(
     the doses below the lowest dose, beyond a break in the axis. Up to 8 genes take
     the module's hues in order, and beyond 3, each also a marker of its own. A result
     of pathway scores or activities draws their gene sets or sources, as the change
-    in the score from the vehicle.
+    in the score from the vehicle, and one of a composition its cell types, as the
+    change in their log2 ratio or recovery.
     https://docs.nygen.io/CytePool/statistics/dose-response#dose-response-curves
     explains the curve and its band, and
     https://docs.nygen.io/CytePool/statistics/dose-response#dose-response-model-curves
@@ -2308,10 +2310,11 @@ def plot_dose_response(
         result: The result of ``dose_response`` by ``limma_voom`` or
             ``limma_trend``, or of scores.
         group: A cell type that was tested, or with ``model`` one with curves; None
-            when the result checked one.
+            when the result checked one, as for the one group of a composition of
+            cell types.
         genes: A feature id or symbol, or a list of up to 8 of them, among the genes
             tested in the cell type, or fitted with ``model``; for scores, gene sets
-            or sources by name.
+            or sources by name, and for a composition, cell types.
         model: None for the spline; a model of the cell type's curves, such as
             ``"hill"``; ``"best"`` for each gene's best model; or ``"average"`` for
             its curve averaged over the models by their Akaike weights, for a set
@@ -2480,10 +2483,9 @@ def plot_dose_response(
         )
     scale = "" if axis.scale == "linear" else ", log10 axis"
     ax.set_xlabel(f"Dose ({axis.unit}{scale})")
+    kind = value_kind(result.provenance["scores"])
     ax.set_ylabel(
-        "log2 fold change from the vehicle"
-        if change == "log2_fold_change"
-        else "Change in score from the vehicle"
+        "log2 fold change from the vehicle" if kind is None else kind.change_label
     )
     _legend(ax, handles, inside=True)
     return ax

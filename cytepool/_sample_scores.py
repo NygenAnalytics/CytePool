@@ -1,11 +1,13 @@
-"""Scores of samples, as limma, check_dose_design and dose_response read and fit them.
+"""Values of samples, as limma, check_dose_design and dose_response read and fit them.
 
 Pathway scores (:class:`~cytepool.PathwayScores`) and activities of samples
-(:class:`~cytepool.Activities`) give one value per sample and gene set or source. Their
-values are read with the sample of each row, the names of the scores and the cell type
-they were computed in, and fitted to a design by limma's ``lmFit``, ``contrasts.fit``
-and ``eBayes`` (Smyth 2004), the steps GSVA's guide takes to test scores (Haenzelmann,
-Castelo and Guinney 2013).
+(:class:`~cytepool.Activities`) give one value per sample and gene set or source, and
+:func:`~cytepool.composition_dose_response` one per sample and cell type, from the
+cells of each. Their values are read with the sample of each row, the names of the
+values and the group they are tested as, and fitted to a design by limma's ``lmFit``,
+``contrasts.fit`` and ``eBayes`` (Smyth 2004), the steps GSVA's guide takes to test
+scores (Haenzelmann, Castelo and Guinney 2013). The columns of the design's samples
+that arguments name, such as the cells loaded into each sample, are read here too.
 
 References:
     Smyth GK (2004). Linear models and empirical Bayes methods for assessing
@@ -18,6 +20,7 @@ References:
 """
 
 from collections import Counter
+from collections.abc import Mapping
 from typing import Any, NamedTuple
 
 import numpy as np
@@ -25,7 +28,8 @@ import numpy.typing as npt
 
 from ._analysis_records import design_sample_ids
 from ._columns import text_column
-from ._messages import quoted
+from ._masked_arrays import reject_masked
+from ._messages import close_matches, listing, quoted
 from .activity import Activities
 from .cube.pool import BULK_GROUP
 from .design import Contrasts, Design
@@ -44,15 +48,98 @@ NO_SAMPLE_IDS = (
 """The message for a design whose samples cannot be matched to those of scores."""
 
 
-class SampleScores(NamedTuple):
-    """The values of scores of samples, with the samples, the scores' names and the
-    cell type they were computed in."""
+class ValueKind(NamedTuple):
+    """How results name and describe one kind of values of samples."""
 
-    values: FloatArray  # samples x scores, NaN where missing
+    id_column: str  # the column of the tables that names each value
+    noun: str  # what one row of the tables is
+    one: str  # one value, as in "no score varies"
+    description: str  # the values, in messages and records
+    change_label: str  # the axis label of a change from the vehicle
+    missing: str  # why a design sample whose values are all missing is left out
+    # Whether the rows are the cell types of each sample's cells, tested as one group
+    # that is no cell type; scores are of one cell type's samples.
+    rows_are_cell_types: bool
+
+
+COMPOSITION, RECOVERY = "composition", "recovery"
+"""The kinds of values of cell numbers, and the group each result tests them as: each
+cell type's cells per other cell, and its cells recovered per cell loaded."""
+
+VALUE_KINDS: dict[str, ValueKind] = {
+    "PathwayScores": ValueKind(
+        "gene_set",
+        "gene set",
+        "score",
+        "gene-set scores",
+        "Change in score from the vehicle",
+        "every score of this sample is missing",
+        False,
+    ),
+    "Activities": ValueKind(
+        "source",
+        "source",
+        "score",
+        "activities of a network's sources",
+        "Change in score from the vehicle",
+        "every score of this sample is missing",
+        False,
+    ),
+    COMPOSITION: ValueKind(
+        "cell_type",
+        "cell type",
+        "cell type",
+        "the composition of cell types",
+        "Change in log2 ratio to the other cells",
+        "no cells in any cell type",
+        True,
+    ),
+    RECOVERY: ValueKind(
+        "cell_type",
+        "cell type",
+        "cell type",
+        "the cells of each cell type recovered per cell loaded",
+        "Change in log2 cells recovered per cell loaded",
+        "no cells in any cell type",
+        True,
+    ),
+}
+"""Each kind of values of samples, by the type its record names."""
+
+
+def value_kind(scores: Mapping[str, Any] | None) -> ValueKind | None:
+    """The kind of a result's values of samples, from their record (a result's
+    ``provenance["scores"]``); None for a cube's genes, which have no such record."""
+    return None if scores is None else VALUE_KINDS[scores["type"]]
+
+
+def tests_cell_types(scores: Mapping[str, Any] | None) -> bool:
+    """Whether a result's rows are the cell types of a composition or of their
+    recovery, from the record of its values of samples."""
+    kind = value_kind(scores)
+    return kind is not None and kind.rows_are_cell_types
+
+
+class SampleScores(NamedTuple):
+    """The values of samples, with the samples, the values' names, the group they are
+    tested as and the record of what they are."""
+
+    values: FloatArray  # samples x values, NaN where missing
     sample_ids: list[str]  # the sample of each row
-    id_column: str  # "gene_set" or "source", the column that names the scores
-    ids: np.ndarray  # the scores' names, as a text column
-    group: str  # the cell type the scores were computed in
+    ids: np.ndarray  # the values' names, as a text column
+    group: str  # the group of the tests: the cell type that scores were computed in
+    # What the values are, as a result's provenance["scores"] gives it: their type, a
+    # key of VALUE_KINDS, the method that computed them, its settings and the names.
+    record: dict[str, Any]
+    cube: dict[str, Any] | None  # the record of the cube they come from
+
+    @property
+    def kind(self) -> ValueKind:
+        return VALUE_KINDS[self.record["type"]]
+
+    @property
+    def id_column(self) -> str:
+        return self.kind.id_column
 
 
 def sample_scores(data: PathwayScores | Activities, caller: str) -> SampleScores:
@@ -64,7 +151,7 @@ def sample_scores(data: PathwayScores | Activities, caller: str) -> SampleScores
             infinite.
     """
     if isinstance(data, PathwayScores):
-        id_column, names = "gene_set", list(data.gene_sets)
+        names = list(data.gene_sets)
     else:
         if "sample_id" not in data.profiles:
             raise ValueError(
@@ -73,7 +160,7 @@ def sample_scores(data: PathwayScores | Activities, caller: str) -> SampleScores
                 "with no sample_id), which are tested already; score the samples of a "
                 "cube's group, as ulm(cube, network, group=...) does"
             )
-        id_column, names = "source", list(data.sources)
+        names = list(data.sources)
     samples = data.profiles["sample_id"].tolist()
     repeated = sorted(sample for sample, n in Counter(samples).items() if n > 1)
     if repeated:
@@ -91,12 +178,19 @@ def sample_scores(data: PathwayScores | Activities, caller: str) -> SampleScores
             "NaN"
         )
     group = data.settings.get("group")
+    found = data.provenance
     return SampleScores(
         values,
         samples,
-        id_column,
         text_column(names),
         BULK_GROUP if group is None else str(group),
+        {
+            "type": type(data).__name__,
+            "method": data.method,
+            "settings": dict(data.settings),
+            "names": names,
+        },
+        None if found is None else found["cube"],
     )
 
 
@@ -120,6 +214,31 @@ def design_rows(scores: SampleScores, design: Design) -> tuple[list[str], np.nda
             f"design's such as {quoted(sample_ids[:3])}"
         )
     return sample_ids, rows
+
+
+def checked_sample_column(samples: Table, column: Any, argument: str) -> np.ndarray:
+    """The column of a design's samples that an argument names, such as the ``batch``
+    of check_dose_design or the ``cells_loaded`` of composition_dose_response.
+
+    Raises:
+        TypeError: If ``column`` is not a string, or is a numpy masked array.
+        ValueError: If ``column`` is not a column of ``samples``; the message lists
+            the columns.
+    """
+    if not isinstance(column, str):
+        reject_masked(column, argument)
+        raise TypeError(
+            f"{argument} must name a column of the design's samples (str), got "
+            f"{type(column).__name__}"
+        )
+    if column not in samples:
+        raise ValueError(
+            f"{argument} names {column!r}, which is not a column of the design's "
+            f"samples{close_matches(column, samples.columns)}; columns are: "
+            f"{listing([repr(name) for name in samples.columns])}"
+        )
+    found: np.ndarray = samples[column]
+    return found
 
 
 def fit_scores(
