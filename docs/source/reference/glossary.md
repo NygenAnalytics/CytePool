@@ -132,7 +132,7 @@ description: The terms the CytePool documentation uses, each in one sentence, wi
 
 **Log-CPM.** The log2 of counts per million after a small count is added to every count, so that zero counts have finite logs. [Counts per million and log-CPM](../statistics/normalization_and_filtering.md#log-cpm)
 
-**Loss range.** The doses at or above the lower bound (BMDL) of the dose at which a cell type's abundance falls by a stated share, where a gene's benchmark dose in that cell type can measure the cells' dying rather than their response. [Benchmark doses where a cell type is lost](../statistics/potency.md#cell-loss-flags)
+**Loss range.** The doses at or above the lower bound (BMDL) of the dose at which a cell type's abundance falls by a stated share, for a cell type whose change in abundance the tests call, where a gene's benchmark dose in that cell type can measure the cells' dying rather than their response. [Benchmark doses where a cell type is lost](../statistics/potency.md#cell-loss-flags)
 
 **LOWESS span.** The share of the genes that each local fit of a LOWESS trend uses, which voom chooses from the number of genes. [The span](../statistics/limma_voom.md#voom-span)
 

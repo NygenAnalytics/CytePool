@@ -217,10 +217,11 @@ The bounds come from the bootstrap. Each of `n_resamples` resamples, 1,000 by de
 (cell-loss-flags)=
 ## Benchmark doses where a cell type is lost
 
-A curve at high doses describes the cells that survived, so a gene's BMD in a range where its cell type is lost can measure the cells' stress or dying rather than a response of the cells: in vitro, chemicals positive in at least two viability assays activated a median of 12% of 815 assay endpoints, against 1.3% for the other chemicals [@judson2016], and NTP caps an in vitro study's top concentration at a 20% loss of viability [@ntp2018]. {api}`cell_loss_flags` marks the BMDs of a cell type's genes that lie where the cell type's abundance falls, as {api}`composition_dose_response` reads it ([Composition along dose](composition.md#composition-along-dose)):
+A curve at high doses describes the cells that survived, so a gene's BMD in a range where its cell type is lost can measure the cells' stress or dying rather than a response of the cells: in vitro, chemicals positive in at least two viability assays activated a median of 12% of 815 assay endpoints, against 1.3% for the other chemicals [@judson2016], and NTP caps an in vitro study's top concentration at a 20% loss of viability [@ntp2018]. {api}`cell_loss_flags` marks the BMDs of a cell type's genes that lie where the cell type's abundance falls, as {api}`composition_dose_response` reads it from the composition or, with `cells_loaded`, from the recovery ([Composition along dose](composition.md#composition-along-dose)):
 
 ```python
-change = cp.BenchmarkResponse.absolute(np.log2(1.25))  # a 20% fall of the abundance
+# A 1.25-fold change of the abundance: a 20% fall or a 25% rise.
+change = cp.BenchmarkResponse.absolute(np.log2(1.25))
 composition = cp.composition_dose_response(
     cube, design, dose=axis, models="epa", bmr=change, averaging="akaike", rng=1
 )
@@ -231,14 +232,16 @@ genes = cp.dose_response(
     models="epa",
     bmr=cp.BenchmarkResponse.absolute(np.log2(1.5)),
 )
-flags = cp.cell_loss_flags(genes, "Portal Hepatocytes", composition=composition)
-flags.filter(flags["in_loss_range"])  # the BMDs in the loss range
+flags = cp.cell_loss_flags(genes, "Portal Hepatocytes", abundance=composition)
+# The BMDs in the loss range.
+flags.filter(flags["in_loss_range"])
 ```
 
-- **The loss range.** It starts at the BMDL of the cell type's abundance, where that BMD is a fall: a dose from which the data cannot rule out that the cell type has lost cells. `loss_bmdl` holds it, NaN where the abundance rises, does not reach the BMR or has no bound, and `in_loss_range` says whether each row's BMD lies at or above it. A BMDL of 0, a bound that reaches a hundredth of the lowest dose, puts every BMD in the range.
+- **The loss range.** It starts at the BMDL of the cell type's abundance, where the abundance's gate calls the cell type and its BMD is a fall: a dose from which the data cannot rule out that the cell type has lost cells. `loss_bmdl` holds it, NaN where the cell type does not pass that gate, rises, does not reach the BMR or has no bound, and `in_loss_range` says whether each row's BMD lies at or above it. A BMDL of 0, a bound that reaches a hundredth of the lowest dose, puts every BMD in the range.
+- **The gate.** Curves are fitted to every cell type, so the best model's curve of a cell type that does not change often falls with a BMDL: on 10 simulated series of 3 cell types, none changing, it did so for 13 of the 30 cell types, which would have flagged 119 of the 788 1.5-fold BMDs of genes that pass the gate (15.1%). With the gate's call required, none of them had a range and no BMD was flagged ([Validation](../validation.md#validation-composition-dose-response)). Curves averaged over the models bound only the cell types that pass the gate already.
 - **One BMR.** The range reads the composition's BMR, such as a 20% fall, and not the 1 SD comparison printed beside it; a composition of two BMRs is refused, so that one loss defines the range.
 - **The same samples.** Both results must read the same samples at the same doses, on dose axes of the same unit and metric.
-- **What a flag says.** A flag marks a BMD to read with care, as the flag sets of guidance mark theirs ([Flag sets](#benchmark-dose-flags)); it removes no gene from points of departure. A gene's BMD is the dose of its own change, so a gene that starts to respond below the loss can have its BMD in the range: on 10 simulated series where one of three cell types loses 30% of its ratio at 1 ug/kg, 321 of the 708 1.5-fold BMDs of its genes that pass the gate lay in its loss range, 98 of them of genes whose true response starts below 1 ug/kg, while the abundance BMDL lay from 0.32 to 1.8 ug/kg, a median of 1.4, and so above the dose of the 30% fall in most series ([Validation](../validation.md#validation-composition-dose-response)). A cell type whose ratio rises beside the loss has no range, and none of its 795 BMDs was flagged.
+- **What a flag says.** A flag marks a BMD to read with care, as the flag sets of guidance mark theirs ([Flag sets](#benchmark-dose-flags)); it removes no gene from points of departure, so compare a cell type's point of departure with the start of its loss range. A gene's BMD is the dose of its own change, so a gene that starts to respond below the loss can have its BMD in the range: on 10 simulated series where one of three cell types loses 30% of its ratio at 1 ug/kg, 321 of the 708 1.5-fold BMDs of its genes that pass the gate lay in its loss range, 98 of them of genes whose true 1.5-fold BMD lies below 1 ug/kg, while the range started at a BMDL from 0.32 to 1.8 ug/kg, a median of 1.4, and so above the dose of the 30% fall in most series. A cell type whose ratio rises beside the loss has no range, and none of its 795 BMDs was flagged.
 
 (ec50s)=
 ## EC50s, Hill slopes and plateaus
@@ -560,7 +563,7 @@ Under a rule set, `rule_set` lists the departures from the document's methods: f
 - **Williams' p-values.** A p-value near 0.05 has a Monte Carlo SD of about 0.003 at 10,000 permutations, so a gene near the threshold can pass the prefilter at one seed and not at another, and BMDExpress fixes a seed of its own: on the rat livers, the rule sets' prefilter calls agreed with BMDExpress's for 99.7% of the probes.
 - **Relative BMRs.** A share of a log2 level has no meaning for expression, and log2 CPM can be 0 or negative; a relative change of expression is an absolute BMR on log2 values.
 - **Flags.** Each set is a convention of its guidance, without error control [@efsa2022].
-- **Loss ranges.** A loss range starts at an abundance BMDL, which held the true BMD less often than it claims on simulated series ([Composition along dose](composition.md#composition-along-dose)); a BMDL above the true one starts the range late and flags fewer BMDs. Flags remove no gene from points of departure.
+- **Loss ranges.** A loss range starts at an abundance BMDL, which held the true BMD less often than it claims on simulated series ([Composition along dose](composition.md#composition-along-dose)); a BMDL above the true one starts the range late and flags fewer BMDs, and a fall that the abundance's gate misses starts none.
 - **EC50 intervals given the Hill curve.** An interval assumes the Hill curve's shape: a response of another shape, such as a bell, gets the EC50 of the Hill curve that fits it best, whose interval says nothing of the misfit; read `best_model` and the curves' lack-of-fit p-values beside it.
 - **Low counts.** The prior counts of log-CPM values compress the observed changes of genes with few counts, so their plateaus lie closer together than the true ones, and their EC50s and slopes move with them.
 - **EC50 intervals at a few replicates.** GraphPad's F interval is exact only for a curve linear in its parameters, and the Hill curve is not linear in its EC50 and slope: with normal errors at 9 dose groups × 2 or 3, the intervals of EC50s midway along the doses held the truth in about 93% of genes, against 95% ([Intervals for EC50s](#ec50-intervals)).

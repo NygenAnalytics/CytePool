@@ -157,11 +157,13 @@ def composition_dose_response(
     dose_response's own default for scores is not robust. With fewer than 10 cell
     types the robust prior equals the ordinary one, and two cell types are not
     moderated. The tests, the gate, the curves of ``models``, their benchmark doses
-    at ``bmr`` and the result's methods are dose_response's. With a few cell types
-    and 2 or 3 replicates per dose, the gate calls more cell types that do not change
-    than its FDR allows, most of them cell types of a few cells per sample: on
-    simulated series of 6 cell types, none changing, it called one or more in 14.6%,
-    10.7% and 6.4% of series at 2, 3 and 4 replicates, against the 5% it targets.
+    at ``bmr`` and the result's methods are dose_response's. With a handful of cell
+    types and 2 to 4 replicates per dose, the gate calls cell types that do not change
+    more often than its FDR allows, most often a cell type of a few cells per sample:
+    on simulated series of 6 cell types, none changing, it called one or more in
+    14.6%, 10.7% and 6.4% of series at 2, 3 and 4 replicates, against the 5% it
+    targets, and in 11.6%, 8.9% and 7.3% once the rarest, of 2 cells per sample, was
+    left out.
 
     The benchmark dose of a cell type's abundance: ``bmr=BenchmarkResponse.absolute(
     numpy.log2(1.25))`` reads the dose at which the cell type's cells per other cell,
@@ -439,11 +441,11 @@ def cell_loss_flags(
     and its BMD is a fall; a gene's BMD at or above it lies in the loss range, a dose
     at which the data cannot rule out that the cell type has lost cells. The gate
     keeps out the falls that the tests do not find: curves are fitted to every cell
-    type, and on simulated series where no cell type changed, the best model's BMDL
-    marked a fall for half of them. That BMDL holds the true BMD less often than it
-    claims, so a range can start late: read it from curves averaged over the models
-    (``averaging="akaike"``), whose bounds hold it more often where replicates vary
-    much.
+    type, and on simulated series where no cell type changed, the best model's curve
+    fell with a BMDL for 13 of 30 cell types, none of which passed the gate. That BMDL
+    holds the true BMD less often than it claims, so a range can start late: read it
+    from curves averaged over the models (``averaging="akaike"``), whose bounds hold
+    it more often where replicates vary much.
     https://docs.nygen.io/CytePool/statistics/potency#cell-loss-flags explains how to
     read the flags.
 

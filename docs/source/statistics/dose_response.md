@@ -682,8 +682,13 @@ import cytepool as cp
 # sample table, with sample_id and dose.
 state = np.where(adata.obs["phase"] == "G1", "resting", "cycling")
 fractions = adata.obs["cell_type"].astype(str) + " " + state
+# from_cells pools counts: pass the raw counts, here in the layer "counts", not the
+# log-normalized X that the scoring reads.
 cube = cp.from_cells(
-    adata.X, sample_labels=adata.obs["mouse"], group_labels=fractions, samples=mice
+    adata.layers["counts"],
+    sample_labels=adata.obs["mouse"],
+    group_labels=fractions,
+    samples=mice,
 )
 axis = cp.DoseAxis("dose", unit="ug/kg", metric="administered")
 design = cp.Design(cube.samples, "~ 1")
