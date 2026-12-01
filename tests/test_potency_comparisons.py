@@ -706,7 +706,8 @@ def test_degrees_of_freedom_read_tau_where_samples_are_shared() -> None:
     # By hand over dose groups: n_12 (1 - 1/n_1 - 1/n_2 + n_12 / (n_1 n_2)): 3 groups
     # of 2 shared samples (n_1 3, n_2 2) give 1 each, 6 groups of 3 give 2 each.
     assert found.correlation_df[0] == pytest.approx(15.0, rel=EXACT)
-    assert found.df[0] == pytest.approx(15.0)  # below cell type 1's 18
+    # Rounded to 12 significant digits, the integer the design gives.
+    assert found.df[0] == 15.0  # below cell type 1's 18
     assert "on 15 degrees of freedom" in repr(found)
     # One shared sample, alone in no group: tau = (1 - 1/3)(1 - 1/3) = 4/9.
     only = _compare_values(
@@ -1711,3 +1712,37 @@ def test_the_printout_counts_each_fit() -> None:
         "  reading order: 2 read under shared_shape, 0 under shared_slope and 0 under "
         "free_shapes; 2 of them with a ratio that differs from 1 at 5% FDR",
     ]
+    # A third gene whose second cell type changes twice as much: one slope fits both,
+    # one shape does not, so the reading order reads it under the shared slope.
+    y1 = np.column_stack([y1, 6.0 + 2.0 * hill(x, 1.5, 0.1)])
+    y2 = np.column_stack([y2, 4.0 + 4.0 * hill(x, 1.5, 0.3)])
+    found = _compare_values((x, x), (y1 + noise1[:, None], y2 + noise2[:, None]))
+    assert repr(found).splitlines()[5] == (
+        "  reading order: 2 read under shared_shape, 1 under shared_slope and 0 under "
+        "free_shapes; 3 of them with a ratio that differs from 1 at 5% FDR"
+    )
+
+
+def test_a_fit_stopped_at_its_iteration_limit_is_reported(monkeypatch) -> None:
+    # The search's flag of a fit that stopped at its iteration limit reaches the
+    # result, its table and its printout; as the search sets it, every fit of a
+    # gene on exact curves converges.
+    import cytepool.potency_comparisons as module
+
+    x = np.repeat(np.asarray(HALF_LOG), 3)
+    y1 = 6.0 + 2.0 * hill(x, 1.5, 0.1) + np.tile([-0.05, 0.0, 0.05], 9)
+    y2 = 4.0 + 2.0 * hill(x, 1.5, 0.3) + np.tile([0.05, -0.15, 0.1], 9) / 3
+    found = _compare_values((x, x), (y1[:, None], y2[:, None]))
+    assert found.converged.all()
+    real = module.by_chunks
+
+    def free_shapes_stopped(parallel, serial, arguments, n):
+        out = real(parallel, serial, arguments, n)
+        arguments[9][:, 2] = False  # the converged flags, as the search writes them
+        return out
+
+    monkeypatch.setattr(module, "by_chunks", free_shapes_stopped)
+    stopped = _compare_values((x, x), (y1[:, None], y2[:, None]))
+    assert stopped.converged.tolist() == [[True, True, False]]
+    assert stopped.table()["converged"].tolist() == [True, True, False]
+    assert "1 stopped at the iteration limit" in repr(stopped).splitlines()[4]
