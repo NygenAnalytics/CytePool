@@ -56,6 +56,7 @@ MODULES = {
         "plage",
         "ssgsea",
     ),
+    "cytepool.potency_comparisons": ("PotencyComparison", "compare_potency"),
     "cytepool.principal_component_analysis": (
         "PrincipalComponents",
         "principal_components",
@@ -83,8 +84,8 @@ OPTIONAL = ("anndata", "matplotlib", "mudata", "pandas")
 
 def test_the_top_level_lists_the_names_of_its_docstring() -> None:
     documented = re.findall(r":(?:class|func):`(\w+)`", cytepool.__doc__ or "")
-    assert len(documented) == len(set(documented)) == 73
-    assert len(cytepool.__all__) == len(set(cytepool.__all__)) == 74
+    assert len(documented) == len(set(documented)) == 75
+    assert len(cytepool.__all__) == len(set(cytepool.__all__)) == 76
     assert set(cytepool.__all__) == {*documented, "__version__"}
     assert isinstance(cytepool.__version__, str) and cytepool.__version__
 

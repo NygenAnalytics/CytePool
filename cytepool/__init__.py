@@ -40,7 +40,9 @@ question they answer, the default first:
   benchmark doses of its genes, :func:`points_of_departure`,
   :class:`PointsOfDeparture`, and gene sets' benchmark doses,
   :func:`gene_set_benchmark_doses`; which benchmark doses lie where a cell type is
-  lost, :func:`cell_loss_flags`; whether its true doses pass more genes through
+  lost, :func:`cell_loss_flags`; whether a gene responds at a lower dose in one
+  cell type than in another, :func:`compare_potency`, :class:`PotencyComparison`;
+  whether its true doses pass more genes through
   its gate, or give lower points of departure, than permuted doses,
   :func:`permutation_check`, :class:`PermutationCheck`; each cell type's analysis
   recorded for a reviewer, in the shape of OECD's reporting module for benchmark-dose
@@ -113,6 +115,7 @@ from .pathway_scores import (  # noqa: E402
     plage,
     ssgsea,
 )
+from .potency_comparisons import PotencyComparison, compare_potency  # noqa: E402
 from .principal_component_analysis import (  # noqa: E402
     PrincipalComponents,
     principal_components,
@@ -216,6 +219,8 @@ __all__ = [
     "PointsOfDeparture",
     "gene_set_benchmark_doses",
     "cell_loss_flags",
+    "compare_potency",
+    "PotencyComparison",
     "permutation_check",
     "PermutationCheck",
     "write_dose_response_records",
