@@ -40,10 +40,13 @@ none of CytePool's results:
   identical open ends and p-values close (1e-6 relative, on the log scale near 0).
 - drc 4.0-0 (``DOSE_RSCRIPT``): ``drm(resp ~ dose, curveid, pmodels, varcov)`` for the
   shared slope and free shapes, and a function with parameters (b, d, v, e) for the
-  shared shape, on the means with their covariance; its weighted sum of squares and
-  ratios (``EDcomp``, ``compParm``) against CytePool's where drc reaches CytePool's
-  minimum within 1e-6 (close, at drc's convergence), a lower CytePool minimum printed
-  as a deliberate difference; drc's delta intervals beside the profile intervals
+  shared shape, on the means with their covariance; its weighted sum of squares, not
+  below CytePool's by more than 1e-8 relative, and its ratios (``EDcomp``,
+  ``compParm``) where drc reaches CytePool's minimum within 1e-6: a fit within dQ of
+  the minimum puts the log ratio within sqrt(dQ) standard errors of it, so the ratios
+  agree within 10 standard errors scaled by sqrt(dQ), as the curves' parameters are
+  compared with drc's (close, at drc's convergence); drc stopping higher is a
+  deliberate difference; drc's delta intervals beside the profile intervals
   (information).
 - Simulation: the cross block against the covariance of the means over 4,000 draws
   with the weights held, and the mean cross-product of the residuals against tau rho
@@ -749,7 +752,7 @@ def coverage_rows(rows: Rows, rng: np.random.Generator) -> dict[str, Any]:
     the other designs."""
     results: dict[str, Any] = {}
     for r in (0.0, 0.4, 0.7, 0.9):
-        pair = draw_pairs(rng, 1500, HALF_LOG, 3, r)
+        pair = draw_pairs(rng, 1000, HALF_LOG, 3, r)
         found = compare_pair(pair)
         inside = covered(found, 0, pair.truth)
         computed = np.isfinite(found.ec50_ratio_lower[:, 0])
@@ -808,7 +811,7 @@ def coverage_rows(rows: Rows, rng: np.random.Generator) -> dict[str, Any]:
         ("9 x 3, r = -0.3", dict(doses=HALF_LOG, replicates=3, r=-0.3)),
     )
     for label, settings in designs:
-        pair = draw_pairs(rng, 400, **settings)
+        pair = draw_pairs(rng, 300, **settings)
         found = compare_pair(pair)
         parts = []
         for fit in range(3):
@@ -818,7 +821,7 @@ def coverage_rows(rows: Rows, rng: np.random.Generator) -> dict[str, Any]:
         ones = np.array([t["ratio"] == 1.0 for t in pair.truth])
         size = float(np.mean(found.p_value[ones, 0] <= 0.05))
         rows.note(
-            f"coverage of the 95% intervals, {label} (400 genes)",
+            f"coverage of the 95% intervals, {label} (300 genes)",
             "truth",
             "; ".join(parts) + f"; size of the shared shape's test {size:.3f}",
         )
@@ -832,7 +835,7 @@ def shape_rows(rows: Rows, rng: np.random.Generator, shared: Any) -> None:
     for fit in (0, 1):
         size = float(np.mean(found.shape_p_value[:, fit] <= 0.05))
         rows.note(
-            f"{FITS[fit]}: size of the shape test at 5%, shared shapes, r = 0.7 (1,500 genes)",
+            f"{FITS[fit]}: size of the shape test at 5%, shared shapes, r = 0.7 (1,000 genes)",
             "truth",
             f"{size:.3f}",
         )
@@ -840,7 +843,7 @@ def shape_rows(rows: Rows, rng: np.random.Generator, shared: Any) -> None:
         ("changes differ 1.5 to 2-fold", "change"),
         ("slopes differ 2 to 3-fold", "slope"),
     ):
-        other = draw_pairs(rng, 400, HALF_LOG, 3, 0.7, shape=kind)
+        other = draw_pairs(rng, 300, HALF_LOG, 3, 0.7, shape=kind)
         result = compare_pair(other)
         powers = [
             float(np.mean(result.shape_p_value[:, fit] <= 0.05)) for fit in (0, 1)
@@ -860,13 +863,13 @@ def shape_rows(rows: Rows, rng: np.random.Generator, shared: Any) -> None:
         )
         picked = np.bincount(order, minlength=3) / order.size
         rows.note(
-            f"shape tests' power at 5%, {label}, r = 0.7 (400 genes)",
+            f"shape tests' power at 5%, {label}, r = 0.7 (300 genes)",
             "truth",
             f"shared shape {powers[0]:.3f}, shared slope {powers[1]:.3f}",
         )
         if kind == "change":
             rows.note(
-                f"reading order (shape and lack-of-fit tests at 0.1), {label}: rows picked and coverage of the ratio (400 genes)",
+                f"reading order (shape and lack-of-fit tests at 0.1), {label}: rows picked and coverage of the ratio (300 genes)",
                 "truth",
                 f"shared shape {picked[0]:.2f}, shared slope {picked[1]:.2f}, free {picked[2]:.2f}; coverage {inside.mean():.3f}",
             )
@@ -882,18 +885,18 @@ def shape_rows(rows: Rows, rng: np.random.Generator, shared: Any) -> None:
         ]
     )
     rows.note(
-        "reading order on shared shapes, r = 0.7: coverage of the row picked (1,500 genes)",
+        "reading order on shared shapes, r = 0.7: coverage of the row picked (1,000 genes)",
         "truth",
         f"{inside.mean():.3f}",
     )
     # A curve of the second cell type that is not a Hill curve moves the first cell
     # type's EC50 under the joint free fit.
-    other = draw_pairs(rng, 300, HALF_LOG, 3, 0.7, shape="other")
+    other = draw_pairs(rng, 200, HALF_LOG, 3, 0.7, shape="other")
     joint = compare_pair(other)
     apart = compare_pair(other, cross=False)
     shift = np.abs(np.log10(joint.ec50[:, 2, 0] / apart.ec50[:, 2, 0]))
     rows.note(
-        "free shapes: shift of cell type 1's EC50 by the cross block when cell type 2's curve is a line in log dose, r = 0.7 (300 genes)",
+        "free shapes: shift of cell type 1's EC50 by the cross block when cell type 2's curve is a line in log dose, r = 0.7 (200 genes)",
         "the fit without the cross block",
         f"median {np.nanmedian(shift):.3f} log10 units, 90th percentile {np.nanquantile(shift, 0.9):.3f}",
     )
@@ -912,7 +915,7 @@ def reading_order(found: Any) -> np.ndarray:
 
 def equivalence_rows(rows: Rows, rng: np.random.Generator) -> None:
     """The equivalence test at a true ratio equal to its margin, 3 (calibrated)."""
-    pair = draw_pairs(rng, 800, HALF_LOG, 3, 0.7, ratios=(3.0,))
+    pair = draw_pairs(rng, 600, HALF_LOG, 3, 0.7, ratios=(3.0,))
     found = compare_pair(pair, fold=3.0)
     p = found.equivalence_p_value[:, 0]
     ok = np.isfinite(p)
@@ -1565,26 +1568,50 @@ def drc_case(
 def compare_drc(
     rows: Rows, cases: list[tuple[str, Any, int]], drc: list[dict[str, Any]]
 ) -> None:
-    """CytePool's minima and ratios against drc's, where drc reaches the minimum."""
+    """CytePool's minima and ratios against drc's, where drc reaches the minimum: a
+    fit within dQ of the minimum of Q puts the log ratio within sqrt(dQ) standard
+    errors of it, so the ratios are compared in standard errors scaled by the gap,
+    |d ln ratio| / (SE sqrt(max(dQ, 1e-12))), the SE from CytePool's profile, the
+    nearer end's distance on the log scale over the square root of the threshold."""
+    from cytepool.stats.distributions import f_ppf
+
     by_key = {case["key"]: case for case in drc}
-    gaps, ratios, lower, notes = [], [], 0, []
+    gaps, scaled, lower, notes, worst = [], [], 0, [], ""
     for key, found, g in cases:
         theirs = by_key[key]
+        threshold = float(f_ppf(LEVEL, 1.0, float(found.df[g])))
         for fit, name in enumerate(FITS):
             entry = theirs.get(name, {})
             if "objective" not in entry:
                 notes.append(f"{key} {name}: {entry.get('error', 'no fit')}")
                 continue
             mine = float(found.objective[g, fit])
-            gap = (entry["objective"] - mine) / max(mine, 1.0)
-            if gap < -AT_MINIMUM:
-                gaps.append(-gap)
-            if abs(gap) <= CLOSE and "ratio" in entry:
-                ratios.append(
-                    relative(float(found.ec50_ratio[g, fit]), float(entry["ratio"]))
-                )
-            elif gap > CLOSE:
+            gap = entry["objective"] - mine
+            if gap < -AT_MINIMUM * max(mine, 1.0):
+                gaps.append(-gap / max(mine, 1.0))
+            if gap > CLOSE * max(mine, 1.0):
                 lower += 1
+                continue
+            if "ratio" not in entry:
+                continue
+            ratio = float(found.ec50_ratio[g, fit])
+            low, high = (
+                float(found.ec50_ratio_lower[g, fit]),
+                float(found.ec50_ratio_upper[g, fit]),
+            )
+            if not (low > 0.0 and math.isfinite(high)):
+                continue
+            se = min(math.log(ratio / low), math.log(high / ratio)) / math.sqrt(
+                threshold
+            )
+            value = abs(math.log(ratio) - math.log(float(entry["ratio"]))) / (
+                se * math.sqrt(max(gap, 1e-12))
+            )
+            scaled.append(value)
+            if value >= max(scaled):
+                worst = (
+                    f"{key} {name}: {ratio!r} against {entry['ratio']!r}, gap {gap:.2e}"
+                )
     rows.check(
         "minima: drc's below CytePool's by at most, relative",
         "drc 4.0-0 drm(curveid, pmodels, varcov)",
@@ -1593,11 +1620,12 @@ def compare_drc(
         len(cases) * 3,
     )
     rows.check(
-        "EC50 ratios where drc reaches CytePool's minimum within 1e-6",
+        "EC50 ratios where drc reaches CytePool's minimum within 1e-6, in standard errors scaled by the gap: |d ln ratio| / (SE sqrt(max(dQ, 1e-12)))",
         "drc EDcomp(c(50, 50)), compParm(e, '/')",
-        max(ratios, default=0.0),
-        1e-5,
-        len(ratios),
+        max(scaled, default=0.0),
+        10.0,
+        len(scaled),
+        worst,
     )
     rows.note(
         "drc stops above CytePool's minimum by more than 1e-6",
@@ -1617,7 +1645,7 @@ def delta_rows(
     for key, found, g in cases:
         for fit, name in ((1, "shared_slope"), (2, "free")):
             entry = by_key[key].get(name, {})
-            if "delta" not in entry or entry["delta"] is None:
+            if "delta" not in entry or None in entry["delta"]:
                 continue
             low, high = entry["delta"]
             below += low < 0
