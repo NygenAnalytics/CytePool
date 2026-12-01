@@ -2,10 +2,10 @@
 pybmds and drc, and give their error rates on simulated series.
 
 Cell numbers come from ``simulate_dose_series`` with fixed seeds (20261280 to
-20261290), its cells only, or are drawn here. ``ladder``: the vehicle and 0.1, 0.3, 1, 3 and 10 ug/kg x 3,
-6 cell types of 2,000, 600, 300, 300, 150 and 2 expected cells, one falling (factors 1,
-1, 0.9, 0.7, 0.5, 0.3), one rising (1, 1, 1.2, 1.6, 2.5, 4) and the rarest with no cell
-in some samples. ``many``: the half-log ladder from 0.01 to 30 ug/kg x 3, 12 cell types,
+20261291), its cells only, or are drawn here. ``ladder``: the vehicle and 0.1, 0.3, 1,
+3 and 10 ug/kg x 3, 6 cell types of 2,000, 600, 300, 300, 150 and 2 expected cells,
+one falling (factors 1, 1, 0.9, 0.7, 0.5, 0.3), one rising (1, 1, 1.2, 1.6, 2.5, 4)
+and the rarest with no cell in some samples. ``many``: the half-log ladder from 0.01 to 30 ug/kg x 3, 12 cell types,
 one of them hypervariable (its cells times exp(z), z standard normal per sample), where
 robust moderation acts. ``sex``: the ladder x 4, two females and two males per
 dose, under ``"~ sex"``. ``on_axis``: the ladder's cells with the vehicle on the axis at
@@ -14,7 +14,8 @@ some samples, one absent from all, and a sample without cells. ``recovery``: the
 ladder, 4,000 to 6,000 cells loaded per sample, 3 cell types, one lost from 3 ug/kg (1,
 1, 1, 0.9, 0.5, 0.1). ``flags``: the vehicle and 0.03 to 10 ug/kg (7 groups) x 3, 3
 cell types of 300 cells, one depleted from 1 ug/kg (1, 1, 1, 1, 0.7, 0.5, 0.3), 1,000
-genes of which 20% respond, 10 seeds.
+genes of which 20% respond, 10 seeds; and the same with no cell type changing, 300
+genes.
 
 References, each a separate program that sees the cell numbers, the doses and the
 settings, and nothing that CytePool computed from them except where a row says
@@ -29,8 +30,8 @@ settings, and nothing that CytePool computed from them except where a row says
   R's knots and spline columns (``ns()``, ``rcspline.eval``) and the rows of A =
   (Z'NZ)^-1 Z'N as contrasts, ``lmFit``, ``contrasts.fit``, ``eBayes(robust = TRUE)``,
   ``topTable`` and ``classifyTestsF``: exact, and close (1e-6) for ``many``, whose
-  robust prior limma solves to a tolerance; samples, dose groups and degrees of
-  freedom identical.
+  robust prior limma solves to a tolerance, also with ``trend = TRUE``; samples, dose
+  groups and degrees of freedom identical.
 - edgeR 4.4.0 (``RSCRIPT``): ``glmQLFit`` of the recovery's counts with the cells
   loaded as library sizes, so log(L) as offsets, and ``glmQLFTest`` of the dose
   groups, beside CytePool's dose-group test (information).
@@ -41,7 +42,12 @@ settings, and nothing that CytePool computed from them except where a row says
   below pybmds's by more than 1e-8 of the residual sum of squares (a lower pybmds
   maximum is a deliberate difference); BMDs given pybmds's parameters close (1e-5,
   pybmds's search tolerance); bounds where the maxima agree within 5e-3, pybmds's
-  root precision.
+  root precision (information).
+- scipy 1.18.1: the profile likelihood of the BMD of the power and Hill models,
+  computed from the documented means within CytePool's bounds of the parameters (an
+  exponent from 1 to 18, Hill's k up to 5 times the top dose), on a grid refined by
+  L-BFGS-B, its bounds found by brentq, beside CytePool's BMDLs and BMDUs of the same
+  cell types (information).
 - drc 4.0-0 (``RSCRIPT``): ``drm(LL.4(), control = drmc(relTol = 1e-12))`` and
   ``ED(type = "absolute")`` at the curve's level at dose 0 moved by log2(1.25) in its
   direction: BMDs given drc's parameters exact (1e-10); those of CytePool's own fits
@@ -49,17 +55,21 @@ settings, and nothing that CytePool computed from them except where a row says
 - The rule of ``cell_loss_flags`` coded in R on the tables CytePool exported:
   identical.
 
-Information rows give, on simulated series: the share of cell types that the default
-gate calls at 5% FDR when no cell type changes; how often the BMDL of a 20% fall, by the
-best model's profile and by averaged curves' bootstrap, lies at or below the true BMD,
-for a Hill curve in dose and for steps along log dose, with a spread between replicates
-as low as the hepatocytes' of the TCDD livers, as high as their other cell types', or
-growing 5-fold along dose, as the central hepatocytes' grew; how often a cell type
-whose own cells do not change gets a BMD of a 25% rise beside that fall; and, on
-``flags``, the share of gene BMDs in the depleted cell type's loss range.
+Information rows give, on simulated series: when no cell type changes, the share of
+series in which the default gate calls a cell type at 5% FDR, which is then its FDR,
+the share of cell types called and the calls on the rarest cell type, and the share of
+series with a call once the rarest is left out; how often the BMDL of a 20% fall, by
+the best model's profile and by averaged curves' bootstrap, lies at or below the true
+BMD, for a Hill curve in dose and for steps along log dose, with a spread between
+replicates as low as the hepatocytes' of the TCDD livers, as high as their other cell
+types', or growing 5-fold along dose, as the central hepatocytes' grew, and how often
+the best model is the straight line; how often a cell type whose own cells do not
+change gets a BMD of a 25% rise beside that fall; and, on ``flags``, the share of gene
+BMDs in the depleted cell type's loss range, and where no cell type changes, the loss
+ranges and flags with and without the composition's gate.
 
 Requirements:
-    Python 3.13 with numpy and numba, run from the repository root.
+    Python 3.13 with numpy, numba and scipy, run from the repository root.
     R 4.4 with speckle 1.6.0, limma and jsonlite (``SPECKLE_RSCRIPT``); R 4.4 with
     limma, edgeR, Hmisc, drc and jsonlite (``RSCRIPT``); pybmds 25.2 (``BMDS_PYTHON``,
     a Python with pybmds; default ``python``).
@@ -321,7 +331,8 @@ for (key in names(input$flags)) {
   f <- input$flags[[key]]
   bmd <- as.numeric(f$bmd)
   bmdl <- if (is.null(f$bmdl)) NA_real_ else as.numeric(f$bmdl)
-  loss <- if (identical(f$direction, "down") && is.finite(bmdl)) bmdl else NA_real_
+  falls <- isTRUE(f$passes_gate) && identical(f$direction, "down") && is.finite(bmdl)
+  loss <- if (falls) bmdl else NA_real_
   out$flags[[key]] <- list(loss = loss, in_range = !is.na(bmd) & !is.na(loss) & bmd >= loss)
 }
 write_json(out, args[[2]], digits = NA, matrix = "rowmajor", auto_unbox = TRUE,
@@ -575,6 +586,8 @@ def dose_input(
             job["loaded"] = case.loaded
             job["names"] = [c for c, k in zip(case.cell_types, kept) if k]
         jobs[name] = job
+    # The 12 cell types again with a trend of the prior on the mean values.
+    jobs["many_trend"] = {**jobs["many"], "trend": True}
     recovery = cases["recovery"]
     edger = {
         "recovery": {
@@ -717,9 +730,11 @@ def ours(case: Case, **options: Any) -> Any:
     )
 
 
-def flag_series() -> list[dict[str, Any]]:
-    """The flag series: each seed's composition, the depleted cell type's genes with
-    their BMDs and flags, and the truth's BMDs."""
+def flag_series(depleted: bool) -> list[dict[str, Any]]:
+    """The flag series: each seed's composition, two or three cell types' genes with
+    their BMDs and flags, the composition's call and fall of each, and the truth's
+    BMDs. With ``depleted``, the first of 3 cell types is lost from 1 ug/kg, 1,000
+    genes; otherwise no cell type changes, 300 genes."""
     from cytepool.benchmark_responses import BenchmarkResponse
     from cytepool.composition_dose_responses import (
         cell_loss_flags,
@@ -730,17 +745,23 @@ def flag_series() -> list[dict[str, Any]]:
     from cytepool.simulated_dose_series import simulate_dose_series
 
     fall = BenchmarkResponse.absolute(FALL)
+    names = (
+        ["depleted", "steady", "other"] if depleted else ["first", "second", "third"]
+    )
+    flagged = names[:2] if depleted else names
     found = []
     for seed in range(FLAG_SEEDS):
         cube, truth = simulate_dose_series(
             FLAG_DOSES,
             replicates=3,
-            cell_types=["depleted", "steady", "other"],
+            cell_types=names,
             cells=300.0,
-            n_genes=1000,
+            n_genes=1000 if depleted else 300,
             responsive=0.2,
-            composition={"depleted": [1.0, 1.0, 1.0, 1.0, 0.7, 0.5, 0.3]},
-            rng=np.random.default_rng([SEED + 6, seed]),
+            composition=(
+                {"depleted": [1.0, 1.0, 1.0, 1.0, 0.7, 0.5, 0.3]} if depleted else {}
+            ),
+            rng=np.random.default_rng([SEED + (6 if depleted else 11), seed]),
         )
         design = Design(cube.samples, "~ 1")
         composition = composition_dose_response(
@@ -752,24 +773,24 @@ def flag_series() -> list[dict[str, Any]]:
             dose=axis(),
             models="epa",
             bmr=BenchmarkResponse.absolute(math.log2(1.5)),
-            groups=["depleted", "steady"],
+            groups=flagged,
         )
-        for group in ("depleted", "steady"):
-            flags = cell_loss_flags(genes, group, composition=composition)
+        rows = composition.table(name="benchmark_doses")
+        rows = rows.filter(rows["bmr"] == fall.label)
+        for group in flagged:
+            flags = cell_loss_flags(genes, group, abundance=composition)
             first = flags.filter(flags["bmr"] == flags["bmr"][0])
             true_bmd = truth.benchmark_doses(
                 group, first["feature_id"].tolist(), log2_change=math.log2(1.5)
             )
-            row = composition.table(name="benchmark_doses")
-            row = row.filter(
-                (row["cell_type"] == group) & (row["bmr"] == row["bmr"][0])
-            )
+            row = rows.filter(rows["cell_type"] == group)
             found.append(
                 {
-                    "key": f"flags/{seed}/{group}",
+                    "key": f"{'flags' if depleted else 'null'}/{seed}/{group}",
                     "group": group,
                     "table": first,
                     "true_bmd": true_bmd,
+                    "passes_gate": bool(row["passes_gate"][0]),
                     "direction": str(row["direction"][0]),
                     "bmdl": float(row["bmdl"][0]),
                 }
@@ -939,8 +960,9 @@ def compare_job(
     checks: Checks, name: str, case: Case, result: Any, theirs: dict[str, Any]
 ) -> None:
     """Every test of a case against limma's, in R on speckle's values or its own."""
-    tolerance = CLOSE if name == "many" else EXACT
-    tag = "close, 12 cell types" if name == "many" else "exact"
+    tolerance = CLOSE if name.startswith("many") else EXACT
+    tags = {"many": "close, 12 cell types", "many_trend": "close, 12 cell types, trend"}
+    tag = tags.get(name, "exact")
     reference = (
         "limma 3.62.1 on R's log2((x + 1/2) / L)"
         if case.loaded is not None
@@ -1176,9 +1198,9 @@ def compare_pybmds(
         "BMDLs and BMDUs where the maxima agree, against pybmds's",
         "pybmds 25.2",
         f"{within} of {len(bound_differences)} within {PYBMDS_BOUND:g}, pybmds's root "
-        f"precision; the largest difference {max(bound_differences, default=0.0):.2g}, "
-        "where pybmds's bound search stops short, as the straight line's exact profile "
-        "shows",
+        f"precision; the largest difference {max(bound_differences, default=0.0):.2g}; "
+        "the straight line's closed form and scipy's profile of the power and Hill "
+        "models, in their own rows, give each bound on its profile",
     )
     checks.deliberate(
         "pybmds's maximum below CytePool's",
@@ -1247,6 +1269,180 @@ def compare_line_bounds(
                 EXACT,
                 "its profile likelihood in closed form (numpy)",
             )
+
+
+# The profile likelihood of the BMD of the power and Hill models, computed here with
+# scipy and numpy from the documented means and CytePool's bounds of the parameters
+# (an exponent from 1 to 18, Hill's k up to 5 times the top dose), independent of
+# CytePool's search: for a BMD fixed at b in the direction s, the change s log2(1.25)
+# at b fixes the curve's height, the level is the values' mean, and the remaining
+# parameters are searched on a grid refined by L-BFGS-B.
+EXPONENTS = (1.0, 18.0)
+LOCATION_TIMES_TOP = 5.0
+
+
+def _rss_grid(model: str, x: np.ndarray, y: np.ndarray, at: Any = None) -> Any:
+    """The residual sums of squares of a model on its grid of nonlinear parameters,
+    with the grid; free, or with ``at`` = (b, s) under the BMD's constraint."""
+    top, lowest = float(np.max(x)), float(np.min(x[x > 0]))
+    n = np.linspace(*EXPONENTS, 69 if model == "hill" else 1701)
+    if model == "hill":
+        k = np.exp(
+            np.linspace(
+                math.log(lowest / 100.0), math.log(LOCATION_TIMES_TOP * top), 120
+            )
+        )
+        grid = np.array([(math.log(a), c) for a in k for c in n])
+    else:
+        grid = n[:, None]
+    return grid, _rss(model, x, y, grid, at)
+
+
+def _rss(
+    model: str, x: np.ndarray, y: np.ndarray, grid: np.ndarray, at: Any
+) -> np.ndarray:
+    """The residual sum of squares at each row of ``grid``: (log k, n) for Hill, (n,)
+    for power."""
+    n = grid[:, -1:]
+    if model == "hill":
+        k = np.exp(grid[:, :1])
+        shape = x**n / (k**n + x**n)
+    else:
+        shape = x**n
+    if at is None:
+        # The level and the height by least squares.
+        centred = shape - shape.mean(axis=1, keepdims=True)
+        yc = y - y.mean()
+        sxx = np.sum(centred**2, axis=1)
+        sxy = centred @ yc
+        with np.errstate(divide="ignore", invalid="ignore"):
+            explained = np.where(sxx > 0.0, sxy**2 / sxx, 0.0)
+        return np.asarray(yc @ yc - explained)
+    b, s = at
+    if model == "hill":
+        k = np.exp(grid[:, :1])
+        height = s * FALL * (k**n + b**n) / b**n
+    else:
+        height = s * FALL / b**n
+    residual = y - height * shape
+    residual = residual - residual.mean(axis=1, keepdims=True)
+    return np.asarray(np.sum(residual**2, axis=1))
+
+
+def _least_rss(model: str, x: np.ndarray, y: np.ndarray, at: Any = None) -> float:
+    """The least residual sum of squares over the model's nonlinear parameters."""
+    from scipy.optimize import minimize
+
+    grid, values = _rss_grid(model, x, y, at)
+    best = float(np.min(values))
+    top, lowest = float(np.max(x)), float(np.min(x[x > 0]))
+    bounds = [EXPONENTS]
+    if model == "hill":
+        bounds = [
+            (math.log(lowest / 100.0), math.log(LOCATION_TIMES_TOP * top)),
+            EXPONENTS,
+        ]
+    for start in grid[np.argsort(values)[:10]]:
+        found = minimize(
+            lambda p: float(_rss(model, x, y, p[None, :], at)[0]),
+            start,
+            method="L-BFGS-B",
+            bounds=bounds,
+        )
+        best = min(best, float(found.fun))
+    return best
+
+
+def profile_bound(
+    model: str, x: np.ndarray, y: np.ndarray, bmd: float, s: float, given: float
+) -> float:
+    """scipy's profile bound on the side of ``given``, CytePool's bound: the root of
+    deviance = chi-square(1) at 0.90 between the BMD and the end of the search, a
+    hundredth of the lowest dose or 50 times the top dose, where the region reaches
+    the end (0 or infinity)."""
+    from scipy.optimize import brentq
+    from scipy.stats import chi2
+
+    threshold = float(chi2.ppf(0.90, 1))
+    fitted = _least_rss(model, x, y)
+
+    def excess(log_b: float) -> float:
+        held = _least_rss(model, x, y, (math.exp(log_b), s))
+        return x.size * math.log(held / fitted) - threshold
+
+    lower = given < bmd
+    end = float(np.min(x[x > 0])) / 100.0 if lower else 50.0 * float(np.max(x))
+    # Brackets from the BMD, where the excess is below 0, to doses ever further past
+    # CytePool's bound, up to the end of the search.
+    near = math.log(bmd)
+    for times in (0.8, 0.5, 0.1) if lower else (1.25, 2.0, 10.0):
+        far = math.log(max(given * times, end) if lower else min(given * times, end))
+        if excess(far) >= 0.0:
+            return math.exp(brentq(excess, near, far, xtol=1e-12, rtol=1e-12))
+        near = far
+    if excess(math.log(end)) >= 0.0:
+        return math.exp(brentq(excess, near, math.log(end), xtol=1e-12, rtol=1e-12))
+    return 0.0 if lower else math.inf
+
+
+def profile_rows(
+    checks: Checks,
+    results: dict[str, Any],
+    reference: dict[str, Any],
+    bmds: dict[str, Any],
+) -> None:
+    """CytePool's BMDLs and BMDUs of the power and Hill models, on each cell type's
+    values of ``ladder`` and ``recovery``, against scipy's profile; pybmds's bound
+    beside it where the two differ."""
+    from cytepool.benchmark_responses import BenchmarkResponse
+    from cytepool.stats.potency import benchmark_doses
+
+    bmr = BenchmarkResponse.absolute(FALL)
+    theirs = {
+        (case["key"], row["model"]): row
+        for case in bmds["results"]
+        for row in case["rows"]
+    }
+    within, total, others = 0, 0, []
+    for name in ("ladder", "recovery"):
+        job = reference["jobs"][name]
+        x = numbers(job["doses_of_samples"])
+        values = np.atleast_2d(numbers(job["values"]))
+        names = results[name].provenance["scores"]["names"]
+        fits = results[name].curve_fits()
+        for model in ("power", "hill"):
+            own = benchmark_doses(fits, bmr, model=model)
+            for g, cell_type in enumerate(names):
+                bmd = float(own.bmd[0, g])
+                if not math.isfinite(bmd):
+                    continue
+                s = 1.0 if own.direction[0, g] == "up" else -1.0
+                for bound in ("bmdl", "bmdu"):
+                    given = float(getattr(own, bound)[0, g])
+                    if not (math.isfinite(given) and given > 0.0):
+                        continue
+                    root = profile_bound(model, x, values[g], bmd, s, given)
+                    difference = relative(given, root)
+                    total += 1
+                    within += difference <= 1e-3
+                    if difference > 1e-3:
+                        row = theirs.get((f"{name}/{cell_type}", model))
+                        other = (
+                            ""
+                            if row is None
+                            else f", pybmds {pybmds_value(row[bound]):.4g}"
+                        )
+                        others.append(
+                            f"{name}/{cell_type} {model} {bound.upper()}: CytePool "
+                            f"{given:.4g}, scipy {root:.4g}{other}"
+                        )
+    checks.information(
+        "BMDLs and BMDUs of the power and Hill models, against their profile computed "
+        "with scipy from the documented means",
+        "scipy 1.18.1, a grid refined by L-BFGS-B, brentq",
+        f"{within} of {total} within 0.1% of scipy's"
+        + ("; " + "; ".join(others) if others else ""),
+    )
 
 
 def drc_parameters(coef: list[float]) -> np.ndarray:
@@ -1336,11 +1532,12 @@ def compare_flags(
 
 def flag_rows(checks: Checks, series: list[dict[str, Any]]) -> None:
     """The share of gene BMDs in each cell type's loss range, how many of the flagged
-    genes truly respond below the dose of a 20% fall, and the composition BMDLs."""
+    genes have a true 1.5-fold BMD below the dose where the depleted cell type's
+    expected ratio first falls by 20%, and where the loss ranges start."""
     depleted_from = FLAG_DOSES[4]  # the first level whose expected ratio falls 20%
     for group in ("depleted", "steady"):
         mine = [item for item in series if item["group"] == group]
-        flagged, total, early, bmdls = 0, 0, 0, []
+        flagged, total, early, starts = 0, 0, 0, []
         for item in mine:
             table = item["table"]
             bmd = np.asarray(table["bmd"], dtype=float)
@@ -1351,28 +1548,57 @@ def flag_rows(checks: Checks, series: list[dict[str, Any]]) -> None:
             early += int(
                 np.count_nonzero(flag & gated & (item["true_bmd"] < depleted_from))
             )
-            if item["direction"] == "down":
-                bmdls.append(item["bmdl"])
+            loss = float(table["loss_bmdl"][0])
+            if math.isfinite(loss):
+                starts.append(loss)
         text = (
             f"{flagged:,} of {total:,} BMDs of genes that pass the gate flagged "
             f"({flagged / max(total, 1):.1%}); of those, {early:,} with a true 1.5-fold "
             f"BMD below {depleted_from:g} ug/kg"
         )
-        if bmdls:
+        if starts:
             text += (
-                f"; the cell type's BMDL of a 20% fall from {min(bmdls):.2g} to "
-                f"{max(bmdls):.2g} ug/kg (median {np.median(bmdls):.2g}) in "
-                f"{len(bmdls)} of {len(mine)} seeds, where the expected ratio falls 30% "
-                f"at {depleted_from:g}"
+                f"; a loss range in {len(starts)} of {len(mine)} seeds, from a BMDL of "
+                f"{min(starts):.2g} to {max(starts):.2g} ug/kg (median "
+                f"{np.median(starts):.2g}), where the expected ratio falls 30% at "
+                f"{depleted_from:g}"
             )
         else:
-            text += "; no seed gave a fall"
+            text += "; no loss range in any seed"
         checks.information(
             f"Flags in the {group} cell type, {len(mine)} seeds of 1,000 genes, 1.5-fold "
             "BMDs",
             "simulate_dose_series",
             text,
         )
+
+
+def null_flag_rows(checks: Checks, series: list[dict[str, Any]]) -> None:
+    """Where no cell type changes: the cell types with a loss range and the gene BMDs
+    in it, by the rule of cell_loss_flags, and by the best model's fall alone, without
+    the composition's gate."""
+    ranged, falls, flagged, by_fall, total = 0, 0, 0, 0, 0
+    for item in series:
+        table = item["table"]
+        bmd = np.asarray(table["bmd"], dtype=float)
+        gated = np.asarray(table["passes_gate"], dtype=bool)
+        total += int(np.count_nonzero(np.isfinite(bmd) & gated))
+        ranged += math.isfinite(float(table["loss_bmdl"][0]))
+        flagged += int(np.count_nonzero(np.asarray(table["in_loss_range"]) & gated))
+        if item["direction"] == "down" and math.isfinite(item["bmdl"]):
+            falls += 1
+            with np.errstate(invalid="ignore"):
+                by_fall += int(np.count_nonzero(gated & (bmd >= item["bmdl"])))
+    checks.information(
+        f"Flags where no cell type changes, {FLAG_SEEDS} seeds of 3 cell types and 300 "
+        "genes, 1.5-fold BMDs",
+        "simulate_dose_series",
+        f"{ranged} of {len(series)} cell types with a loss range, {flagged:,} of "
+        f"{total:,} BMDs of genes that pass the gate flagged "
+        f"({flagged / max(total, 1):.1%}); by the best model's fall alone, without the "
+        f"composition's gate, {falls} of {len(series)} cell types and {by_fall:,} BMDs "
+        f"({by_fall / max(total, 1):.1%})",
+    )
 
 
 # ---------------------------------------------------------------------------------------
@@ -1416,28 +1642,57 @@ def _share(values: list[float]) -> str:
 
 
 def null_rows(checks: Checks, n_series: int) -> None:
-    """The share of cell types that the default gate calls at 5% FDR when no cell
-    type changes, with the Monte Carlo standard error of the series' shares."""
+    """The default gate when no cell type changes: the share of series with a call,
+    which is the FDR then, with its Monte Carlo standard error, the share of cell
+    types called and the rarest cell type's share of the calls; and the share of
+    series with a call once the rarest cell type is left out of the same draws."""
     from cytepool.composition_dose_responses import composition_dose_response
 
-    parts = []
+    rare = list(LADDER_CELLS)[-1]
+    kept = list(LADDER_CELLS)[:-1]
+    any_parts, share_parts, without_parts = [], [], []
     for replicates in REPLICATES:
         rng = np.random.default_rng([SEED + 7, replicates])
-        shares = []
+        called, shares, rare_calls, calls, without = [], [], 0, 0, []
         for _ in range(n_series):
             case = drawn_cells(
                 rng, replicates, LADDER_CELLS, {}, SPREADS["constant, high"]
             )
             result = composition_dose_response(case.cube(), case.design(), dose=axis())
             gate = result.table(name="gate")
-            shares.append(float(np.mean(gate["passes_gate"])))
-        parts.append(f"{replicates} replicates {_share(shares)}")
+            passes = np.asarray(gate["passes_gate"], dtype=bool)
+            called.append(float(passes.any()))
+            shares.append(float(passes.mean()))
+            calls += int(np.count_nonzero(passes))
+            rare_calls += int(np.count_nonzero(passes & (gate["cell_type"] == rare)))
+            fewer = composition_dose_response(
+                case.cube().select(groups=kept), case.design(), dose=axis()
+            )
+            without.append(float(fewer.table(name="gate")["passes_gate"].any()))
+        any_parts.append(f"{replicates} replicates {_share(called)}")
+        share_parts.append(
+            f"{replicates} replicates {_share(shares)}, {rare_calls} of {calls} calls "
+            f"on the rarest"
+        )
+        without_parts.append(f"{replicates} replicates {_share(without)}")
     checks.information(
         f"Null series, the ladder's 6 cell types and none changing, {n_series} series "
-        "per design: share of cell types the default gate calls at 5% FDR (Monte Carlo "
-        "standard error)",
+        "per design: share of series with a cell type called at 5% FDR by the default "
+        "gate, the FDR when nothing changes (Monte Carlo standard error)",
         "the null",
-        "; ".join(parts),
+        "; ".join(any_parts),
+    )
+    checks.information(
+        "The same series: share of cell types called (Monte Carlo standard error), and "
+        f"the calls on the rarest cell type, of {LADDER_CELLS[rare]:g} expected cells",
+        "the null",
+        "; ".join(share_parts),
+    )
+    checks.information(
+        "The same series without the rarest cell type: share of series with a cell "
+        "type called (Monte Carlo standard error)",
+        "the null",
+        "; ".join(without_parts),
     )
 
 
@@ -1461,7 +1716,13 @@ def _coverage(
             averaging is not None,
         ]
     )
-    found: dict[str, list[float]] = {"low": [], "high": [], "rise": [], "right": []}
+    found: dict[str, list[float]] = {
+        "low": [],
+        "high": [],
+        "rise": [],
+        "right": [],
+        "line": [],
+    }
     options = {} if averaging is None else {"averaging": averaging, "rng": SEED + 9}
     for _ in range(n_series):
         case = drawn_cells(
@@ -1483,6 +1744,7 @@ def _coverage(
         low = HILL_BMD if truth == HILL else LADDER[2]
         found["low"].append(float(right and bmdl <= low))
         found["high"].append(float(right and bmdl <= LADDER[3]))
+        found["line"].append(float(row["model"][0] == "linear"))
         middle = table.filter(table["cell_type"] == "middle")
         found["rise"].append(
             float(
@@ -1515,9 +1777,17 @@ def coverage_rows(checks: Checks, n_series: int, n_averaged: int) -> None:
                     f"{_share(found['low'])} at or below {LADDER[2]:g}, "
                     f"{_share(found['high'])} at or below {LADDER[3]:g}"
                 )
+            line = np.asarray(found["line"], dtype=bool)
+            chosen = (
+                ""
+                if averaging is not None
+                else f"; the straight line chosen in {line.mean():.0%}, holding it in "
+                f"{int(np.count_nonzero(np.asarray(found['low'])[line]))} of "
+                f"{int(np.count_nonzero(line))}"
+            )
             held.append(
                 f"{replicates} replicates: {text} ({np.mean(found['right']):.0%} with "
-                "a BMDL of a fall)"
+                f"a BMDL of a fall{chosen})"
             )
             beside.append(f"{replicates} replicates {_share(found['rise'])}")
         bounds = (
@@ -1567,7 +1837,7 @@ def write_fixtures(
         if case.loaded is None
     }
     jobs = {}
-    for name in cases:
+    for name in reference["jobs"]:
         job = json.loads(json.dumps(reference["jobs"][name]))
         for key in ("values", "doses_of_samples"):
             job.pop(key)
@@ -1629,14 +1899,17 @@ def main() -> int:
         )
         for name, case in cases.items()
     }
-    series = flag_series()
+    results["many_trend"] = ours(cases["many"], trend=True)
+    series = flag_series(depleted=True)
+    null_series = flag_series(depleted=False)
     flags = {
         item["key"]: {
             "bmd": np.asarray(item["table"]["bmd"], dtype=float),
+            "passes_gate": item["passes_gate"],
             "direction": item["direction"],
             "bmdl": item["bmdl"],
         }
-        for item in series
+        for item in series + null_series
     }
     reference = run_r(DOSE_R, dose_input(cases, speckle, flags), "RSCRIPT")
     bmds = run_pybmds(pybmds_tasks(reference, results))
@@ -1655,12 +1928,21 @@ def main() -> int:
     compare_values(checks, cases, results, speckle)
     for name, case in cases.items():
         compare_job(checks, name, case, results[name], reference["jobs"][name])
+    compare_job(
+        checks,
+        "many_trend",
+        cases["many"],
+        results["many_trend"],
+        reference["jobs"]["many_trend"],
+    )
     compare_edger(checks, results["recovery"], reference)
     compare_pybmds(checks, results, bmds)
     compare_line_bounds(checks, results, reference)
+    profile_rows(checks, results, reference, bmds)
     compare_drc(checks, cases, reference)
-    compare_flags(checks, series, reference)
+    compare_flags(checks, series + null_series, reference)
     flag_rows(checks, series)
+    null_flag_rows(checks, null_series)
     print(
         f"comparisons finished after {time.perf_counter() - started:.0f} s", flush=True
     )
