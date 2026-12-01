@@ -10,10 +10,12 @@ Data, from fixed seeds (20261250 onward):
   and EC50s from 0.03 to 10 ug/kg, the EC50 ratio 1/3, 1 or 3. Designs: the vehicle
   and 8 half-log doses from 0.01 to 30 ug/kg x 3 (the default), x 2, the vehicle and
   0.1 to 10 ug/kg (5 doses) x 3, the default with 3 samples of the second cell type
-  missing, SDs of 0.25 and 0.6, and r = -0.3. CytePool's constant-variance curves of
-  the values (``fit_dose_curves``) and the covariance of their means
-  (``potency_comparisons``) are compared; ``simulate_dose_series`` draws each cell
-  type's replicate effects apart, so it is not used here.
+  missing, SDs of 0.25 and 0.6, and r = -0.3. The genes of the agreement checks add
+  one that does not respond in the second cell type and one that responds in
+  neither. CytePool's constant-variance curves of the values (``fit_dose_curves``)
+  and the covariance of their means (``potency_comparisons``) are compared;
+  ``simulate_dose_series`` draws each cell type's replicate effects apart, so it is
+  not used here.
 - ``counts``: a cube built here with negative binomial counts (dispersion 0.02) of the
   same curves, each sample's effect (SD 0.25 in log2 units) shared by its two cell
   types, run through ``dose_response(models="ll4")`` in the three variance modes and
@@ -40,7 +42,8 @@ none of CytePool's results:
   identical open ends and p-values close (1e-6 relative, on the log scale near 0).
 - drc 4.0-0 (``DOSE_RSCRIPT``): ``drm(resp ~ dose, curveid, pmodels, varcov)`` for the
   shared slope and free shapes, and a function with parameters (b, d, v, e) for the
-  shared shape, on the means with their covariance; its weighted sum of squares, not
+  shared shape, on the means with their covariance, for the genes that respond in
+  both cell types (drc's parameters are unbounded); its weighted sum of squares, not
   below CytePool's by more than 1e-8 relative, and its ratios (``EDcomp``,
   ``compParm``) where drc reaches CytePool's minimum within 1e-6: a fit within dQ of
   the minimum puts the log ratio within sqrt(dQ) standard errors of it, so the ratios
@@ -591,6 +594,7 @@ class Rows:
         low: float,
         high: float,
         text: str,
+        outcome: str = "pass",
     ) -> None:
         passed = low <= value <= high
         self.failures += not passed
@@ -600,12 +604,15 @@ class Rows:
                 reference,
                 text,
                 f"{low:.4f} to {high:.4f}",
-                "pass" if passed else "FAIL",
+                outcome if passed else "FAIL",
             )
         )
 
     def note(self, check: str, reference: str, value: str) -> None:
         self.rows.append((check, reference, value, "n/a", "information"))
+
+    def deliberate(self, check: str, reference: str, value: str) -> None:
+        self.rows.append((check, reference, value, "n/a", "deliberate difference"))
 
     def print(self) -> None:
         print("| check | reference | value | tolerance | result |")
@@ -647,8 +654,11 @@ def draw_pairs(
 ) -> Pair:
     """Genes of two cell types around Hill curves, each sample's two errors
     correlated r. ``shape``: "shared" (one slope and change), "change" (the changes
-    differ by a factor of 1.5 to 2), "slope" (the slopes differ by 2 to 3-fold) or
-    "other" (the second cell type's curve rises along a straight line in log dose)."""
+    differ by a factor of 1.5 to 2), "slope" (the slopes differ by 2 to 3-fold),
+    "other" (the second cell type's curve rises along a straight line in log dose),
+    "flat" (the second cell type does not respond), "none" (neither responds) or
+    "early" (the first cell type's EC50 a thirtieth of the lowest dose, so that its
+    change is complete there, and the second flat)."""
     x = np.repeat(np.asarray(doses, float), replicates)
     n = x.size
     samples = [f"s{i:02d}" for i in range(n)]
@@ -674,6 +684,13 @@ def draw_pairs(
             change2 = change * rng.uniform(1.5, 2.0)
         elif shape == "slope":
             slope2 = slope * rng.uniform(2.0, 3.0)
+        elif shape in ("flat", "none", "early"):
+            change2 = 0.0
+        if shape == "none":
+            change = 0.0
+        if shape == "early":
+            e1 = positive[0] / 30.0
+            ratio = e1 / e2
         mean1 = rng.uniform(4, 8) + change * hill_values(x, slope, e1)
         if shape == "other":
             mean2 = rng.uniform(4, 8) + change * np.where(
@@ -789,12 +806,13 @@ def coverage_rows(rows: Rows, rng: np.random.Generator) -> dict[str, Any]:
     share = float(inside.mean())
     se = math.sqrt(0.95 * 0.05 / inside.size)
     rows.calibrated(
-        "control: the cross block left out at r = 0.7, coverage above 95% by 4 SE",
+        "the cross block left out at r = 0.7: coverage above 95% by 4 SE",
         "truth",
         share,
         0.95 + 4 * se,
         1.0,
         f"{share:.4f} (SE {se:.4f})",
+        "control",
     )
     # The other designs, as information.
     designs = (
@@ -1309,7 +1327,9 @@ def tcdd_rows(rows: Rows) -> dict[str, Any]:
 
 
 def reference_pairs(rng: np.random.Generator) -> list[tuple[str, Pair]]:
-    """Genes for scipy and drc: one pair each, of three genes, the first compared."""
+    """Genes for scipy and drc, one per pair; drc leaves out the three that do not
+    respond in a cell type, where its unbounded fits can run below CytePool's
+    bounded minimum. The last one's interval reaches the scan's lower end."""
     settings = (
         ("ratio 1/3, r = 0.7", dict(r=0.7, ratios=(1 / 3,))),
         ("ratio 1, r = 0", dict(r=0.0, ratios=(1.0,))),
@@ -1319,6 +1339,12 @@ def reference_pairs(rng: np.random.Generator) -> list[tuple[str, Pair]]:
         ("changes differ, r = 0.7", dict(r=0.7, ratios=(1.0,), shape="change")),
         ("slopes differ, r = 0.7", dict(r=0.7, ratios=(1 / 3,), shape="slope")),
         ("6 x 3, r = 0.7", dict(r=0.7, ratios=(3.0,), doses=FIVE)),
+        ("second cell type flat, r = 0.7", dict(r=0.7, ratios=(1.0,), shape="flat")),
+        ("neither responds, r = 0.7", dict(r=0.7, ratios=(1.0,), shape="none")),
+        (
+            "complete by the lowest dose in the first, flat in the second, r = 0.7",
+            dict(r=0.7, ratios=(1.0,), shape="early"),
+        ),
     )
     out = []
     for label, setting in settings:
@@ -1627,10 +1653,10 @@ def compare_drc(
         len(scaled),
         worst,
     )
-    rows.note(
+    rows.deliberate(
         "drc stops above CytePool's minimum by more than 1e-6",
         "drc 4.0-0",
-        f"{lower} fits (deliberate difference)",
+        f"{lower} fits",
     )
     for note in notes:
         rows.note("drc did not fit", "drc 4.0-0", note)
@@ -1735,6 +1761,10 @@ def main() -> int:
         task = pair_task(label, pair, SEED + 100 + i)
         tasks.append(task)
         ours.append((task["key"], found, 0))
+        if pair.truth[0]["shape"] in ("flat", "none", "early"):
+            # drc's EC50s and slopes are unbounded, so where a cell type does not
+            # respond its fit can run below CytePool's bounded minimum.
+            continue
         sides, covariance = pair_covariance(pair)
         k1 = sides[0].fits.doses.size
         means = np.r_[sides[0].fits.means[0], sides[1].fits.means[0]]
@@ -1805,7 +1835,8 @@ def main() -> int:
     compare_mlm(rows, [covariance.covariance[g] for g in range(3)], r_output["mlm"])
     compare_formula(rows, counts["formula"], r_output["formula"])
     compare_scipy(rows, ours, reference)
-    pair_ours = [entry for entry in ours if entry[0].startswith("pairs/")]
+    drc_keys = {case["key"] for case in drc_cases}
+    pair_ours = [entry for entry in ours if entry[0] in drc_keys]
     compare_drc(rows, pair_ours, r_output["drc"])
     delta_rows(rows, pair_ours, r_output["drc"])
     monte_carlo_rows(rows, np.random.default_rng(SEED + 4))
