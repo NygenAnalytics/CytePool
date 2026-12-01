@@ -40,6 +40,7 @@ from cytepool.potency_comparisons import (
     _constant_pair,
     _correlation_df,
     _Covariance,
+    _deviances_at,
     _cross_block,
     _equivalence_root,
     _fit_data,
@@ -394,6 +395,24 @@ def test_a_fit_short_of_its_maximum_gets_no_interval() -> None:
     assert short
     _, short = _ratio_profile(*arguments, best, threshold, math.nan, ends, equivalence)
     assert not short
+    # A fit reported far above its minimum: the profile at a ratio of 1 and at the
+    # margins beats it too.
+    found_at = np.full(3, np.nan)
+    m = scan.size
+    optima, values = np.full((m, 2, 4), np.nan), np.full((m, 2), np.inf)
+    beaten = _deviances_at(
+        0,
+        gene,
+        scan,
+        phi,
+        best + 1e3,
+        np.array([0.0, -math.log(3.0), math.log(3.0)]),
+        optima,
+        values,
+        found_at,
+    )
+    # Against the true minimum, no profile lies below it.
+    assert beaten and np.all(found_at + 1e3 >= -1e-6)
     np.testing.assert_allclose(
         ends, [found.ec50_ratio_lower[0, 0], found.ec50_ratio_upper[0, 0]], rtol=1e-9
     )
@@ -677,20 +696,25 @@ def test_sebaughs_condition_counts_positive_doses_only() -> None:
 
 def test_a_gene_without_a_hill_curve_in_one_cell_type_gets_nan_rows() -> None:
     rng = np.random.default_rng(8)
-    x, y1, y2 = draw(rng, 2, 0.5)
+    x, y1, y2 = draw(rng, 3, 0.5)
     y2[:, 1] = 5.0  # values that do not vary: no curve
+    y1[:, 2] = 5.0  # and none in the first cell type, whose reason is kept
     found = _compare_values((x, x), (y1, y2))
+    assert found.not_compared_reason[2].startswith(
+        "its ll4 curve was not fitted in 'cell_type_1'"
+    )
+    assert found.ec50_status[2].tolist() == [["no curve", "not compared"]] * 3
     assert found.not_compared_reason[1].startswith(
         "its ll4 curve was not fitted in 'cell_type_2'"
     )
     assert np.all(np.isnan(found.ec50_ratio[1])) and np.all(np.isnan(found.p_value[1]))
     assert np.all(np.isfinite(found.ec50_ratio[0]))
-    assert "not compared: 1 gene" in repr(found)
+    assert "not compared: 2 genes" in repr(found)
     # Only the cell type without a Hill curve has none; the other was not compared.
     assert found.ec50_status[1].tolist() == [["not compared", "no curve"]] * 3
     reason = found.not_compared_reason[1]
-    assert found.table()["not_compared_reason"].tolist() == [""] * 3 + [reason] * 3
-    assert found.table("curves")["not_compared_reason"].tolist()[6:] == [reason] * 6
+    assert found.table()["not_compared_reason"].tolist()[:6] == [""] * 3 + [reason] * 3
+    assert found.table("curves")["not_compared_reason"].tolist()[6:12] == [reason] * 6
 
 
 def test_degrees_of_freedom_read_tau_where_samples_are_shared() -> None:

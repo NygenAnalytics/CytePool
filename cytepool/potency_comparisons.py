@@ -2078,7 +2078,9 @@ def _refine(
             # Q(size).
             shrink = 0.5
             excess = new_value - value + size * predicted
-            if math.isfinite(new_value) and excess > 0.0:
+            # A finite trial that fails Armijo's test lies above the tangent, so
+            # excess > 0; a trial whose objective is not finite halves the step.
+            if math.isfinite(new_value) and excess > 0.0:  # pragma: no branch
                 shrink = min(max(0.5 * predicted * size / excess, 0.1), 0.5)
             size *= shrink
         if not accepted:
