@@ -2054,7 +2054,9 @@ def _refine(
                 if free[j]:
                     trial[j] = min(max(psi[j] + size * step[j], lower[j]), upper[j])
                     moved = moved or trial[j] != psi[j]
-            if not moved:
+            # Rounding can keep every free parameter in place once the step is a
+            # few units of their last digit; the coverage runs' fits stop earlier.
+            if not moved:  # pragma: no cover
                 break
             new_value = _evaluate(
                 fit,

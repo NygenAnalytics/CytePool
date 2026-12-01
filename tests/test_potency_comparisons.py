@@ -413,6 +413,13 @@ def test_a_fit_short_of_its_maximum_gets_no_interval() -> None:
     )
     # Against the true minimum, no profile lies below it.
     assert beaten and np.all(found_at + 1e3 >= -1e-6)
+    # The whole profile then lies within the threshold: an open interval, and no
+    # interval or test computed.
+    open_ends, open_equivalence = np.full(2, np.nan), np.full(2, np.nan)
+    _, short = _ratio_profile(
+        *arguments, best + 1e3, threshold, math.log(3.0), open_ends, open_equivalence
+    )
+    assert short and open_ends.tolist() == [0.0, math.inf]
     np.testing.assert_allclose(
         ends, [found.ec50_ratio_lower[0, 0], found.ec50_ratio_upper[0, 0]], rtol=1e-9
     )
