@@ -75,13 +75,14 @@ from ._cell_numbers import (
     ratio_to_others,
     with_cells,
 )
-from ._columns import checked_sample_column, text_column
+from ._columns import text_column
 from ._messages import close_matches, quoted
 from ._options import checked_flag
 from ._sample_scores import (
     COMPOSITION,
     RECOVERY,
     SampleScores,
+    checked_sample_column,
     tests_cell_types,
     value_kind,
 )

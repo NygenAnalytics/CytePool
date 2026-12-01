@@ -6,7 +6,8 @@ Pathway scores (:class:`~cytepool.PathwayScores`) and activities of samples
 cells of each. Their values are read with the sample of each row, the names of the
 values and the group they are tested as, and fitted to a design by limma's ``lmFit``,
 ``contrasts.fit`` and ``eBayes`` (Smyth 2004), the steps GSVA's guide takes to test
-scores (Haenzelmann, Castelo and Guinney 2013).
+scores (Haenzelmann, Castelo and Guinney 2013). The columns of the design's samples
+that arguments name, such as the cells loaded into each sample, are read here too.
 
 References:
     Smyth GK (2004). Linear models and empirical Bayes methods for assessing
@@ -27,7 +28,8 @@ import numpy.typing as npt
 
 from ._analysis_records import design_sample_ids
 from ._columns import text_column
-from ._messages import quoted
+from ._masked_arrays import reject_masked
+from ._messages import close_matches, listing, quoted
 from .activity import Activities
 from .cube.pool import BULK_GROUP
 from .design import Contrasts, Design
@@ -212,6 +214,31 @@ def design_rows(scores: SampleScores, design: Design) -> tuple[list[str], np.nda
             f"design's such as {quoted(sample_ids[:3])}"
         )
     return sample_ids, rows
+
+
+def checked_sample_column(samples: Table, column: Any, argument: str) -> np.ndarray:
+    """The column of a design's samples that an argument names, such as the ``batch``
+    of check_dose_design or the ``cells_loaded`` of composition_dose_response.
+
+    Raises:
+        TypeError: If ``column`` is not a string, or is a numpy masked array.
+        ValueError: If ``column`` is not a column of ``samples``; the message lists
+            the columns.
+    """
+    if not isinstance(column, str):
+        reject_masked(column, argument)
+        raise TypeError(
+            f"{argument} must name a column of the design's samples (str), got "
+            f"{type(column).__name__}"
+        )
+    if column not in samples:
+        raise ValueError(
+            f"{argument} names {column!r}, which is not a column of the design's "
+            f"samples{close_matches(column, samples.columns)}; columns are: "
+            f"{listing([repr(name) for name in samples.columns])}"
+        )
+    found: np.ndarray = samples[column]
+    return found
 
 
 def fit_scores(

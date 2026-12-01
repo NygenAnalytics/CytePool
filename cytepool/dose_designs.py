@@ -97,7 +97,7 @@ import numpy as np
 import numpy.typing as npt
 
 from ._analysis_records import cube_samples, only_key
-from ._columns import checked_sample_column, missing_mask, text_column
+from ._columns import missing_mask, text_column
 from ._doses import column_doses, distinct_doses, dose_text, is_axis_column
 from ._expression_values import MIN_CELLS
 from ._group_fits import (
@@ -121,7 +121,13 @@ from ._rule_sets import (
     ETAP_STEP_TOLERANCE,
     ETAP_VEHICLE_SAMPLES,
 )
-from ._sample_scores import VALUE_KINDS, SampleScores, design_rows, sample_scores
+from ._sample_scores import (
+    VALUE_KINDS,
+    SampleScores,
+    checked_sample_column,
+    design_rows,
+    sample_scores,
+)
 from .activity import Activities
 from .cube import Cube
 from .design import Design
