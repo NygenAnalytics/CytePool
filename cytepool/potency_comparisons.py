@@ -51,7 +51,7 @@ References:
 """
 
 import math
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, fields
 from typing import Any
 
@@ -62,8 +62,10 @@ from numba import prange
 from ._columns import text_column
 from ._doses import dose_group_column
 from ._jit import by_chunks, jit, jit_numpy_errors, thread_limit
+from ._linear_algebra import cholesky, cholesky_solve
 from ._masked_arrays import read_only, reject_masked
 from ._messages import close_matches, quoted
+from ._options import real_number
 from ._sample_scores import value_kind
 from .dose_designs import INFERENTIAL
 from .dose_responses import CURVES, VEHICLE_MEAN, DoseResponseResult, gene_rows
@@ -97,18 +99,9 @@ from .stats._dose_curve_search import (
     whiten,
 )
 from .stats.distributions import f_ppf, f_sf, t_sf
-from .stats.dose_curves import CONSTANT, DoseCurveFits
+from .stats.dose_curves import CONSTANT, DoseCurveFits, fit_dose_curves
 from .stats.multiple_testing import adjust_p_values
-from .stats.potency import (
-    ABOVE,
-    BELOW,
-    HILL_CURVES,
-    NO_CURVE,
-    WITHIN,
-    beyond_bends,
-    graphpad_terms,
-    hill_at_bounds,
-)
+from .stats.potency import HILL_CURVES, WITHIN, hill_readings
 from .table import Table
 
 __all__ = ["PotencyComparison", "compare_potency"]
@@ -116,7 +109,7 @@ __all__ = ["PotencyComparison", "compare_potency"]
 FloatArray = npt.NDArray[np.float64]
 IntArray = npt.NDArray[np.intp]
 
-FITS = ("shared_shape", "shared_slope", "free")
+FITS = ("shared_shape", "shared_slope", "free_shapes")
 """The fits of each gene, in the order of the tables: one Hill slope and one maximal
 change for both cell types, one Hill slope, and free shapes."""
 LEVEL = 0.95
@@ -124,6 +117,8 @@ SHAPE_LEVEL = 0.1
 """The level at which the printout counts shape and lack-of-fit tests, as the
 reading order reads them."""
 FDR = 0.05
+NOT_COMPARED = "not compared"
+"""The status of a cell type's curve, fitted, of a gene that was not compared."""
 # The sets whose Hill curve has EC50s bounded away from 0.
 _SETS = ("ll4", "dromics", "dosefinding")
 # The log EC50s of the grid at each point of a ratio's profile, four times as dense as
@@ -133,6 +128,13 @@ PROFILE_LOCATIONS = 4 * GRID_SIZES["locations"]
 # The parameters of each fit: two levels and the change or changes, then the slopes
 # and EC50s.
 _PARAMETERS = (6, 7, 8)
+# An SD at most this many times a gene's largest mean is 0 to rounding, as the dose
+# tests' check of genes that do not vary reads it.
+_ROUNDING = 64.0 * float(np.finfo(np.float64).eps)
+# The smallest eigenvalue of the stacked means' correlation matrix below which their
+# covariance counts as singular: a correlation of 1 or -1 between the cell types'
+# residuals, which Cholesky's factor can pass by rounding alone.
+_SINGULAR = 1e-10
 
 
 @dataclass(frozen=True, eq=False, repr=False)
@@ -141,9 +143,10 @@ class PotencyComparison:
     :func:`~cytepool.compare_potency`.
 
     Arrays have one row per gene, in the order given; those of the fits a column per
-    fit, in the order ``shared_shape``, ``shared_slope``, ``free``; those of the
-    curves a last axis per cell type, in the order of ``groups``. They are
-    read-only.
+    fit, in the order ``shared_shape``, ``shared_slope``, ``free_shapes``; those of
+    the curves a last axis per cell type, in the order of ``groups``. They are
+    read-only. A gene that was not compared has NaN in every row and its reason in
+    ``not_compared_reason``.
     https://docs.nygen.io/CytePool/statistics/potency#potency-between-cell-types
     explains how to read them.
 
@@ -159,17 +162,22 @@ class PotencyComparison:
         symbols: ``(n_genes,)`` their symbols; None when the cube has none.
         residual_correlation: ``(n_genes,)`` the correlation of the two cell types'
             standardised residuals over the shared samples; NaN without them.
-        correlation_df: ``(n_genes,)`` tau, its degrees of freedom; 0 without shared
+        correlation_df: ``(n_genes,)`` the degrees of freedom of the correlation:
+            the residuals' expected cross-product over the shared samples in units of
+            the correlation, n - K when every sample is shared; 0 without shared
             samples.
         df: ``(n_genes,)`` the denominator degrees of freedom of the tests and
             intervals: the smaller of the two cell types' and, with shared samples,
-            of tau.
+            of ``correlation_df``.
         passes_gate: ``(n_genes, 2)`` the gate's call in each cell type; None where
             the gate did not run in both.
-        not_compared: ``(n_genes,)`` why a gene's rows are NaN, empty where it was
-            compared.
-        objective: ``(n_genes, 3)`` Q of each fit, the weighted sum of squares of the
-            stacked means about the curves.
+        not_compared_reason: ``(n_genes,)`` why a gene was not compared, empty where
+            it was.
+        weighted_sum_of_squares: ``(n_genes, 3)`` each fit's sum of squares of the
+            stacked means about the curves, weighted by the inverse of their
+            covariance.
+        converged: ``(n_genes, 3)`` False where a fit's refinement stopped at its
+            iteration limit before converging; such a fit is read as it stands.
         ec50_ratio: ``(n_genes, 3)`` the first cell type's EC50 over the second's.
         ec50_ratio_lower: ``(n_genes, 3)`` the lower end of its two-sided 95%
             profile-likelihood interval, 0 at an open end, NaN where the profile
@@ -186,17 +194,20 @@ class PotencyComparison:
             within [1/fold, fold]; None without a fold.
         adjusted_equivalence_p_value: ``(n_genes, 3)`` their Benjamini-Hochberg
             adjustment over the genes within each fit; None without a fold.
-        profile_short: ``(n_genes, 3)`` whether a profile found a curve better than
-            the fit, whose interval and tests are then not computed.
-        ec50: ``(n_genes, 3, 2)`` each cell type's EC50, as the result's table
-            ``"ec50s"`` reads it.
+        interval_not_computed: ``(n_genes, 3)`` whether a profile found a curve
+            better than the fit, so that the fit was not the minimum; its interval
+            and tests of equal potency and equivalence are then NaN.
+        ec50: ``(n_genes, 3, 2)`` each cell type's EC50, defined as in
+            ``table(group, "ec50s")``, from the joint fit.
         hill_slope: ``(n_genes, 3, 2)`` each cell type's Hill slope, in GraphPad
             Prism's sign.
         bottom_plateau: ``(n_genes, 3, 2)`` each cell type's lower plateau.
         top_plateau: ``(n_genes, 3, 2)`` each cell type's upper plateau.
         ec50_status: ``(n_genes, 3, 2)`` where each EC50 lies, ``"within the
-            doses"``, ``"below the lowest dose"``, ``"above the top dose"``, or
-            ``"no curve"``.
+            doses"``, ``"below the lowest dose"`` or ``"above the top dose"``;
+            ``"no curve"`` for a cell type without a Hill curve or a fit that found
+            none, and ``"not compared"`` for the other cell type of a gene that was
+            not compared.
         two_doses_beyond_each_bend: ``(n_genes, 3, 2)`` Sebaugh's condition for
             reporting an EC50.
         parameters_at_bounds: ``(n_genes, 3, 2)`` ``"ec50"``, ``"hill_slope"`` or
@@ -216,8 +227,9 @@ class PotencyComparison:
     correlation_df: FloatArray
     df: FloatArray
     passes_gate: np.ndarray | None
-    not_compared: np.ndarray
-    objective: FloatArray
+    not_compared_reason: np.ndarray
+    weighted_sum_of_squares: FloatArray
+    converged: np.ndarray
     ec50_ratio: FloatArray
     ec50_ratio_lower: FloatArray
     ec50_ratio_upper: FloatArray
@@ -227,7 +239,7 @@ class PotencyComparison:
     lack_of_fit_p_value: FloatArray
     equivalence_p_value: FloatArray | None
     adjusted_equivalence_p_value: FloatArray | None
-    profile_short: np.ndarray
+    interval_not_computed: np.ndarray
     ec50: FloatArray
     hill_slope: FloatArray
     bottom_plateau: FloatArray
@@ -240,21 +252,23 @@ class PotencyComparison:
         """Return the ratios or the curves as a table.
 
         ``"ratios"``: one row per gene and fit, genes in the order given and each
-        gene's fits in the order ``shared_shape``, ``shared_slope``, ``free``:
+        gene's fits in the order ``shared_shape``, ``shared_slope``, ``free_shapes``:
         ``feature_id``, ``symbol`` (when the cube has one), ``fit``, ``ec50_ratio``,
         ``ec50_ratio_lower``, ``ec50_ratio_upper``, ``p_value``, ``adjusted_p_value``,
         ``shape_p_value``, ``lack_of_fit_p_value``, ``df``, ``residual_correlation``,
         ``passes_both_gates`` (where the gate ran in both cell types),
         ``ec50s_within_the_doses`` (both EC50s from the lowest positive dose to the
         top dose), ``parameters_at_bounds`` (each with its cell type, or
-        ``"shared"`` for a shared slope, such as ``"hill_slope (shared)"``), and
-        with a fold ``equivalence_p_value`` and ``adjusted_equivalence_p_value``.
+        ``"shared"`` for a shared slope, such as ``"hill_slope (shared)"``),
+        ``converged``, ``not_compared_reason``, and with a fold
+        ``equivalence_p_value`` and ``adjusted_equivalence_p_value``.
 
         ``"curves"``: one row per gene, fit and cell type: ``feature_id``,
         ``symbol``, ``fit``, ``group_id``, ``ec50``, ``hill_slope``,
         ``bottom_plateau``, ``top_plateau``, ``ec50_status``, ``passes_gate`` (where
-        the gate ran in both cell types), ``two_doses_beyond_each_bend`` and
-        ``parameters_at_bounds``, as a row of the result's table ``"ec50s"``.
+        the gate ran in both cell types), ``two_doses_beyond_each_bend``,
+        ``parameters_at_bounds`` and ``not_compared_reason``, as a row of the
+        result's table ``"ec50s"``.
 
         Raises:
             TypeError: If ``name`` is not a string.
@@ -305,6 +319,10 @@ class PotencyComparison:
                 for fit in range(_N_FITS)
             ]
         )
+        columns["converged"] = np.asarray(self.converged).ravel()
+        columns["not_compared_reason"] = text_column(
+            np.repeat(self.not_compared_reason, _N_FITS).tolist()
+        )
         if self.equivalence_p_value is not None:
             assert self.adjusted_equivalence_p_value is not None
             columns["equivalence_p_value"] = self.equivalence_p_value.ravel()
@@ -331,6 +349,9 @@ class PotencyComparison:
         columns["parameters_at_bounds"] = text_column(
             self.parameters_at_bounds.ravel().tolist()
         )
+        columns["not_compared_reason"] = text_column(
+            np.repeat(self.not_compared_reason, 2 * _N_FITS).tolist()
+        )
         return Table(columns)
 
     def __reduce__(self) -> tuple[Any, tuple[Any, ...]]:
@@ -346,7 +367,7 @@ class PotencyComparison:
             f"{n:,} gene{'' if n == 1 else 's'}, {self.n_shared_samples:,} shared "
             "samples"
         ]
-        compared = self.not_compared == ""
+        compared = self.not_compared_reason == ""
         if self.n_shared_samples and compared.any():
             lines.append(
                 "  residual correlation: median "
@@ -355,9 +376,11 @@ class PotencyComparison:
             )
         for fit, name in enumerate(FITS):
             lines.append(f"  {name}: " + self._fit_counts(fit, compared))
+        if compared.any():
+            lines.append("  " + self._reading_order_counts(compared))
         missing = int(np.count_nonzero(~compared))
         if missing:
-            reasons = sorted(set(self.not_compared[~compared].tolist()))
+            reasons = sorted(set(self.not_compared_reason[~compared].tolist()))
             lines.append(
                 f"  not compared: {missing:,} gene{'' if missing == 1 else 's'}: "
                 + "; ".join(reasons)
@@ -368,6 +391,7 @@ class PotencyComparison:
         return "\n".join(lines)
 
     def _fit_counts(self, fit: int, compared: np.ndarray) -> str:
+        """The genes of one fit that each check counts, over every gene compared."""
         adjusted = self.adjusted_p_value[:, fit]
         ratio = self.ec50_ratio[:, fit]
         with np.errstate(invalid="ignore"):
@@ -376,20 +400,20 @@ class PotencyComparison:
             misfit = int(
                 np.count_nonzero(self.lack_of_fit_p_value[:, fit] < SHAPE_LEVEL)
             )
-        parts = [f"ratio below 1 at 5% FDR {below:,}, above 1 {above:,}"]
-        if fit != len(FITS) - 1:
+        parts = [f"{below:,} below 1 and {above:,} above at 5% FDR"]
+        if fit != _FREE_SHAPES:
             with np.errstate(invalid="ignore"):
                 shape = int(np.count_nonzero(self.shape_p_value[:, fit] < SHAPE_LEVEL))
-            parts.append(f"shape differs from free shapes (p < 0.1) {shape:,}")
-            below = int(
+            parts.append(f"{shape:,} with a shape unlike free shapes (p < 0.1)")
+            untested = int(
                 np.count_nonzero(compared & np.isnan(self.shape_p_value[:, fit]))
             )
-            if below:
+            if untested:
                 parts.append(
-                    f"shape test not computed {below:,} (the fit lay below free "
+                    f"{untested:,} without a shape test (the fit lay below free "
                     "shapes, which nest it)"
                 )
-        parts.append(f"lack of fit (p < 0.1) {misfit:,}")
+        parts.append(f"{misfit:,} with lack of fit (p < 0.1)")
         bounded = int(
             np.count_nonzero((self.parameters_at_bounds[:, fit] != "").any(axis=1))
         )
@@ -398,8 +422,8 @@ class PotencyComparison:
                 compared & ~(self.ec50_status[:, fit] == WITHIN).all(axis=1)
             )
         )
-        parts.append(f"a parameter at a bound {bounded:,}")
-        parts.append(f"an EC50 outside the doses {outside:,}")
+        parts.append(f"{bounded:,} with a parameter at a bound")
+        parts.append(f"{outside:,} with an EC50 outside the doses")
         if self.equivalence_p_value is not None:
             assert self.adjusted_equivalence_p_value is not None
             with np.errstate(invalid="ignore"):
@@ -407,15 +431,44 @@ class PotencyComparison:
                     np.count_nonzero(self.adjusted_equivalence_p_value[:, fit] <= FDR)
                 )
             parts.append(
-                f"within {self.equivalence_fold:g}-fold at 5% FDR {equivalent:,}"
+                f"{equivalent:,} within {self.equivalence_fold:g}-fold at 5% FDR"
             )
-        short = int(np.count_nonzero(self.profile_short[:, fit]))
+        stopped = int(np.count_nonzero(compared & ~self.converged[:, fit]))
+        if stopped:
+            parts.append(f"{stopped:,} stopped at the iteration limit")
+        short = int(np.count_nonzero(self.interval_not_computed[:, fit]))
         if short:
             parts.append(
-                f"intervals not computed {short:,} (the profile found a curve "
-                "better than the fit)"
+                f"{short:,} without an interval (a profile found a curve better than "
+                "the fit)"
             )
         return "; ".join(parts)
+
+    def _reading_order_counts(self, compared: np.ndarray) -> str:
+        """The genes the reading order reads under each fit, and those whose ratio
+        there differs from 1 at 5% FDR."""
+        order = _reading_order(self)[compared]
+        rows = np.flatnonzero(compared)
+        with np.errstate(invalid="ignore"):
+            differs = int(np.count_nonzero(self.adjusted_p_value[rows, order] <= FDR))
+        read = np.bincount(order, minlength=_N_FITS)
+        return (
+            f"reading order: {read[0]:,} read under {FITS[0]}, {read[1]:,} under "
+            f"{FITS[1]} and {read[2]:,} under {FITS[2]}; {differs:,} of them with a "
+            "ratio that differs from 1 at 5% FDR"
+        )
+
+
+def _reading_order(found: PotencyComparison) -> IntArray:
+    """The fit the documented reading order reads for each gene: the shared shape
+    where its shape and lack-of-fit tests give p of 0.1 or more, then the shared slope
+    where its shape test does, and free shapes otherwise."""
+    with np.errstate(invalid="ignore"):
+        shape = (found.shape_p_value[:, _SHARED_SHAPE] >= SHAPE_LEVEL) & (
+            found.lack_of_fit_p_value[:, _SHARED_SHAPE] >= SHAPE_LEVEL
+        )
+        slope = found.shape_p_value[:, _SHARED_SLOPE] >= SHAPE_LEVEL
+    return np.where(shape, _SHARED_SHAPE, np.where(slope, _SHARED_SLOPE, _FREE_SHAPES))
 
 
 def _read_only_comparison(values: dict[str, Any]) -> PotencyComparison:
@@ -436,7 +489,7 @@ def _bounds_text(flags: np.ndarray, fit: int, groups: tuple[str, str]) -> str:
         for name in str(flags[j]).split(", "):
             if not name:
                 continue
-            if name == "hill_slope" and fit != FITS.index("free"):
+            if name == "hill_slope" and fit != _FREE_SHAPES:
                 label = "hill_slope (shared)"
             else:
                 label = f"{name} ({group})"
@@ -481,32 +534,39 @@ def compare_potency(
       and the ratio is that of the doses giving any change, benchmark doses at an
       absolute benchmark response included, as in parallel-curve assays of
       relative potency (Slob 2002) and Prism's EC50 shift, which shares the levels
-      too (GraphPad FAQ 901).
+      too (GraphPad FAQ 901). Relative potency in a bioassay is the inverse, the
+      second cell type's EC50 over the first's.
     - ``"shared_slope"``: one Hill slope, each cell type its own maximal change;
       the ratio is that of the half-maximal doses.
-    - ``"free"``: free shapes; the ratio of half-maximal doses of curves that need
-      not be parallel, which differs from the ratio at other levels of response
-      (Ritz et al. 2006).
+    - ``"free_shapes"``: the ratio of half-maximal doses of curves that need not be
+      parallel, which differs from the ratio at other levels of response (Ritz et
+      al. 2006).
 
     Each fit has the F-test of what it shares against free shapes
     (``shape_p_value``) and of the curves against free dose-group means
-    (``lack_of_fit_p_value``). Read the shared shape where both tests give p above
-    0.1, then the shared slope where its shape test does, and free shapes
-    otherwise; better, choose the fit before seeing the data where the question
-    allows, since choosing it by a test moves the coverage of the interval. The
-    curves are fitted together, so the cross-covariance moves each cell type's
-    EC50s: the free fit's EC50s equal each cell type's own only when the cell types
-    share no sample. With ``equivalence_fold``, the two one-sided tests of a ratio
-    within [1/fold, fold] (Schuirmann 1987), each from the deviance over its null
-    region, and their larger p-value (Berger and Hsu 1996).
+    (``lack_of_fit_p_value``). Read the shared shape where both tests give p of 0.1
+    or more, then the shared slope where its shape test does, and free shapes
+    otherwise; where the row read has a lack-of-fit p below 0.1, its ratio is
+    approximate. Better, choose the fit before seeing the data where the question
+    allows, since choosing it by a test moves the coverage of the interval. At a true
+    ratio of 1, the shared fits' test of equal potency rejected in 5.9% of genes at
+    9 dose groups x 3 with changes of 6 to 12 SDs, but in 7% to 19% at 2 replicates,
+    5 doses or changes of 2 to 4 SDs, where the free shapes' test kept below 5%. The
+    curves are fitted together, so the cross-covariance moves each cell type's EC50s:
+    the free shapes' EC50s equal each cell type's own only when the cell types share
+    no sample, and where a curve misses its means they can move far from them, so
+    compare them with ``table(group, "ec50s")`` before reading them as each cell
+    type's own. With ``equivalence_fold``, the two one-sided tests of a ratio within
+    [1/fold, fold] (Schuirmann 1987), each from the deviance over its null region,
+    and their larger p-value (Berger and Hsu 1996).
 
     The tests and intervals read F(1, df), df the smaller of the two cell types'
-    degrees of freedom and, with shared samples, of tau, those of the correlation.
-    Each call computes the two cell types' fits again (:meth:`DoseResponseResult.fit
-    <cytepool.DoseResponseResult.fit>`, the time of their analyses), then takes
-    about 0.6 s of computing per gene on 2 threads for the three fits, their intervals
-    and the equivalence test; the genes are shared among the analysis's threads, and
-    results do not depend on the threads.
+    degrees of freedom and, with shared samples, of the correlation's
+    (``correlation_df``). Each call computes the two cell types' fits again
+    (:meth:`DoseResponseResult.fit <cytepool.DoseResponseResult.fit>`, the time of
+    their analyses), then takes about 0.6 s of computing per gene on 2 threads for
+    the three fits, their intervals and the equivalence test; the genes are shared
+    among the analysis's threads, and results do not depend on the threads.
     https://docs.nygen.io/CytePool/statistics/potency#potency-between-cell-types
     explains the fits, the covariance and how to read them.
 
@@ -518,7 +578,9 @@ def compare_potency(
         groups: The two cell types, in order: the ratio is the first's EC50 over
             the second's.
         genes: A feature id or symbol, or a list of them, each with curves in both
-            cell types.
+            cell types. Name genes that pass the gate in both cell types: a flat
+            gene's EC50 is arbitrary, and so is a ratio of two. Each gene costs
+            about 0.6 s.
         equivalence_fold: None for no equivalence test, or a factor above 1, such
             as 3, which the ratio must lie within.
 
@@ -527,17 +589,19 @@ def compare_potency(
 
     Raises:
         TypeError: If ``result`` is not a DoseResponseResult, ``groups`` is not a
-            list of two cell types (str), ``genes`` is not a feature id or symbol or
-            a list of them, or ``equivalence_fold`` is not a real number.
+            list of cell types (str), ``genes`` is not a feature id or symbol or a
+            list of them, or ``equivalence_fold`` is not a real number.
         ValueError: If the result tests scores or the composition of cell types,
             ran ``rules``, has no curves or curves of ``"epa"`` or
             ``"bmdexpress"``, or weighted or moderated curves with limma's
-            approximate standard errors; the two cell types are not distinct; a cell
-            type supports only description or was not fitted, or its Hill curve was
-            not fitted; ``genes`` is empty or names a gene twice; or
-            ``equivalence_fold`` is not finite and above 1.
-        KeyError: If a cell type was not checked or has no curves, or a gene has
-            no curves in a cell type; the message says why.
+            approximate standard errors; ``groups`` does not name two distinct cell
+            types; a cell type supports only description or was not fitted, or its
+            Hill curve was not fitted; ``genes`` is empty, names a gene twice, or
+            names a symbol that is a different gene in each cell type; or
+            ``equivalence_fold`` is not finite and above 1, or lies beyond the
+            ratios the two cell types' EC50 bounds allow.
+        KeyError: If a cell type was not checked, or genes have no curves in a cell
+            type; the message names them all.
     """
     if not isinstance(result, DoseResponseResult):
         raise TypeError(
@@ -545,20 +609,9 @@ def compare_potency(
         )
     _check_result(result)
     first, second = _checked_groups(result, groups)
+    _check_standard_errors(result)
     fold = _checked_fold(equivalence_fold)
-    reject_masked(genes, "genes")
-    if isinstance(genes, Sequence) and not isinstance(genes, str) and not genes:
-        raise ValueError("genes is empty; name at least one gene to compare")
-    sides = [_CellType.of(result, group) for group in (first, second)]
-    rows = [gene_rows(genes, side.features, side.group, "fitted") for side in sides]
-    ids = sides[0].features["feature_id"][rows[0]].tolist()
-    if len(set(ids)) < len(ids):
-        repeated = sorted({gene for gene in ids if ids.count(gene) > 1})
-        raise ValueError(
-            f"genes names {quoted(repeated)} more than once; name each gene once"
-        )
-    for side, found in zip(sides, rows, strict=True):
-        side.rows = found
+    sides = _cell_types(result, (first, second), _named_genes(genes))
     return _compare(result, sides, fold)
 
 
@@ -591,17 +644,19 @@ def _check_result(result: DoseResponseResult) -> None:
             "dose_response with models='ll4', whose EC50s start at a hundredth of "
             "the lowest positive dose"
         )
-    analysis = result.provenance.get("analysis_settings") or {}
-    if (
-        settings["variance"] != CONSTANT
-        and analysis.get("contrast_standard_errors") == "limma"
-    ):
+
+
+def _check_standard_errors(result: DoseResponseResult) -> None:
+    """Refuse weighted and moderated curves whose covariance is limma's
+    approximation, to which the covariance between cell types would not belong."""
+    variance = result.settings["variance"]
+    analysis = result.provenance["analysis_settings"]
+    if variance != CONSTANT and analysis.get("contrast_standard_errors") == "limma":
         raise ValueError(
-            f"variance={settings['variance']!r} curves with limma's approximate "
-            "standard errors (contrast_standard_errors='limma') read a covariance "
-            "of the means other than the fit's, to which the covariance between "
-            "cell types would not belong; leave contrast_standard_errors out, for "
-            "the exact default"
+            f"variance={variance!r} curves with limma's approximate standard errors "
+            "(contrast_standard_errors='limma') read a covariance of the means other "
+            "than the fit's, to which the covariance between cell types would not "
+            "belong; leave contrast_standard_errors out, for the exact default"
         )
 
 
@@ -614,8 +669,14 @@ def _checked_groups(result: DoseResponseResult, groups: Any) -> tuple[str, str]:
             f"['Central Hepatocytes', 'Portal Hepatocytes'], got {groups!r}"
         )
     named = list(groups)
-    if len(named) != 2 or not all(isinstance(group, str) for group in named):
+    if not all(isinstance(group, str) for group in named):
         raise TypeError(f"groups must be a list of two cell types (str), got {named!r}")
+    if len(named) != 2:
+        raise ValueError(
+            f"groups names {len(named)} cell type{'' if len(named) == 1 else 's'}; "
+            "compare_potency compares two at a time, such as "
+            "['Central Hepatocytes', 'Portal Hepatocytes']"
+        )
     if named[0] == named[1]:
         raise ValueError(
             f"groups names {named[0]!r} twice; name two cell types to compare"
@@ -642,13 +703,7 @@ def _checked_fold(fold: Any) -> float | None:
     """The equivalence margin, a finite factor above 1, or None."""
     if fold is None:
         return None
-    if isinstance(fold, bool) or not isinstance(
-        fold, int | float | np.integer | np.floating
-    ):
-        raise TypeError(
-            f"equivalence_fold must be a real number, such as 3.0, got {fold!r}"
-        )
-    value = float(fold)
+    value = real_number(fold, "equivalence_fold")
     if not (math.isfinite(value) and value > 1.0):
         raise ValueError(
             "equivalence_fold must be finite and above 1, the factor within which "
@@ -657,16 +712,46 @@ def _checked_fold(fold: Any) -> float | None:
     return value
 
 
+def _named_genes(genes: Any) -> list[str]:
+    """The genes named, as a list of feature ids or symbols."""
+    reject_masked(genes, "genes")
+    if isinstance(genes, str):
+        return [genes]
+    if isinstance(genes, Mapping) or not isinstance(genes, Sequence | np.ndarray):
+        raise TypeError(
+            "genes must be a feature id or symbol, or a list of them, naming the "
+            "genes to compare, such as those that pass the gate in both cell types; "
+            f"got {type(genes).__name__}"
+        )
+    named = genes.tolist() if isinstance(genes, np.ndarray) else list(genes)
+    if not named:
+        raise ValueError("genes is empty; name at least one gene to compare")
+    for gene in named:
+        if not isinstance(gene, str):
+            raise TypeError(
+                "genes must be feature ids or symbols (str), got "
+                f"{type(gene).__name__} {gene!r}"
+            )
+    return named
+
+
 class _CellType:
-    """One cell type's curve data, its genes and the gate's calls, and its fit's
-    values and model, for the genes compared."""
+    """One cell type's curve data, and for the genes compared their rows of its Hill
+    curves' table, with its genes, the gate's calls and why a curve was not
+    fitted."""
 
     def __init__(
-        self, group: str, fits: DoseCurveFits, curves: Table, name: str
+        self,
+        group: str,
+        fits: DoseCurveFits,
+        curves: Table,
+        name: str,
+        rows: IntArray,
     ) -> None:
         self.group = group
         self.fits = fits
         self.model = name
+        self.rows = rows
         self.features = curves.select(
             [column for column in ("feature_id", "symbol") if column in curves]
         )
@@ -676,20 +761,6 @@ class _CellType:
             else None
         )
         self.reasons = np.asarray(curves["not_fitted_reason"].tolist(), dtype=object)
-        self.rows = np.zeros(0, dtype=np.intp)
-
-    @classmethod
-    def of(cls, result: DoseResponseResult, group: str) -> "_CellType":
-        fits = result.curve_fits(group)
-        name = HILL_CURVES[fits.model_set]
-        if name not in fits.models:
-            raise ValueError(
-                f"the {name} curve was not fitted in {group!r}: "
-                f"{fits.models_not_fitted[name]}"
-            )
-        curves = result.table(group, CURVES)
-        hill = curves.filter(np.asarray(curves["model"].tolist()) == name)
-        return cls(group, fits, hill, name)
 
     @classmethod
     def of_fits(
@@ -707,9 +778,83 @@ class _CellType:
                 ),
             }
         )
-        side = cls(group, fits, curves, name)
-        side.rows = np.arange(len(feature_ids), dtype=np.intp)
-        return side
+        return cls(group, fits, curves, name, np.arange(len(feature_ids)))
+
+
+def _cell_types(
+    result: DoseResponseResult, groups: tuple[str, str], genes: list[str]
+) -> list[_CellType]:
+    """The two cell types' Hill curves, with the rows of the genes named: each gene
+    with curves in both, the same feature in both, and named once."""
+    tables = [_hill_curves(result, group) for group in groups]
+    unknown = [
+        (group, _unknown(genes, hill))
+        for group, (_, hill, _) in zip(groups, tables, strict=True)
+    ]
+    if any(missing for _, missing in unknown):
+        raise KeyError(
+            "genes without curves in a cell type, as they are not in the cube or did "
+            "not pass its expression filter there: "
+            + "; ".join(
+                f"{quoted(missing)} in {group!r}"
+                for group, missing in unknown
+                if missing
+            )
+            + "; name genes with curves in both cell types, such as the feature ids "
+            "that both cell types' table(group, 'curves') hold"
+        )
+    rows = [
+        gene_rows(genes, hill, group, "fitted")
+        for group, (_, hill, _) in zip(groups, tables, strict=True)
+    ]
+    ids = [
+        hill["feature_id"][found].tolist()
+        for (_, hill, _), found in zip(tables, rows, strict=True)
+    ]
+    different = [
+        f"{gene!r} is {one!r} in {groups[0]!r} and {two!r} in {groups[1]!r}"
+        for gene, one, two in zip(genes, *ids, strict=True)
+        if one != two
+    ]
+    if different:
+        raise ValueError(
+            "genes name different features in the two cell types: "
+            + "; ".join(different)
+            + "; name them by feature id"
+        )
+    if len(set(ids[0])) < len(ids[0]):
+        repeated = sorted({gene for gene in ids[0] if ids[0].count(gene) > 1})
+        raise ValueError(
+            f"genes names {quoted(repeated)} more than once; name each gene once"
+        )
+    return [
+        _CellType(group, fits, hill, name, found)
+        for group, (fits, hill, name), found in zip(groups, tables, rows, strict=True)
+    ]
+
+
+def _hill_curves(
+    result: DoseResponseResult, group: str
+) -> tuple[DoseCurveFits, Table, str]:
+    """A cell type's curve data, the rows of its Hill curve in its table of curves,
+    and the Hill curve's name."""
+    fits = result.curve_fits(group)
+    name = HILL_CURVES[fits.model_set]
+    if name not in fits.models:
+        raise ValueError(
+            f"the {name} curve was not fitted in {group!r}: "
+            f"{fits.models_not_fitted[name]}"
+        )
+    curves = result.table(group, CURVES)
+    return fits, curves.filter(np.asarray(curves["model"].tolist()) == name), name
+
+
+def _unknown(genes: list[str], curves: Table) -> list[str]:
+    """The genes named that are neither a feature id nor a symbol of ``curves``."""
+    known = set(curves["feature_id"].tolist())
+    if "symbol" in curves:
+        known.update(curves["symbol"].tolist())
+    return [gene for gene in genes if gene not in known]
 
 
 def _compare(
@@ -719,12 +864,11 @@ def _compare(
     comparison."""
     found = [_fit_data(result, side) for side in sides]
     covariance = _shared_covariance(sides, found)
-    settings = result.provenance.get("analysis_settings") or {}
     return _compare_curves(
         sides,
         covariance,
         fold,
-        settings.get("n_threads"),
+        result.provenance["analysis_settings"].get("n_threads"),
         result.dose.unit,
         result.settings["variance"],
     )
@@ -791,6 +935,8 @@ def _compare_curves(
     covariance of their means, and their tests."""
     one, two = sides
     n_genes = one.rows.size
+    pair = _search_inputs(sides, fold)
+    _check_fold_within(fold, pair[6])
     df = np.minimum(
         np.asarray(one.fits.df[one.rows], dtype=np.float64),
         np.asarray(two.fits.df[two.rows], dtype=np.float64),
@@ -799,17 +945,7 @@ def _compare_curves(
     if shared:
         df = np.minimum(df, covariance.tau)
     reasons = _not_compared(sides, covariance.correlation, df, shared)
-    roots = np.zeros_like(covariance.covariance)
-    for g in np.flatnonzero(reasons == ""):
-        try:
-            factor = np.linalg.cholesky(covariance.covariance[g])
-        except np.linalg.LinAlgError:
-            reasons[g] = (
-                "the covariance of the two cell types' means is not positive "
-                "definite, as a correlation of 1 between them makes it"
-            )
-            continue
-        roots[g] = np.tril(np.linalg.inv(factor))
+    roots = _whitening(covariance.covariance, reasons)
     active = reasons == ""
     with np.errstate(invalid="ignore"):
         thresholds = np.where(
@@ -819,7 +955,6 @@ def _compare_curves(
         [np.asarray(one.fits.means[one.rows]), np.asarray(two.fits.means[two.rows])],
         axis=1,
     )
-    search = _Search.of(sides, fold)
     phi = np.full((n_genes, _N_FITS, 4), np.nan)
     alpha = np.full((n_genes, _N_FITS, 4), np.nan)
     objective = np.full((n_genes, _N_FITS), np.nan)
@@ -833,7 +968,7 @@ def _compare_curves(
             _potency_ratios_parallel,
             _potency_ratios_serial,
             (
-                search.pair,
+                pair,
                 np.ascontiguousarray(roots),
                 np.ascontiguousarray(means),
                 _separate_starts(sides),
@@ -858,8 +993,26 @@ def _compare_curves(
         covariance,
         df,
         reasons,
-        (phi, alpha, objective, ends, zero, equivalence, short),
+        (phi, alpha, objective, converged, ends, zero, equivalence, short),
     )
+
+
+def _check_fold_within(fold: float | None, scan: FloatArray) -> None:
+    """Refuse a margin beyond the ratios the EC50 bounds allow, from ``scan[0]`` to
+    ``scan[-1]`` in log ratio: no curve lies beyond it, so equivalence would hold by
+    construction."""
+    if fold is None:
+        return
+    largest = min(float(scan[-1]), -float(scan[0]))
+    # The ends of the scan carry the rounding of the bounds' logarithms.
+    if math.log(fold) > largest + 1e-9:
+        allowed = f"{round(math.exp(largest)):,}"
+        raise ValueError(
+            f"equivalence_fold={fold:g} lies beyond the EC50 ratios that the two cell "
+            f"types' EC50 bounds allow, up to {allowed}-fold either way, so no curve "
+            "lies beyond the margin and equivalence would hold by construction; give "
+            f"a fold of at most {allowed}"
+        )
 
 
 class _FitData:
@@ -897,13 +1050,12 @@ def _fit_data(result: DoseResponseResult, side: _CellType) -> _FitData:
     values = np.asarray(fit.log2_cpm, dtype=np.float64)[:, columns]
     samples = fit.samples["sample_id"].tolist()
     if result.settings["variance"] == CONSTANT:
-        design = _group_design(
-            np.asarray(fit.samples[axis.column], dtype=np.float64), doses
+        return _constant_fit_data(
+            samples,
+            np.asarray(fit.samples[axis.column], dtype=np.float64),
+            doses,
+            values,
         )
-        operators, projection, residuals = _mean_operators(
-            design, np.eye(doses.size), None, values
-        )
-        return _FitData(samples, operators, projection, residuals)
     linear = fit.moderated.fit
     names = [VEHICLE_MEAN] + [dose_group_column(axis.column, d) for d in doses[1:]]
     contrasts = np.asarray(linear.contrasts, dtype=np.float64)[
@@ -926,19 +1078,89 @@ def _fit_data(result: DoseResponseResult, side: _CellType) -> _FitData:
     return _FitData(samples, operators, projection, residuals)
 
 
+def _constant_fit_data(
+    samples: list[str],
+    sample_doses: FloatArray,
+    levels: FloatArray,
+    values: FloatArray,
+) -> _FitData:
+    """A cell type's fit under constant variance, as its curves read it: each gene's
+    values, samples x genes, against the samples' dose groups, without weights."""
+    operators, projection, residuals = _mean_operators(
+        _group_design(sample_doses, levels), np.eye(levels.size), None, values
+    )
+    return _FitData(samples, operators, projection, residuals)
+
+
+def _constant_pair(
+    doses: tuple[FloatArray, FloatArray],
+    values: tuple[FloatArray, FloatArray],
+    samples: tuple[list[str], list[str]] | None = None,
+    groups: tuple[str, str] = ("cell_type_1", "cell_type_2"),
+    models: str = "ll4",
+) -> tuple[list[_CellType], _Covariance]:
+    """Two cell types' constant-variance curves of their sample values, samples x
+    genes, every gene compared, and the covariance of their means from the samples
+    they share: by default every sample, matched by position. The tests and the
+    validation compare pairs of cell types drawn as values through it."""
+    if samples is None:
+        names = [f"s{i}" for i in range(values[0].shape[0])]
+        samples = (names, names)
+    ids = [f"gene_{g}" for g in range(values[0].shape[1])]
+    sides, found = [], []
+    for j in range(2):
+        fits = fit_dose_curves(doses[j], values[j], models=models)
+        sides.append(_CellType.of_fits(groups[j], fits, ids))
+        found.append(
+            _constant_fit_data(
+                list(samples[j]),
+                np.asarray(doses[j], dtype=np.float64),
+                np.asarray(fits.doses, dtype=np.float64),
+                np.asarray(values[j], dtype=np.float64),
+            )
+        )
+    return sides, _shared_covariance(sides, found)
+
+
+def _compare_values(
+    doses: tuple[FloatArray, FloatArray],
+    values: tuple[FloatArray, FloatArray],
+    samples: tuple[list[str], list[str]] | None = None,
+    *,
+    fold: float | None = None,
+    n_threads: int | None = None,
+    groups: tuple[str, str] = ("cell_type_1", "cell_type_2"),
+    models: str = "ll4",
+) -> PotencyComparison:
+    """The comparison of two cell types' constant-variance curves of their sample
+    values, as :func:`_constant_pair` builds them, on doses in ug/kg."""
+    sides, covariance = _constant_pair(doses, values, samples, groups, models)
+    return _compare_curves(sides, covariance, fold, n_threads, "ug/kg", CONSTANT)
+
+
 def _not_compared(
     sides: list[_CellType], correlation: FloatArray, df: FloatArray, shared: bool
 ) -> np.ndarray:
     """Why each gene cannot be compared: its Hill curve was not fitted in a cell
-    type, or its correlation cannot be estimated; empty where it can."""
+    type, its values there do not vary within dose groups, or its correlation cannot
+    be estimated; empty where it can."""
     n = sides[0].rows.size
     out = np.full(n, "", dtype=object)
     for side in sides:
+        sd = np.sqrt(np.asarray(side.fits.covariance_scale[side.rows], dtype=float))
+        largest = np.max(np.abs(np.asarray(side.fits.means[side.rows])), axis=1)
         for g, row in enumerate(side.rows):
             reason = str(side.reasons[row])
-            if reason and not out[g]:
+            if out[g]:
+                continue
+            if reason:
                 out[g] = (
                     f"its {side.model} curve was not fitted in {side.group!r}: {reason}"
+                )
+            elif not sd[g] > _ROUNDING * largest[g]:
+                out[g] = (
+                    f"its values in {side.group!r} do not vary within dose groups, so "
+                    "the variance of its means there is 0 to rounding"
                 )
     if shared:
         for g in range(n):
@@ -952,64 +1174,74 @@ def _not_compared(
     return out
 
 
-class _Search:
+def _whitening(covariance: FloatArray, reasons: np.ndarray) -> FloatArray:
+    """The inverse of each compared gene's Cholesky factor of its stacked means'
+    covariance, which whitens them; a covariance singular to rounding gives the gene
+    its reason instead."""
+    roots = np.zeros_like(covariance)
+    for g in np.flatnonzero(reasons == ""):
+        scale = 1.0 / np.sqrt(np.diag(covariance[g]))
+        correlations = covariance[g] * np.outer(scale, scale)
+        if not np.linalg.eigvalsh(correlations)[0] >= _SINGULAR:
+            reasons[g] = (
+                "the covariance of the two cell types' means is singular to rounding, "
+                "as a correlation of 1 or -1 between their residuals makes it"
+            )
+            continue
+        roots[g] = np.tril(np.linalg.inv(np.linalg.cholesky(covariance[g])))
+    return roots
+
+
+def _search_inputs(sides: list[_CellType], fold: float | None) -> tuple[Any, ...]:
     """What the compiled search reads of the pair: the stacked log doses, the grids
     of slopes and of each cell type's log EC50s, the bounds, the scan of log ratios,
     the size of the profiles' grid and the equivalence margin."""
-
-    def __init__(self, pair: tuple[Any, ...], kind: int) -> None:
-        self.pair = pair
-        self.kind = kind
-
-    @classmethod
-    def of(cls, sides: list[_CellType], fold: float | None) -> "_Search":
-        model_set = sides[0].fits.model_set
-        kind = model_of(model_set, sides[0].model).kind
-        slope, ec50 = (0, 3) if kind == LOG_LOGISTIC else (3, 2)
-        slopes, logs, edges = [], [], []
-        for side in sides:
-            scale = DoseScale.of(np.asarray(side.fits.doses))
-            points, inner = grid(kind, scale, model_set)
-            if kind == LOG_LOGISTIC:  # (slope, EC50), the EC50 fastest
-                slopes.append(points[::inner, 0])
-                ec50s = points[:inner, 1]
-            else:  # (EC50, slope), the slope fastest
-                slopes.append(points[:inner, 1])
-                ec50s = points[::inner, 0]
-            logs.append(np.log(ec50s))
-            low, high = bounds(kind, scale, model_set)
-            edges.append((low[slope], high[slope], low[ec50], high[ec50]))
-        # The slope's bounds and grid do not depend on the doses.
-        limits = np.array(
-            [
-                edges[0][0],
-                edges[0][1],
-                math.log(edges[0][2]),
-                math.log(edges[0][3]),
-                math.log(edges[1][2]),
-                math.log(edges[1][3]),
-            ]
+    model_set = sides[0].fits.model_set
+    kind = model_of(model_set, sides[0].model).kind
+    slope, ec50 = (0, 3) if kind == LOG_LOGISTIC else (3, 2)
+    slopes, logs, edges = [], [], []
+    for side in sides:
+        scale = DoseScale.of(np.asarray(side.fits.doses))
+        points, inner = grid(kind, scale, model_set)
+        if kind == LOG_LOGISTIC:  # (slope, EC50), the EC50 fastest
+            slopes.append(points[::inner, 0])
+            ec50s = points[:inner, 1]
+        else:  # (EC50, slope), the slope fastest
+            slopes.append(points[:inner, 1])
+            ec50s = points[::inner, 0]
+        logs.append(np.log(ec50s))
+        low, high = bounds(kind, scale, model_set)
+        edges.append((low[slope], high[slope], low[ec50], high[ec50]))
+    # The slope's bounds and grid do not depend on the doses.
+    limits = np.array(
+        [
+            edges[0][0],
+            edges[0][1],
+            math.log(edges[0][2]),
+            math.log(edges[0][3]),
+            math.log(edges[1][2]),
+            math.log(edges[1][3]),
+        ]
+    )
+    lowest, highest = limits[2] - limits[5], limits[3] - limits[4]
+    n_scan = int(math.ceil((highest - lowest) / math.log(10.0) * SCAN_PER_DECADE))
+    scan = np.linspace(lowest, highest, n_scan + 1)
+    doses = np.concatenate([np.asarray(side.fits.doses) for side in sides])
+    with np.errstate(divide="ignore"):
+        log_x = np.where(
+            doses > 0.0, np.log(np.where(doses > 0.0, doses, 1.0)), -np.inf
         )
-        lowest, highest = limits[2] - limits[5], limits[3] - limits[4]
-        n_scan = int(math.ceil((highest - lowest) / math.log(10.0) * SCAN_PER_DECADE))
-        scan = np.linspace(lowest, highest, n_scan + 1)
-        doses = np.concatenate([np.asarray(side.fits.doses) for side in sides])
-        with np.errstate(divide="ignore"):
-            log_x = np.where(
-                doses > 0.0, np.log(np.where(doses > 0.0, doses, 1.0)), -np.inf
-            )
-        pair = (
-            np.ascontiguousarray(log_x),
-            int(sides[0].fits.doses.size),
-            np.ascontiguousarray(slopes[0]),
-            np.ascontiguousarray(logs[0]),
-            np.ascontiguousarray(logs[1]),
-            limits,
-            scan,
-            PROFILE_LOCATIONS,
-            math.nan if fold is None else math.log(fold),
-        )
-        return cls(pair, kind)
+    return (
+        np.ascontiguousarray(log_x),
+        int(sides[0].fits.doses.size),
+        np.ascontiguousarray(slopes[0]),
+        np.ascontiguousarray(logs[0]),
+        np.ascontiguousarray(logs[1]),
+        limits,
+        scan,
+        PROFILE_LOCATIONS,
+        math.nan if fold is None else math.log(fold),
+    )
 
 
 def _separate_starts(sides: list[_CellType]) -> FloatArray:
@@ -1027,6 +1259,40 @@ def _separate_starts(sides: list[_CellType]) -> FloatArray:
     return out
 
 
+def _tests(
+    objective: FloatArray,
+    zero: FloatArray,
+    equivalence: FloatArray,
+    short: np.ndarray,
+    df: FloatArray,
+    k: int,
+    fold: float | None,
+) -> tuple[FloatArray, FloatArray, FloatArray, FloatArray | None]:
+    """The F-tests of equal potency, from each fit's deviance at a ratio of 1, of the
+    shared fits against free shapes and of lack of fit, and the equivalence tests from
+    their signed roots, with ``k`` dose groups in all; None for equivalence without a
+    margin."""
+    with np.errstate(invalid="ignore", divide="ignore", over="ignore"):
+        dfs = np.broadcast_to(df[:, None], objective.shape)
+        p_value = np.where(
+            short, np.nan, np.asarray(f_sf(np.maximum(zero, 0.0), 1.0, dfs))
+        )
+        shape = np.full(objective.shape, np.nan)
+        free = objective[:, _FREE_SHAPES]
+        for fit, q in ((_SHARED_SHAPE, 2.0), (_SHARED_SLOPE, 1.0)):
+            # A shared fit below free shapes, which nest it, gets no test.
+            gap = objective[:, fit] - free
+            statistic = np.where(gap < -ABOVE_FIT, np.nan, np.maximum(gap, 0.0)) / q
+            shape[:, fit] = np.asarray(f_sf(statistic, q, df))
+        spare = np.array([k - p for p in _PARAMETERS], dtype=np.float64)
+        lack = np.asarray(f_sf(objective / spare, spare, dfs))
+        equivalent = None
+        if fold is not None:
+            sides_p = np.asarray(t_sf(equivalence, dfs[:, :, None]))
+            equivalent = np.where(short, np.nan, np.max(sides_p, axis=2))
+    return p_value, shape, lack, equivalent
+
+
 def _comparison(
     sides: list[_CellType],
     unit: str,
@@ -1037,41 +1303,21 @@ def _comparison(
     reasons: np.ndarray,
     outputs: tuple[Any, ...],
 ) -> PotencyComparison:
-    """The tests, flags and curves of the search's fits."""
-    phi, alpha, objective, ends, zero, equivalence, short = outputs
-    correlation, tau = covariance.correlation, covariance.tau
+    """The comparison of the search's fits, with their tests, flags and curves."""
+    phi, alpha, objective, converged, ends, zero, equivalence, short = outputs
     one, two = sides
-    k = one.fits.doses.size + two.fits.doses.size
     active = reasons == ""
-    with np.errstate(invalid="ignore", divide="ignore", over="ignore"):
+    p_value, shape, lack, equivalent = _tests(
+        objective,
+        zero,
+        equivalence,
+        short,
+        df,
+        one.fits.doses.size + two.fits.doses.size,
+        fold,
+    )
+    with np.errstate(invalid="ignore", over="ignore"):
         ratio = np.exp(phi[:, :, 2] - phi[:, :, 3])
-        lower = np.where(short, np.nan, ends[:, :, 0])
-        upper = np.where(short, np.nan, ends[:, :, 1])
-        dfs = np.broadcast_to(df[:, None], ratio.shape)
-        p_value = np.where(
-            short, np.nan, np.asarray(f_sf(np.maximum(zero, 0.0), 1.0, dfs))
-        )
-        shape = np.full(ratio.shape, np.nan)
-        free = objective[:, 2]
-        for fit, q in ((0, 2.0), (1, 1.0)):
-            gap = objective[:, fit] - free
-            statistic = np.where(gap < -1e-6, np.nan, np.maximum(gap, 0.0)) / q
-            shape[:, fit] = np.asarray(f_sf(statistic, q, df))
-        spare = np.array([k - p for p in _PARAMETERS], dtype=np.float64)
-        lack = np.where(
-            spare > 0.0,
-            np.asarray(
-                f_sf(objective / np.maximum(spare, 1.0), np.maximum(spare, 1.0), dfs)
-            ),
-            np.nan,
-        )
-        if fold is None:
-            equivalent = None
-        else:
-            sides_p = np.asarray(t_sf(equivalence, dfs[:, :, None]))
-            equivalent = np.where(short, np.nan, np.max(sides_p, axis=2))
-    ratio = np.where(active[:, None], ratio, np.nan)
-    terms = _curve_terms(sides, phi, alpha, active)
     symbols = (
         np.asarray(one.features["symbol"][one.rows].tolist(), dtype=object)
         if "symbol" in one.features
@@ -1092,15 +1338,18 @@ def _comparison(
             np.asarray(one.features["feature_id"][one.rows].tolist(), dtype=object)
         ),
         symbols=None if symbols is None else read_only(symbols),
-        residual_correlation=read_only(np.where(active, correlation, np.nan)),
-        correlation_df=read_only(np.asarray(tau, dtype=np.float64)),
+        residual_correlation=read_only(
+            np.where(active, covariance.correlation, np.nan)
+        ),
+        correlation_df=read_only(np.asarray(covariance.tau, dtype=np.float64)),
         df=read_only(np.asarray(df, dtype=np.float64)),
         passes_gate=None if gate is None else read_only(gate),
-        not_compared=read_only(reasons),
-        objective=read_only(objective),
+        not_compared_reason=read_only(reasons),
+        weighted_sum_of_squares=read_only(objective),
+        converged=read_only(converged),
         ec50_ratio=read_only(ratio),
-        ec50_ratio_lower=read_only(lower),
-        ec50_ratio_upper=read_only(upper),
+        ec50_ratio_lower=read_only(np.where(short, np.nan, ends[:, :, 0])),
+        ec50_ratio_upper=read_only(np.where(short, np.nan, ends[:, :, 1])),
         p_value=read_only(p_value),
         adjusted_p_value=read_only(adjust_p_values(p_value, "bh", axis=0)),
         shape_p_value=read_only(shape),
@@ -1109,8 +1358,8 @@ def _comparison(
         adjusted_equivalence_p_value=None
         if equivalent is None
         else read_only(adjust_p_values(equivalent, "bh", axis=0)),
-        profile_short=read_only(short),
-        **terms,
+        interval_not_computed=read_only(short),
+        **_curve_terms(sides, phi, alpha, active),
     )
 
 
@@ -1119,24 +1368,16 @@ def _curve_terms(
 ) -> dict[str, np.ndarray]:
     """Each cell type's curve under each fit as the table ``"ec50s"`` reads it: the
     EC50, Hill slope, plateaus, where the EC50 lies, Sebaugh's condition and the
-    parameters at a bound."""
+    parameters at a bound. The search leaves phi and alpha NaN for genes it did not
+    compare, whose cell types with a Hill curve read ``"not compared"``."""
     n = phi.shape[0]
-    out: dict[str, np.ndarray] = {
-        "ec50": np.full((n, _N_FITS, 2), np.nan),
-        "hill_slope": np.full((n, _N_FITS, 2), np.nan),
-        "bottom_plateau": np.full((n, _N_FITS, 2), np.nan),
-        "top_plateau": np.full((n, _N_FITS, 2), np.nan),
-        "ec50_status": np.full((n, _N_FITS, 2), NO_CURVE, dtype=object),
-        "two_doses_beyond_each_bend": np.zeros((n, _N_FITS, 2), dtype=bool),
-        "parameters_at_bounds": np.full((n, _N_FITS, 2), "", dtype=object),
-    }
+    out: dict[str, np.ndarray] = {}
     for j, side in enumerate(sides):
-        fits = side.fits
-        kind = model_of(fits.model_set, side.model).kind
-        positive = fits.doses[fits.doses > 0.0]
+        kind = model_of(side.fits.model_set, side.model).kind
+        has_curve = np.array([not side.reasons[row] for row in side.rows], dtype=bool)
         for fit in range(_N_FITS):
             level = alpha[:, fit, j]
-            change = alpha[:, fit, 2] if fit == 0 else alpha[:, fit, 2 + j]
+            change = alpha[:, fit, 2] if fit == _SHARED_SHAPE else alpha[:, fit, 2 + j]
             slope = phi[:, fit, j]
             with np.errstate(invalid="ignore", over="ignore"):
                 ec50 = np.exp(phi[:, fit, 2 + j])
@@ -1145,26 +1386,13 @@ def _curve_terms(
                 if kind == LOG_LOGISTIC
                 else np.column_stack([level, change, ec50, slope])
             )
-            theta[~active] = np.nan
-            values, hill_slope, bottom, top = graphpad_terms(kind, theta)
-            status = np.full(n, NO_CURVE, dtype=object)
-            with np.errstate(invalid="ignore"):
-                status[active & (values < positive[0])] = BELOW
-                status[active & (values > fits.doses[-1])] = ABOVE
-                status[
-                    active & (values >= positive[0]) & (values <= fits.doses[-1])
-                ] = WITHIN
-            out["ec50"][:, fit, j] = values
-            out["hill_slope"][:, fit, j] = hill_slope
-            out["bottom_plateau"][:, fit, j] = bottom
-            out["top_plateau"][:, fit, j] = top
-            out["ec50_status"][:, fit, j] = status
-            out["two_doses_beyond_each_bend"][:, fit, j] = beyond_bends(
-                values, hill_slope, positive
-            )
-            flags = hill_at_bounds(fits, kind, theta)
-            flags[~active] = ""
-            out["parameters_at_bounds"][:, fit, j] = flags
+            readings = hill_readings(side.fits, kind, theta)
+            readings["status"][~active & has_curve] = NOT_COMPARED
+            for name, values in readings.items():
+                key = "ec50_status" if name == "status" else name
+                if key not in out:
+                    out[key] = np.empty((n, _N_FITS, 2), dtype=values.dtype)
+                out[key][:, fit, j] = values
     return {name: read_only(value) for name, value in out.items()}
 
 
@@ -1281,10 +1509,13 @@ def _correlation_df(
     shared2: IntArray,
 ) -> FloatArray:
     """tau = tr((I - H_1) J (I - H_2) J') of each gene: the sum over pairs of shared
-    samples of the products of their entries of I - H_1 and I - H_2."""
+    samples of the products of their entries of I - H_1 and I - H_2, to 12
+    significant digits, so that n - K of a balanced design reads as the integer it
+    is rather than with its last bits of rounding."""
     a = projection1[:, shared1][:, :, shared1]
     b = projection2[:, shared2][:, :, shared2]
-    return np.asarray(np.einsum("gst,gst->g", a, b), dtype=np.float64)
+    tau = np.einsum("gst,gst->g", a, b)
+    return np.array([float(f"{value:.12g}") for value in tau], dtype=np.float64)
 
 
 def _cross_block(
@@ -1358,13 +1589,11 @@ def _joint_covariance(
 # lowest local minima of a grid of ln e_1 over its feasible range, four times as dense
 # as the fit's, by the slopes (every other slope for free shapes), local along every
 # axis, so that a slope's basin at an EC50 where another slope fits better stays one;
-# each cell type's own fit moved to r by either log EC50; each cell type's curve a step
-# at each of its doses, its slope at the bound, whose basin is narrower than any grid
-# step; and the optima found at the neighbouring point of the scan, at most
-# ``MAX_CARRIED``. The deviance is D(r) = Q_p(r) - Q_fit. The scan runs outward from
-# the estimate over the ratios the EC50 bounds allow, at 8 points per decade, then back
-# inward from each end, each point refined from its outer neighbour's optima, keeping
-# the lower profile. The interval's ends are the lowest and highest ratios of the region
+# each cell type's curve a step at each of its doses, its slope at the bound, whose
+# basin is narrower than any grid step; and the optima found at the neighbouring point
+# of the scan, at most ``MAX_CARRIED``. The deviance is D(r) = Q_p(r) - Q_fit. The scan
+# runs outward from the estimate over the ratios the EC50 bounds allow, at 8 points per
+# decade. The interval's ends are the lowest and highest ratios of the region
 # D <= threshold, each found by Brent's method between the region's extreme and the scan
 # point beyond it, open (0 or infinity) where the region reaches the scan's first or
 # last point. A deviance below -``ABOVE_FIT`` anywhere means the fit was not the
@@ -1654,29 +1883,18 @@ def _newton_step(
         if free[j]:
             index[n] = j
             n += 1
-    factor = np.zeros((n, n))
+    work = np.zeros((n, n))
+    right = np.zeros(n)
     for a in range(n):
+        right[a] = -gradient[index[a]]
         for b in range(a + 1):
-            total = hessian[index[a], index[b]]
-            for c in range(b):
-                total -= factor[a, c] * factor[b, c]
-            if a == b:
-                if not total > 0.0:
-                    return False
-                factor[a, a] = math.sqrt(total)
-            else:
-                factor[a, b] = total / factor[b, b]
-    w = np.zeros(n)
+            work[a, b] = hessian[index[a], index[b]]
+    if not cholesky(work, n, 0.0):
+        return False
+    solution = np.zeros(n)
+    cholesky_solve(work, n, right, solution)
     for a in range(n):
-        total = -gradient[index[a]]
-        for c in range(a):
-            total -= factor[a, c] * w[c]
-        w[a] = total / factor[a, a]
-    for a in range(n - 1, -1, -1):
-        total = w[a]
-        for c in range(a + 1, n):
-            total -= factor[c, a] * step[index[c]]
-        step[index[a]] = total / factor[a, a]
+        step[index[a]] = solution[a]
     return True
 
 
@@ -2389,18 +2607,7 @@ def _fit_pair(
 def _profile_at(
     fit: int,
     log_ratio: float,
-    log_x: FloatArray,
-    first: int,
-    root: FloatArray,
-    z: FloatArray,
-    rest: FloatArray,
-    total: float,
-    u: FloatArray,
-    inverse: FloatArray,
-    slopes: FloatArray,
-    n_logs: int,
-    bounds: FloatArray,
-    separate: FloatArray,
+    gene: tuple,  # type: ignore[type-arg]
     carried: FloatArray,
     n_carried: int,
     optima: FloatArray,
@@ -2408,10 +2615,10 @@ def _profile_at(
 ) -> float:
     """The profile of a fit at a held log ratio: the lowest Q from the local minima of
     the grid of ``n_logs`` log EC50s of cell type 1 over their feasible range and
-    the slopes, each cell type's own Hill fit (``separate``, phi) moved to the ratio by either log EC50,
-    and the carried optima, rows of phi; writes the distinct optima found to
-    ``optima``. A steep curve's basin is narrower in log EC50 than the grid's step,
-    and a cell type's own fit lies in it."""
+    the slopes, each cell type's curve a step at each of its doses, and the carried
+    optima, rows of phi; writes the distinct optima found to ``optima``. ``gene`` is
+    the gene's search, as :func:`_gene_ratios` packs it."""
+    log_x, first, root, z, rest, total, u, inverse, slopes, n_logs, bounds = gene
     lower, upper = np.zeros(4), np.zeros(4)
     _psi_bounds(fit, True, log_ratio, bounds, lower, upper)
     slots = 2 if fit == _FREE_SHAPES else 1
@@ -2442,7 +2649,7 @@ def _profile_at(
         values,
     )
     minima = _grid_minima_3d(values)
-    starts = np.full((STARTS + 4 + log_x.size + n_carried, 4), math.nan)
+    starts = np.full((STARTS + log_x.size + n_carried, 4), math.nan)
     count = 0
     n2 = values.shape[2]
     for start in minima:
@@ -2454,7 +2661,6 @@ def _profile_at(
         starts[count, 2] = logs[b]
         starts[count, 3] = logs[b] - log_ratio
         count += 1
-    count = _own_starts(separate, log_ratio, starts, count)
     count = _steep_starts(
         log_x, first, log_ratio, low, high, bounds, starts[0], starts, count
     )
@@ -2516,65 +2722,50 @@ def _steep_starts(
 
 
 @jit_numpy_errors
-def _own_starts(
-    separate: FloatArray, log_ratio: float, starts: FloatArray, count: int
+def _carried(
+    optima: FloatArray,
+    optimum_values: FloatArray,
+    sources: tuple,  # type: ignore[type-arg]
+    phi_hat: FloatArray,
+    out: FloatArray,
 ) -> int:
-    """Starts from each cell type's own Hill fit at a held log ratio: its slopes, in
-    either order, and the log EC50 of either cell type kept, the other's moved to the
-    ratio; written from row ``count``, which is returned advanced."""
-    if not np.all(np.isfinite(separate)):
-        return count
-    for order in range(2):
-        first, second = (0, 1) if order == 0 else (1, 0)
-        for kept in range(2):
-            starts[count, 0] = separate[first]
-            starts[count, 1] = separate[second]
-            if kept == 0:
-                starts[count, 2] = separate[2]
-            else:
-                starts[count, 2] = separate[3] + log_ratio
-            starts[count, 3] = starts[count, 2] - log_ratio
-            count += 1
-    return count
+    """The starts that a profile point carries, written to ``out``: the finite optima
+    of each scan point in ``sources``, or the fit's own phi for a source of -1;
+    returns how many."""
+    n = 0
+    for source in sources:
+        if source < 0:
+            for j in range(4):
+                out[n, j] = phi_hat[j]
+            n += 1
+            continue
+        for slot in range(MAX_CARRIED):
+            if math.isfinite(optimum_values[source, slot]):
+                for j in range(4):
+                    out[n, j] = optima[source, slot, j]
+                n += 1
+    return n
 
 
 @jit_numpy_errors
-def _ratio_profile(
+def _scan_deviances(
     fit: int,
-    log_x: FloatArray,
-    first: int,
-    root: FloatArray,
-    z: FloatArray,
-    rest: FloatArray,
-    total: float,
-    u: FloatArray,
-    inverse: FloatArray,
-    slopes: FloatArray,
-    n_logs: int,
-    bounds: FloatArray,
+    gene: tuple,  # type: ignore[type-arg]
     scan: FloatArray,
-    separate: FloatArray,
     phi_hat: FloatArray,
     objective: float,
-    threshold: float,
-    margin: float,
-    ends: FloatArray,
-    equivalence: FloatArray,
-) -> tuple[float, bool]:
-    """The interval of a fit's EC50 ratio, written to ``ends`` as ratios, the
-    deviance at a ratio of 1, returned, and with a margin, the signed roots of the
-    equivalence statistics, written to ``equivalence``; returns also whether a
-    profile found a curve better than the fit by more than ``ABOVE_FIT``."""
+    deviance: FloatArray,
+    optima: FloatArray,
+    optimum_values: FloatArray,
+) -> bool:
+    """The profile's deviance at each point of the scan, written to ``deviance`` with
+    each point's optima, outward from the estimate, each point also from its
+    neighbour's optima; returns whether a profile found a curve better than the fit by
+    more than ``ABOVE_FIT``."""
     m = scan.size
-    deviance = np.full(m, math.inf)
-    optima = np.full((m, MAX_CARRIED, 4), math.nan)
-    optimum_values = np.full((m, MAX_CARRIED), math.inf)
     estimate = phi_hat[2] - phi_hat[3]
     short = False
-    from_fit = np.zeros((1, 4))
-    for j in range(4):
-        from_fit[0, j] = phi_hat[j]
-    # Outward from the estimate, each point starting from its neighbour's optima.
+    carried = np.zeros((MAX_CARRIED, 4))
     above = 0
     while above < m and scan[above] < estimate:
         above += 1
@@ -2586,29 +2777,11 @@ def _ratio_profile(
         previous = -1
         point = begin
         while point != stop:
-            if previous < 0:
-                carried, n_carried = from_fit, 1
-            else:
-                carried = optima[previous]
-                n_carried = 0
-                for slot in range(MAX_CARRIED):
-                    if math.isfinite(optimum_values[previous, slot]):
-                        n_carried += 1
+            n_carried = _carried(optima, optimum_values, (previous,), phi_hat, carried)
             value = _profile_at(
                 fit,
                 scan[point],
-                log_x,
-                first,
-                root,
-                z,
-                rest,
-                total,
-                u,
-                inverse,
-                slopes,
-                n_logs,
-                bounds,
-                separate,
+                gene,
                 carried,
                 n_carried,
                 optima[point],
@@ -2618,48 +2791,30 @@ def _ratio_profile(
             short = short or deviance[point] < -ABOVE_FIT
             previous = point
             point += move
-    # Inward from the ends, each point refined again from its outer neighbour's
-    # optima, keeping the lower profile: a basin that enters the profile from far out
-    # reaches every point on the way back.
-    inner_optima = np.zeros((MAX_CARRIED, 4))
-    inner_values = np.zeros(MAX_CARRIED)
-    alpha = np.zeros(4)
-    for direction in range(2):
-        if direction == 0:
-            begin, stop, move = m - 2, above - 1, -1
-        else:
-            begin, stop, move = 1, above, 1
-        point = begin
-        while point != stop:
-            outer = point - move
-            n_carried = 0
-            for slot in range(MAX_CARRIED):
-                if math.isfinite(optimum_values[outer, slot]):
-                    n_carried += 1
-            value, _ = _refine_starts(
-                fit,
-                True,
-                scan[point],
-                optima[outer],
-                n_carried,
-                log_x,
-                first,
-                root,
-                z,
-                bounds,
-                inner_optima,
-                inner_values,
-                alpha,
-            )
-            if value - objective < deviance[point]:
-                deviance[point] = value - objective
-                short = short or deviance[point] < -ABOVE_FIT
-                for slot in range(MAX_CARRIED):
-                    optimum_values[point, slot] = inner_values[slot]
-                    for j in range(4):
-                        optima[point, slot, j] = inner_optima[slot, j]
-            point += move
-    # The region's extremes on the scan, and the estimate.
+    return short
+
+
+@jit_numpy_errors
+def _interval_ends(
+    fit: int,
+    gene: tuple,  # type: ignore[type-arg]
+    scan: FloatArray,
+    phi_hat: FloatArray,
+    objective: float,
+    threshold: float,
+    deviance: FloatArray,
+    optima: FloatArray,
+    optimum_values: FloatArray,
+    ends: FloatArray,
+) -> bool:
+    """The interval's ends, written to ``ends`` as ratios: the lowest and highest
+    ratios of the region within ``threshold`` on the scan, each found by Brent's
+    method between the region's extreme and the scan point beyond it, each profile
+    from the optima of both; 0 or infinity where the region reaches the scan's first
+    or last point. Returns whether a profile found a curve better than the fit."""
+    m = scan.size
+    estimate = phi_hat[2] - phi_hat[3]
+    short = False
     low, high = estimate, estimate
     low_point, high_point = -1, -1
     for point in range(m):
@@ -2692,94 +2847,106 @@ def _ratio_profile(
         f_inside = (
             -threshold if inside_point < 0 else deviance[inside_point] - threshold
         )
-        # The optima of both bracketing points start each profile of the search.
-        n_carried = 0
-        for source in (inside_point, beyond):
-            if source < 0:
-                for j in range(4):
-                    bracket[n_carried, j] = phi_hat[j]
-                n_carried += 1
-                continue
-            for slot in range(MAX_CARRIED):
-                if math.isfinite(optimum_values[source, slot]):
-                    for j in range(4):
-                        bracket[n_carried, j] = optima[source, slot, j]
-                    n_carried += 1
+        n_carried = _carried(
+            optima, optimum_values, (inside_point, beyond), phi_hat, bracket
+        )
         root_start(state, scan[beyond], deviance[beyond] - threshold, inside, f_inside)
         x, done = root_point(state, ROOT_TOLERANCE)
         while not done:
             value = _profile_at(
-                fit,
-                x,
-                log_x,
-                first,
-                root,
-                z,
-                rest,
-                total,
-                u,
-                inverse,
-                slopes,
-                n_logs,
-                bounds,
-                separate,
-                bracket,
-                n_carried,
-                trial_optima,
-                trial_values,
+                fit, x, gene, bracket, n_carried, trial_optima, trial_values
             )
             d = value - objective
             short = short or d < -ABOVE_FIT
             root_update(state, x, d - threshold)
             x, done = root_point(state, ROOT_TOLERANCE)
         ends[side] = math.exp(x)
-    # The deviance at a ratio of 1, and at the margins, from the nearest scan point's
-    # optima.
-    special = np.array([0.0, -margin, margin])
-    found = np.full(3, math.nan)
-    for which in range(3):
-        at = special[which]
-        if not math.isfinite(at):
+    return short
+
+
+@jit_numpy_errors
+def _deviances_at(
+    fit: int,
+    gene: tuple,  # type: ignore[type-arg]
+    scan: FloatArray,
+    phi_hat: FloatArray,
+    objective: float,
+    at: FloatArray,
+    optima: FloatArray,
+    optimum_values: FloatArray,
+    found: FloatArray,
+) -> bool:
+    """The deviance at each log ratio of ``at`` that is not NaN, written to
+    ``found``, from the fit's optimum and the optima of the scan points either side;
+    returns whether a profile found a curve better than the fit. The EC50 bounds put
+    every log ratio asked for within the scan."""
+    m = scan.size
+    short = False
+    trial_optima = np.zeros((MAX_CARRIED, 4))
+    trial_values = np.zeros(MAX_CARRIED)
+    bracket = np.zeros((2 * MAX_CARRIED + 1, 4))
+    for which in range(at.size):
+        if not math.isfinite(at[which]):
             continue
-        if at < scan[0] or at > scan[m - 1]:
-            found[which] = math.inf
-            continue
-        # The optima of the scan points either side of the point.
-        above_at = 0
-        while above_at < m - 1 and scan[above_at] < at:
-            above_at += 1
-        n_carried = 1
-        for j in range(4):
-            bracket[0, j] = phi_hat[j]
-        for source in (max(above_at - 1, 0), above_at):
-            for slot in range(MAX_CARRIED):
-                if math.isfinite(optimum_values[source, slot]):
-                    for j in range(4):
-                        bracket[n_carried, j] = optima[source, slot, j]
-                    n_carried += 1
+        above = 0
+        while above < m - 1 and scan[above] < at[which]:
+            above += 1
+        n_carried = _carried(
+            optima, optimum_values, (-1, max(above - 1, 0), above), phi_hat, bracket
+        )
         value = _profile_at(
-            fit,
-            at,
-            log_x,
-            first,
-            root,
-            z,
-            rest,
-            total,
-            u,
-            inverse,
-            slopes,
-            n_logs,
-            bounds,
-            separate,
-            bracket,
-            n_carried,
-            trial_optima,
-            trial_values,
+            fit, at[which], gene, bracket, n_carried, trial_optima, trial_values
         )
         found[which] = value - objective
         short = short or found[which] < -ABOVE_FIT
+    return short
+
+
+@jit_numpy_errors
+def _ratio_profile(
+    fit: int,
+    gene: tuple,  # type: ignore[type-arg]
+    scan: FloatArray,
+    phi_hat: FloatArray,
+    objective: float,
+    threshold: float,
+    margin: float,
+    ends: FloatArray,
+    equivalence: FloatArray,
+) -> tuple[float, bool]:
+    """The interval of a fit's EC50 ratio, written to ``ends`` as ratios, the
+    deviance at a ratio of 1, returned, and with a margin, the signed roots of the
+    equivalence statistics, written to ``equivalence``; returns also whether a
+    profile found a curve better than the fit by more than ``ABOVE_FIT``. ``gene`` is
+    the gene's search, as :func:`_gene_ratios` packs it."""
+    m = scan.size
+    deviance = np.full(m, math.inf)
+    optima = np.full((m, MAX_CARRIED, 4), math.nan)
+    optimum_values = np.full((m, MAX_CARRIED), math.inf)
+    short = _scan_deviances(
+        fit, gene, scan, phi_hat, objective, deviance, optima, optimum_values
+    )
+    if _interval_ends(
+        fit,
+        gene,
+        scan,
+        phi_hat,
+        objective,
+        threshold,
+        deviance,
+        optima,
+        optimum_values,
+        ends,
+    ):
+        short = True
+    at = np.array([0.0, -margin, margin])
+    found = np.full(3, math.nan)
+    if _deviances_at(
+        fit, gene, scan, phi_hat, objective, at, optima, optimum_values, found
+    ):
+        short = True
     if math.isfinite(margin):
+        estimate = phi_hat[2] - phi_hat[3]
         for side in range(2):
             equivalence[side] = _equivalence_root(
                 side, estimate, margin, found[1 + side], scan, deviance
@@ -2876,24 +3043,14 @@ def _gene_ratios(
         if fit < 2:
             for j in range(4):
                 nested[2 + fit, j] = phi[fit, j]
+    gene = (log_x, first, root, z, rest, total, u, inverse, slopes, n_logs, bounds)
     for fit in range(_N_FITS):
         if not math.isfinite(values[fit]):
             continue
         zero[fit], short[fit] = _ratio_profile(
             fit,
-            log_x,
-            first,
-            root,
-            z,
-            rest,
-            total,
-            u,
-            inverse,
-            slopes,
-            n_logs,
-            bounds,
+            gene,
             scan,
-            separate,
             phi[fit],
             values[fit],
             threshold,

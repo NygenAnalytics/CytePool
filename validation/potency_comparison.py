@@ -25,8 +25,7 @@ Data, from fixed seeds (20261250 onward):
   targets; 24 mice; 11 cell types), whose gate and voom run over these 306 genes, not
   the cube's 13,478.
 
-References, each a separate program that sees the values or means and covariance and
-none of CytePool's results:
+References, each a separate program that sees the values or means and covariance:
 
 - R 4.4.3 ``vcov(lm(cbind(y1, y2) ~ 0 + group))``: the covariance of the stacked means
   of balanced pairs whose samples are all shared, under constant variance (exact,
@@ -40,6 +39,10 @@ none of CytePool's results:
   the interval's ends by brentq, and the tests from ``scipy.stats``: the fits within
   1e-8 relative of scipy's minimum and not above it, finite ends close (1e-6),
   identical open ends and p-values close (1e-6 relative, on the log scale near 0).
+  It computes the means, covariance and degrees of freedom itself from the values,
+  except for the two genes of the counts' weighted fit, whose means, covariance and
+  degrees of freedom (from tau) it takes from CytePool; the rows of tau and the cross
+  block check those against R.
 - drc 4.0-0 (``DOSE_RSCRIPT``): ``drm(resp ~ dose, curveid, pmodels, varcov)`` for the
   shared slope and free shapes, and a function with parameters (b, d, v, e) for the
   shared shape, on the means with their covariance, for the genes that respond in
@@ -49,8 +52,12 @@ none of CytePool's results:
   the minimum puts the log ratio within sqrt(dQ) standard errors of it, so the ratios
   agree within 10 standard errors scaled by sqrt(dQ), as the curves' parameters are
   compared with drc's (close, at drc's convergence); drc stopping higher is a
-  deliberate difference; drc's delta intervals beside the profile intervals
-  (information).
+  deliberate difference. drc starts from CytePool's estimates moved away (slopes x
+  1.3, EC50s x 2), so its rows check the joint model and CytePool's minimum near it;
+  scipy's 40 random starts look for a lower minimum elsewhere. drc's delta intervals,
+  which scale the covariance by drc's residual variance Q / (n - p) and read t(n - p),
+  and the delta method's intervals from the covariance as given at CytePool's
+  estimates, read on t(df), beside the profile intervals (information).
 - Simulation: the cross block against the covariance of the means over 4,000 draws
   with the weights held, and the mean cross-product of the residuals against tau rho
   s1 s2 (calibrated: 4 Monte Carlo standard errors).
@@ -61,11 +68,15 @@ default design (calibrated: within 4 Monte Carlo standard errors of 95% and 5%, 
 sided, with the one-sided 95% bounds against 93% and 6% printed); the equivalence
 test at a true ratio equal to its margin (calibrated, one-sided); the intervals with
 the cross block left out at r = 0.7 (control: coverage above 95% by more than 4
-standard errors); and as information the other designs, the shape test's size and
-power, the coverage of the row the reading order picks, and the joint fits' shift of a
-cell type's EC50 when the other cell type's curve is not a Hill curve. ``counts``
-gives the ratios' recovery per mode, and ``tcdd`` per pair of cell types the share of
-genes passing both gates whose shared shape and shared slope are rejected at 5% FDR.
+standard errors); and as information the other designs, the size of each fit's test
+of equal potency at a ratio of 1 with 900 genes at 2 replicates, at 5 doses and with
+changes of 0.5 to 1 log2 units (2 to 4 SDs), the shape test's size and power, the
+coverage of the row the reading order picks, and the joint fits' shift of a cell
+type's EC50 when the other cell type's curve is not a Hill curve. ``counts`` gives the
+ratios' recovery per mode, and ``tcdd`` per pair of cell types the share of genes
+passing both gates whose shared shape and shared slope are rejected at 5% FDR, and how
+far the free shapes' ratio of the hepatocyte zones lies from the ratio of the zones'
+own EC50s.
 
 Requirements:
     Python 3.13 with numpy and numba, run from the repository root, with scipy 1.18.1
@@ -99,7 +110,7 @@ LEVEL = 0.95
 HALF_LOG = [0.0, 0.01, 0.03, 0.1, 0.3, 1.0, 3.0, 10.0, 30.0]
 FIVE = [0.0, 0.1, 0.3, 1.0, 3.0, 10.0]
 SLOPE_BOUNDS = (0.1, 18.0)  # the log-logistic slope's documented bounds
-FITS = ("shared_shape", "shared_slope", "free")
+FITS = ("shared_shape", "shared_slope", "free_shapes")
 SCAN_PER_DECADE = 8
 SEED = 20261250
 
@@ -490,7 +501,7 @@ out$drc <- lapply(input$drc, function(case) {
     shared_slope = function() drm(resp ~ dose, curveid = curve, data = data, fct = LL.4(),
       pmodels = list(~1, ~curve - 1, ~curve - 1, ~curve - 1), varcov = V,
       start = case$start_ll4_slope, control = control),
-    free = function() drm(resp ~ dose, curveid = curve, data = data, fct = LL.4(),
+    free_shapes = function() drm(resp ~ dose, curveid = curve, data = data, fct = LL.4(),
       pmodels = list(~curve - 1, ~curve - 1, ~curve - 1, ~curve - 1), varcov = V,
       start = case$start_ll4_free, control = control),
     shared_shape = function() drm(resp ~ dose, curveid = curve, data = data, fct = shape,
@@ -651,6 +662,7 @@ def draw_pairs(
     missing: int = 0,
     ratios: tuple[float, ...] = (1 / 3, 1.0, 3.0),
     shape: str = "shared",
+    changes: tuple[float, float] = (1.5, 3.0),
 ) -> Pair:
     """Genes of two cell types around Hill curves, each sample's two errors
     correlated r. ``shape``: "shared" (one slope and change), "change" (the changes
@@ -669,7 +681,7 @@ def draw_pairs(
     for g in range(n_genes):
         ratio = ratios[g % len(ratios)]
         slope = rng.uniform(1.0, 3.0)
-        change = rng.uniform(1.5, 3.0) * rng.choice([-1.0, 1.0])
+        change = rng.uniform(*changes) * rng.choice([-1.0, 1.0])
         # Both EC50s within 0.03 to 10 ug/kg, or the doses' own range.
         low, high = max(0.03, positive[0] * 3), min(10.0, positive[-1] / 3)
         e2 = math.exp(
@@ -722,24 +734,9 @@ def draw_pairs(
 def pair_covariance(pair: Pair) -> tuple[list[Any], Any]:
     """Each cell type's constant-variance curves of its values, and the covariance of
     their means from the shared samples, as compare_potency builds them."""
-    from cytepool.potency_comparisons import _CellType, _FitData, _shared_covariance
-    from cytepool.potency_comparisons import _group_design, _mean_operators
-    from cytepool.stats.dose_curves import fit_dose_curves
+    from cytepool.potency_comparisons import _constant_pair
 
-    n_genes = pair.values[0].shape[1]
-    ids = [f"gene_{g:04d}" for g in range(n_genes)]
-    sides, found = [], []
-    for j in range(2):
-        fits = fit_dose_curves(pair.doses[j], pair.values[j], models="ll4")
-        sides.append(_CellType.of_fits(f"cell_type_{j + 1}", fits, ids))
-        operators, projection, residuals = _mean_operators(
-            _group_design(pair.doses[j], np.asarray(fits.doses)),
-            np.eye(fits.doses.size),
-            None,
-            pair.values[j],
-        )
-        found.append(_FitData(pair.samples[j], operators, projection, residuals))
-    return sides, _shared_covariance(sides, found)
+    return _constant_pair(pair.doses, pair.values, pair.samples)
 
 
 def compare_pair(pair: Pair, fold: float | None = None, cross: bool = True) -> Any:
@@ -844,6 +841,37 @@ def coverage_rows(rows: Rows, rng: np.random.Generator) -> dict[str, Any]:
             "; ".join(parts) + f"; size of the shared shape's test {size:.3f}",
         )
     return results
+
+
+def size_rows(rows: Rows, rng: np.random.Generator) -> None:
+    """The size of each fit's test of equal potency at a true ratio of 1 beyond the
+    calibrated design: at 2 replicates, at 5 doses, and with changes of 0.5 to 1 log2
+    units, 2 to 4 SDs (information; 900 genes each, r = 0.7)."""
+    designs = (
+        ("9 x 2", dict(doses=HALF_LOG, replicates=2)),
+        ("6 x 3 (5 doses)", dict(doses=FIVE, replicates=3)),
+        (
+            "9 x 3, changes of 0.5 to 1 log2 units (2 to 4 SDs)",
+            dict(doses=HALF_LOG, replicates=3, changes=(0.5, 1.0)),
+        ),
+    )
+    for label, settings in designs:
+        pair = draw_pairs(rng, 900, r=0.7, ratios=(1.0,), **settings)
+        found = compare_pair(pair)
+        parts = []
+        for fit in range(3):
+            p = found.p_value[:, fit]
+            computed = p[np.isfinite(p)]
+            share = float(np.mean(computed <= 0.05))
+            se = math.sqrt(share * (1 - share) / computed.size)
+            parts.append(
+                f"{FITS[fit]} {share:.3f} (SE {se:.3f}, {computed.size:,} genes)"
+            )
+        rows.note(
+            f"size of the test of equal potency at 5% at a ratio of 1, {label}, r = 0.7",
+            "truth",
+            "; ".join(parts),
+        )
 
 
 def shape_rows(rows: Rows, rng: np.random.Generator, shared: Any) -> None:
@@ -1114,7 +1142,7 @@ def counts_rows(rows: Rows, rng: np.random.Generator) -> dict[str, Any]:
     from cytepool.design import Design
     from cytepool.dose_responses import dose_response
     from cytepool.potency_comparisons import (
-        _CellType,
+        _cell_types,
         _fit_data,
         _shared_covariance,
         compare_potency,
@@ -1151,13 +1179,8 @@ def counts_rows(rows: Rows, rng: np.random.Generator) -> dict[str, Any]:
             continue
         # The inputs of the formula in R: each cell type's design, weights, values and
         # the map from coefficients to dose-group means, for 4 genes.
-        sides = [_CellType.of(result, group) for group in ("A", "B")]
         chosen = named[:4]
-        for side in sides:
-            side.rows = np.array(
-                [side.features["feature_id"].tolist().index(g) for g in chosen],
-                dtype=np.intp,
-            )
+        sides = _cell_types(result, ("A", "B"), chosen)
         data = [_fit_data(result, side) for side in sides]
         covariance = _shared_covariance(sides, data)
         for g, gene in enumerate(chosen):
@@ -1256,6 +1279,30 @@ TCDD_GROUPS = ("Central Hepatocytes", "Portal Hepatocytes", "Macrophage")
 TCDD_GENES = ("Cyp1a1", "Tiparp")
 
 
+def free_shift_row(
+    rows: Rows, result: Any, groups: tuple[str, str], genes: list[str], found: Any
+) -> None:
+    """How far the joint free shapes' EC50 ratio lies from the ratio of each cell
+    type's own EC50s, as table(group, "ec50s") reads them (information)."""
+    own = []
+    for group in groups:
+        table = result.table(group, "ec50s")
+        where = {f: r for r, f in enumerate(table["feature_id"].tolist())}
+        own.append(np.array([table["ec50"][where[g]] for g in genes], dtype=float))
+    free = FITS.index("free_shapes")
+    moved = np.abs(np.log10(found.ec50_ratio[:, free] / (own[0] / own[1])))
+    fitting = (
+        (found.lack_of_fit_p_value[:, free] >= 0.1)
+        & (found.parameters_at_bounds[:, free] == "").all(axis=1)
+        & (found.ec50_status[:, free] == "within the doses").all(axis=1)
+    )
+    rows.note(
+        f"GSE184506 fixture, {groups[0]} over {groups[1]}: free shapes' EC50 ratio against the ratio of the zones' own EC50s (table(group, 'ec50s')), genes passing both gates ({len(genes)})",
+        "each zone's own fit",
+        f"more than 3-fold apart for {int(np.sum(moved > math.log10(3.0)))}; the shift in log10 units: median {np.nanmedian(moved):.3f}, 90th percentile {np.nanquantile(moved, 0.9):.2f}; where free shapes fit their means (lack-of-fit p of 0.1 or more), with no parameter at a bound and both EC50s within the doses ({int(fitting.sum())} genes): median {np.nanmedian(moved[fitting]):.3f}, 90th percentile {np.nanquantile(moved[fitting], 0.9):.3f}",
+    )
+
+
 def tcdd_rows(rows: Rows) -> dict[str, Any]:
     """On the GSE184506 fixture: per pair of cell types, among genes passing both
     gates, the share whose shared shape and shared slope differ from free shapes at 5%
@@ -1300,6 +1347,8 @@ def tcdd_rows(rows: Rows) -> dict[str, Any]:
             "; ".join(parts)
             + f"; median residual correlation {np.nanmedian(found.residual_correlation):.2f}",
         )
+        if second == TCDD_GROUPS[1]:
+            free_shift_row(rows, result, (first, second), genes, found)
     # The two AhR targets of the zones, as values for scipy.
     fits = {group: result.fit(group) for group in TCDD_GROUPS[:2]}
     symbols = cube.features["symbol"].tolist()
@@ -1398,13 +1447,15 @@ def compare_scipy(
         for fit in range(3):
             entry = theirs["fits"][fit]
             where = f"{key} {FITS[fit]}"
-            mine = float(found.objective[g, fit])
+            mine = float(found.weighted_sum_of_squares[g, fit])
             # CytePool's minimum not above scipy's, nor far below it.
             excess = (mine - entry["objective"]) / max(entry["objective"], 1.0)
             objective.append(max(excess, 0.0))
             keep("objective", max(excess, 0.0), where)
-            if bool(found.profile_short[g, fit]) or entry["short"]:
-                shorts.append(bool(found.profile_short[g, fit]) != entry["short"])
+            if bool(found.interval_not_computed[g, fit]) or entry["short"]:
+                shorts.append(
+                    bool(found.interval_not_computed[g, fit]) != entry["short"]
+                )
                 continue
             for side, their_end in enumerate(entry["ends"]):
                 end = float(
@@ -1611,7 +1662,7 @@ def compare_drc(
             if "objective" not in entry:
                 notes.append(f"{key} {name}: {entry.get('error', 'no fit')}")
                 continue
-            mine = float(found.objective[g, fit])
+            mine = float(found.weighted_sum_of_squares[g, fit])
             gap = entry["objective"] - mine
             if gap < -AT_MINIMUM * max(mine, 1.0):
                 gaps.append(-gap / max(mine, 1.0))
@@ -1662,18 +1713,66 @@ def compare_drc(
         rows.note("drc did not fit", "drc 4.0-0", note)
 
 
+def delta_interval(
+    found: Any, g: int, fit: int, doses: np.ndarray, k1: int, covariance: np.ndarray
+) -> tuple[float, float]:
+    """The delta method's 95% interval of a fit's EC50 ratio on the ratio's scale, as
+    drc's EDcomp gives it, but from the covariance of the means as given, (J'V^-1
+    J)^-1 at CytePool's estimates of the log-logistic curves, read on t(df) as the
+    profile interval is: ratio (1 +- t SE(ln ratio)). The parameters are the log
+    EC50s, the slope or slopes, the levels at dose 0 and the changes."""
+    from cytepool.stats.distributions import f_ppf
+
+    levels, changes, slopes = [], [], []
+    for j in range(2):
+        slope = float(found.hill_slope[g, fit, j])
+        bottom = float(found.bottom_plateau[g, fit, j])
+        top = float(found.top_plateau[g, fit, j])
+        levels.append(bottom if slope > 0 else top)
+        changes.append(top - bottom if slope > 0 else bottom - top)
+        slopes.append(abs(slope))
+    shared = fit == 1
+    logs = [math.log(float(found.ec50[g, fit, j])) for j in range(2)]
+    theta = np.array([*logs, *(slopes[:1] if shared else slopes), *levels, *changes])
+
+    def means(t: np.ndarray) -> np.ndarray:
+        b1, b2 = (t[2], t[2]) if shared else (t[2], t[3])
+        d1, d2, v1, v2 = t[3:] if shared else t[4:]
+        return np.r_[
+            d1 + v1 * hill(doses[:k1], b1, t[0]), d2 + v2 * hill(doses[k1:], b2, t[1])
+        ]
+
+    jacobian = np.empty((doses.size, theta.size))
+    for k in range(theta.size):
+        step = 1e-6 * max(1.0, abs(theta[k]))
+        up, down = theta.copy(), theta.copy()
+        up[k] += step
+        down[k] -= step
+        jacobian[:, k] = (means(up) - means(down)) / (2.0 * step)
+    variance = np.linalg.inv(jacobian.T @ np.linalg.solve(covariance, jacobian))
+    se = math.sqrt(variance[0, 0] + variance[1, 1] - 2.0 * variance[0, 1])
+    ratio = float(found.ec50_ratio[g, fit])
+    t = math.sqrt(float(f_ppf(LEVEL, 1.0, float(found.df[g]))))
+    return ratio * (1.0 - t * se), ratio * (1.0 + t * se)
+
+
 def delta_rows(
-    rows: Rows, cases: list[tuple[str, Any, int]], drc: list[dict[str, Any]]
+    rows: Rows,
+    cases: list[tuple[str, Any, int]],
+    drc: list[dict[str, Any]],
+    deltas: dict[str, dict[int, tuple[float, float]]],
 ) -> None:
-    """drc's delta intervals beside the profile intervals (information)."""
+    """drc's delta intervals, which scale the covariance by drc's own residual
+    variance and read t(n - p), and the delta method's from the covariance as given,
+    beside the profile intervals (information)."""
     by_key = {case["key"]: case for case in drc}
-    widths, below = [], 0
+    drc_below, below, widths = 0, 0, []
     for key, found, g in cases:
-        for fit, name in ((1, "shared_slope"), (2, "free")):
+        for fit, name in ((1, "shared_slope"), (2, "free_shapes")):
             entry = by_key[key].get(name, {})
-            if "delta" not in entry or None in entry["delta"]:
-                continue
-            low, high = entry["delta"]
+            if "delta" in entry and None not in entry["delta"]:
+                drc_below += entry["delta"][0] < 0
+            low, high = deltas[key][fit]
             below += low < 0
             ours = math.log(
                 found.ec50_ratio_upper[g, fit] / found.ec50_ratio_lower[g, fit]
@@ -1681,9 +1780,9 @@ def delta_rows(
             if low > 0 and math.isfinite(ours) and ours > 0:
                 widths.append(math.log(high / low) / ours)
     rows.note(
-        "drc's delta intervals of the ratio beside the profile intervals",
-        "drc EDcomp(interval = 'delta')",
-        f"{below} with a lower end below 0; median width ratio on log scale {np.median(widths) if widths else math.nan:.2f}",
+        "delta intervals of the ratio beside the profile intervals",
+        "drc EDcomp(interval = 'delta'); the delta method from V",
+        f"drc's, on its own residual variance and t(n - p): {drc_below} with a lower end below 0; from V as given, on t(df): {below} with a lower end below 0, median width on the log scale {np.median(widths) if widths else math.nan:.2f} times the profile interval's ({len(widths)} intervals)",
     )
 
 
@@ -1756,6 +1855,7 @@ def main() -> int:
     ours: list[tuple[str, Any, int]] = []
     tasks: list[dict[str, Any]] = []
     drc_cases: list[dict[str, Any]] = []
+    deltas: dict[str, dict[int, tuple[float, float]]] = {}
     for i, (label, pair) in enumerate(pairs):
         found = compare_pair(pair, fold=3.0)
         task = pair_task(label, pair, SEED + 100 + i)
@@ -1780,6 +1880,11 @@ def main() -> int:
                 covariance.covariance[0],
             )
         )
+        doses = np.r_[np.asarray(sides[0].fits.doses), np.asarray(sides[1].fits.doses)]
+        deltas[task["key"]] = {
+            fit: delta_interval(found, 0, fit, doses, k1, covariance.covariance[0])
+            for fit in (1, 2)
+        }
     balanced = draw_pairs(np.random.default_rng(SEED + 2), 3, HALF_LOG, 3, 0.7)
     sides, covariance = pair_covariance(balanced)
     mlm_inputs = [
@@ -1838,10 +1943,11 @@ def main() -> int:
     drc_keys = {case["key"] for case in drc_cases}
     pair_ours = [entry for entry in ours if entry[0] in drc_keys]
     compare_drc(rows, pair_ours, r_output["drc"])
-    delta_rows(rows, pair_ours, r_output["drc"])
+    delta_rows(rows, pair_ours, r_output["drc"], deltas)
     monte_carlo_rows(rows, np.random.default_rng(SEED + 4))
     # Calibration.
     results = coverage_rows(rows, np.random.default_rng(SEED + 5))
+    size_rows(rows, np.random.default_rng(SEED + 8))
     shape_rows(rows, np.random.default_rng(SEED + 6), results[0.7])
     equivalence_rows(rows, np.random.default_rng(SEED + 7))
     print(

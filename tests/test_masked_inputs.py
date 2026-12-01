@@ -3948,17 +3948,9 @@ NOT_EXPORTED = {
         "the rows of the genes a cell type tested or fitted, named by feature id or "
         "symbol, which compare_potency looks up as the tables of a result do"
     ),
-    "cytepool.stats.potency.graphpad_terms": (
-        "the EC50, Hill slope and plateaus of Hill curves in GraphPad's form, which "
-        "compare_potency reports of its fits as ec50s does"
-    ),
-    "cytepool.stats.potency.hill_at_bounds": (
-        "the EC50s and slopes of Hill curves at their bounds, which compare_potency "
-        "flags in its fits as ec50s does"
-    ),
-    "cytepool.stats.potency.beyond_bends": (
-        "whether two doses lie beyond each bend of Hill curves, which compare_potency "
-        "reads of its fits as ec50s does"
+    "cytepool.stats.potency.hill_readings": (
+        "what the table 'ec50s' reads of Hill curves, which compare_potency reads of "
+        "its joint fits as ec50s does of each cell type's own"
     ),
     "cytepool.normalization.spike_threshold": _R_ODAF,
     "cytepool.normalization.relevant": _R_ODAF,

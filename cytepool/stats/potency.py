@@ -2781,39 +2781,58 @@ def ec50s(
     theta = np.full((n_genes, 4), np.nan)
     for g in np.flatnonzero(fitted):
         theta[g] = genes.theta[g]
-    ec50, hill_slope, bottom, top = graphpad_terms(kind, theta)
-    positive = fits.doses[fits.doses > 0.0]
+    readings = hill_readings(fits, kind, theta)
     with thread_limit(n_threads):
         lower, upper, thresholds = _ec50_intervals(
             fits, genes, kind, theta, fitted & with_intervals
         )
-    status = np.full(n_genes, NO_CURVE, dtype=object)
-    with np.errstate(invalid="ignore"):
-        status[fitted & (ec50 < positive[0])] = BELOW
-        status[fitted & (ec50 > fits.doses[-1])] = ABOVE
-        status[fitted & (ec50 >= positive[0]) & (ec50 <= fits.doses[-1])] = WITHIN
     return EC50s(
         model_set=fits.model_set,
         model=name,
         variance=fits.variance,
         intervals=with_intervals,
-        lowest_dose=float(positive[0]),
+        lowest_dose=float(fits.doses[fits.doses > 0.0][0]),
         top_dose=float(fits.doses[-1]),
-        ec50=read_only(ec50),
+        ec50=read_only(readings["ec50"]),
         ec50_lower=read_only(lower),
         ec50_upper=read_only(upper),
-        hill_slope=read_only(hill_slope),
-        bottom_plateau=read_only(bottom),
-        top_plateau=read_only(top),
-        status=read_only(status),
-        two_doses_beyond_each_bend=read_only(beyond_bends(ec50, hill_slope, positive)),
+        hill_slope=read_only(readings["hill_slope"]),
+        bottom_plateau=read_only(readings["bottom_plateau"]),
+        top_plateau=read_only(readings["top_plateau"]),
+        status=read_only(readings["status"]),
+        two_doses_beyond_each_bend=read_only(readings["two_doses_beyond_each_bend"]),
         best_model=read_only(np.asarray(fits.best == m)),
-        parameters_at_bounds=read_only(hill_at_bounds(fits, kind, theta)),
+        parameters_at_bounds=read_only(readings["parameters_at_bounds"]),
         threshold=read_only(thresholds),
     )
 
 
-def graphpad_terms(
+def hill_readings(
+    fits: DoseCurveFits, kind: int, theta: FloatArray
+) -> dict[str, np.ndarray]:
+    """What the table ``"ec50s"`` reads of Hill curves at the doses of ``fits``: each
+    curve's EC50, Hill slope and plateaus, where its EC50 lies (``status``), Sebaugh's
+    condition and the parameters at a bound of the set's fits, from ``theta``,
+    ``(n, 4)`` in the order of ``kind``'s parameters; a NaN row has no curve."""
+    ec50, hill_slope, bottom, top = _graphpad_terms(kind, theta)
+    positive = fits.doses[fits.doses > 0.0]
+    status = np.full(theta.shape[0], NO_CURVE, dtype=object)
+    with np.errstate(invalid="ignore"):
+        status[ec50 < positive[0]] = BELOW
+        status[ec50 > fits.doses[-1]] = ABOVE
+        status[(ec50 >= positive[0]) & (ec50 <= fits.doses[-1])] = WITHIN
+    return {
+        "ec50": ec50,
+        "hill_slope": hill_slope,
+        "bottom_plateau": bottom,
+        "top_plateau": top,
+        "status": status,
+        "two_doses_beyond_each_bend": _beyond_bends(ec50, hill_slope, positive),
+        "parameters_at_bounds": _hill_at_bounds(fits, kind, theta),
+    }
+
+
+def _graphpad_terms(
     kind: int, theta: FloatArray
 ) -> tuple[FloatArray, FloatArray, FloatArray, FloatArray]:
     """The EC50, Hill slope, Bottom and Top of Hill curves as GraphPad's Y = Bottom +
@@ -2834,7 +2853,7 @@ def graphpad_terms(
     return ec50, hill_slope, np.fmin(start, end), np.fmax(start, end)
 
 
-def hill_at_bounds(fits: DoseCurveFits, kind: int, theta: FloatArray) -> np.ndarray:
+def _hill_at_bounds(fits: DoseCurveFits, kind: int, theta: FloatArray) -> np.ndarray:
     """``"ec50"``, ``"hill_slope"`` or both, comma-separated, where a curve's EC50 or
     slope lies at a bound of the fit or within ``AT_BOUND`` of it, relative to the
     bound; empty for none and without a curve. Both parameters' bounds are 0 or
@@ -2858,7 +2877,7 @@ def hill_at_bounds(fits: DoseCurveFits, kind: int, theta: FloatArray) -> np.ndar
     )
 
 
-def beyond_bends(
+def _beyond_bends(
     ec50: FloatArray, hill_slope: FloatArray, positive: FloatArray
 ) -> np.ndarray:
     """Whether two positive doses or more lie strictly below each curve's lower bend

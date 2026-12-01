@@ -34,18 +34,28 @@ from cytepool._masked_arrays import read_only
 from cytepool.potency_comparisons import (
     FITS,
     _CellType,
+    _cell_types,
     _compare_curves,
+    _compare_values,
+    _constant_pair,
     _correlation_df,
     _Covariance,
     _cross_block,
     _equivalence_root,
     _fit_data,
-    _FitData,
+    _gene_ratios,
+    _grid_value,
     _group_design,
+    _hill_curves,
     _level_projection,
     _mean_operators,
+    _psi_bounds,
     _ratio_profile,
+    _refine,
+    _refine_starts,
     _residual_correlation,
+    _search_inputs,
+    _separate_starts,
     _shared_covariance,
     _shared_positions,
 )
@@ -66,37 +76,6 @@ def hill(x: np.ndarray, slope: float, ec50: float) -> np.ndarray:
     """The Hill fraction of change, 1 / (1 + (e / x)^s), 0 at dose 0."""
     positive = np.where(x > 0, x, 1.0)
     return np.where(x > 0, 1.0 / (1.0 + (ec50 / positive) ** slope), 0.0)
-
-
-def compare_values(
-    doses: tuple[np.ndarray, np.ndarray],
-    values: tuple[np.ndarray, np.ndarray],
-    samples: tuple[list[str], list[str]] | None = None,
-    fold: float | None = None,
-    n_threads: int | None = None,
-    groups: tuple[str, str] = ("cell_type_1", "cell_type_2"),
-    models: str = "ll4",
-) -> PotencyComparison:
-    """The comparison of two cell types' constant-variance curves of sample values,
-    samples x genes, with the covariance from the samples they share (by default,
-    every sample, matched by position)."""
-    if samples is None:
-        n = values[0].shape[0]
-        samples = ([f"s{i}" for i in range(n)], [f"s{i}" for i in range(n)])
-    ids = [f"gene_{g}" for g in range(values[0].shape[1])]
-    sides, found = [], []
-    for j in range(2):
-        fits = fit_dose_curves(doses[j], values[j], models=models)
-        sides.append(_CellType.of_fits(groups[j], fits, ids))
-        operators, projection, residuals = _mean_operators(
-            _group_design(doses[j], np.asarray(fits.doses)),
-            np.eye(fits.doses.size),
-            None,
-            values[j],
-        )
-        found.append(_FitData(samples[j], operators, projection, residuals))
-    covariance = _shared_covariance(sides, found)
-    return _compare_curves(sides, covariance, fold, n_threads, "ug/kg", "constant")
 
 
 def draw(
@@ -143,8 +122,8 @@ def test_a_shifted_curve_gives_its_ratio() -> None:
     # Noise of mean 0 in every dose group: the means lie on the curves exactly.
     y1 = 6.0 + 2.0 * hill(x, 1.5, 0.1) + np.tile([-0.2, 0.0, 0.2], 9)
     y2 = 4.0 + 2.0 * hill(x, 1.5, 0.3) + np.tile([0.05, -0.15, 0.1], 9)
-    found = compare_values((x, x), (y1[:, None], y2[:, None]))
-    assert np.all(found.objective[0] < 1e-12)
+    found = _compare_values((x, x), (y1[:, None], y2[:, None]))
+    assert np.all(found.weighted_sum_of_squares[0] < 1e-12)
     np.testing.assert_allclose(found.ec50_ratio[0], 1 / 3, rtol=1e-6)
     np.testing.assert_allclose(found.ec50[0, :, 0], 0.1, rtol=1e-6)
     np.testing.assert_allclose(found.ec50[0, :, 1], 0.3, rtol=1e-6)
@@ -165,18 +144,34 @@ def test_a_flat_gene_has_an_open_interval() -> None:
     x = np.repeat(np.asarray(HALF_LOG), 3)
     y1 = 6.0 + np.tile([-0.2, 0.0, 0.2], 9)
     y2 = 4.0 + np.tile([0.1, -0.2, 0.1], 9)
-    found = compare_values((x, x), (y1[:, None], y2[:, None]))
+    found = _compare_values((x, x), (y1[:, None], y2[:, None]))
     # Every ratio fits flat means alike: the profile is flat at 0.
     np.testing.assert_array_equal(found.ec50_ratio_lower[0], 0.0)
     np.testing.assert_array_equal(found.ec50_ratio_upper[0], np.inf)
     np.testing.assert_allclose(found.p_value[0], 1.0, atol=1e-9)
 
 
+def test_a_flat_gene_is_not_equivalent_at_any_fold() -> None:
+    # The open interval [0, inf) holds every ratio, so no margin within the ratios the
+    # EC50 bounds allow is passed, and a margin beyond them, where equivalence would
+    # hold by construction, is refused. At these doses the bounds allow ratios up to
+    # 150 / 0.0001 = 1.5e6.
+    x = np.repeat(np.asarray(HALF_LOG), 3)
+    y1 = 6.0 + np.tile([-0.2, 0.0, 0.2], 9)
+    y2 = 4.0 + np.tile([0.1, -0.2, 0.1], 9)
+    for fold in (3.0, 1e5, 1.4e6):
+        found = _compare_values((x, x), (y1[:, None], y2[:, None]), fold=fold)
+        assert np.all(found.ec50_ratio_upper[0] == np.inf)
+        assert np.all(found.equivalence_p_value[0] >= 0.5 - 1e-9), fold
+    with pytest.raises(ValueError, match="up to 1,500,000-fold either way"):
+        _compare_values((x, x), (y1[:, None], y2[:, None]), fold=1.6e6)
+
+
 def test_rising_and_falling_curves_do_not_share_a_shape() -> None:
     x = np.repeat(np.asarray(HALF_LOG), 3)
     y1 = 6.0 + 2.0 * hill(x, 1.5, 0.3) + np.tile([-0.1, 0.0, 0.1], 9)
     y2 = 6.0 - 2.0 * hill(x, 1.5, 0.3) + np.tile([0.1, -0.1, 0.0], 9)
-    found = compare_values((x, x), (y1[:, None], y2[:, None]))
+    found = _compare_values((x, x), (y1[:, None], y2[:, None]))
     # One change for both cell types cannot rise in one and fall in the other; one
     # slope with a change each can.
     assert found.shape_p_value[0, 0] < 1e-10
@@ -188,8 +183,8 @@ def test_rising_and_falling_curves_do_not_share_a_shape() -> None:
 def test_swapping_the_cell_types_inverts_the_ratio() -> None:
     rng = np.random.default_rng(1)
     x, y1, y2 = draw(rng, 3, 0.6, ratio=1 / 3)
-    ahead = compare_values((x, x), (y1, y2), fold=3.0)
-    behind = compare_values((x, x), (y2, y1), fold=3.0)
+    ahead = _compare_values((x, x), (y1, y2), fold=3.0)
+    behind = _compare_values((x, x), (y2, y1), fold=3.0)
     np.testing.assert_allclose(behind.ec50_ratio, 1.0 / ahead.ec50_ratio, rtol=1e-7)
     np.testing.assert_allclose(
         behind.ec50_ratio_lower, 1.0 / ahead.ec50_ratio_upper, rtol=1e-7
@@ -214,12 +209,12 @@ def test_a_cell_type_without_a_dose_group_keeps_its_own_bounds() -> None:
     x, y1, y2 = draw(rng, 2, 0.5)
     kept = x != 3.0  # cell type 2 lost its 3 ug/kg group
     samples = [f"s{i}" for i in range(x.size)]
-    ahead = compare_values(
+    ahead = _compare_values(
         (x, x[kept]),
         (y1, y2[kept]),
         ([*samples], [s for s, k in zip(samples, kept) if k]),
     )
-    behind = compare_values(
+    behind = _compare_values(
         (x[kept], x),
         (y2[kept], y1),
         ([s for s, k in zip(samples, kept) if k], [*samples]),
@@ -232,15 +227,44 @@ def test_a_cell_type_without_a_dose_group_keeps_its_own_bounds() -> None:
     np.testing.assert_allclose(behind.p_value, ahead.p_value, rtol=1e-6)
 
 
+def test_a_cell_type_without_its_top_dose_keeps_its_own_ec50_bounds() -> None:
+    # The second cell type lost its top dose, 30 ug/kg: its EC50s are bounded by 5 x 10
+    # = 50, not by the first cell type's 5 x 30. Its means rise as a power of dose,
+    # which a Hill curve fits best with its EC50 at that bound.
+    x = np.repeat(np.asarray(HALF_LOG), 3)
+    kept = x != 30.0
+    samples = [f"s{i}" for i in range(x.size)]
+    second = [s for s, k in zip(samples, kept, strict=True) if k]
+    y1 = 6.0 + 2.0 * hill(x, 1.5, 0.1) + np.tile([-0.05, 0.0, 0.05], 9)
+    y2 = (4.0 + 0.02 * x**2 + np.tile([0.05, -0.15, 0.1], 9) / 3)[kept]
+    found = _compare_values((x, x[kept]), (y1[:, None], y2[:, None]), (samples, second))
+    free = FITS.index("free_shapes")
+    assert found.ec50[0, free, 1] == pytest.approx(50.0, rel=1e-9)
+    assert "ec50" in found.parameters_at_bounds[0, free, 1]
+    # Both orientations: the same minima, and intervals inverted and swapped.
+    swapped = _compare_values(
+        (x[kept], x), (y2[:, None], y1[:, None]), (second, samples)
+    )
+    np.testing.assert_allclose(
+        swapped.weighted_sum_of_squares, found.weighted_sum_of_squares, rtol=1e-10
+    )
+    np.testing.assert_allclose(
+        swapped.ec50_ratio_lower, 1 / found.ec50_ratio_upper, rtol=1e-7
+    )
+    np.testing.assert_allclose(
+        swapped.ec50_ratio_upper, 1 / found.ec50_ratio_lower, rtol=1e-7
+    )
+
+
 def test_doses_scaled_and_values_shifted() -> None:
     rng = np.random.default_rng(3)
     x, y1, y2 = draw(rng, 2, 0.6)
-    base = compare_values((x, x), (y1, y2), fold=3.0)
-    scaled = compare_values((1000.0 * x, 1000.0 * x), (y1, y2), fold=3.0)
+    base = _compare_values((x, x), (y1, y2), fold=3.0)
+    scaled = _compare_values((1000.0 * x, 1000.0 * x), (y1, y2), fold=3.0)
     np.testing.assert_allclose(scaled.ec50, 1000.0 * base.ec50, rtol=1e-6)
     np.testing.assert_allclose(scaled.ec50_ratio, base.ec50_ratio, rtol=1e-6)
     np.testing.assert_allclose(scaled.p_value, base.p_value, rtol=1e-5)
-    shifted = compare_values((x, x), (y1 + 3.0, y2), fold=3.0)
+    shifted = _compare_values((x, x), (y1 + 3.0, y2), fold=3.0)
     np.testing.assert_allclose(
         shifted.bottom_plateau[:, :, 0], base.bottom_plateau[:, :, 0] + 3.0, rtol=1e-8
     )
@@ -257,7 +281,7 @@ def test_the_correlation_moves_the_interval_its_way() -> None:
     # and a negative one widens it.
     rng = np.random.default_rng(4)
     x, y1, y2 = draw(rng, 1, 0.0, ratio=1.0)
-    sides, base = prepared(x, y1, y2)
+    sides, base = _constant_pair((x, x), (y1, y2))
     operators = []
     for y, side in zip((y1, y2), sides, strict=True):
         found, _, _ = _mean_operators(
@@ -299,7 +323,7 @@ def test_the_interval_and_the_test_of_equal_potency_agree() -> None:
     # on each side of the estimate.
     rng = np.random.default_rng(5)
     x, y1, y2 = draw(rng, 12, 0.6, ratio=1.0, sd=(0.6, 0.6))
-    found = compare_values((x, x), (y1, y2))
+    found = _compare_values((x, x), (y1, y2))
     outside = (found.ec50_ratio_lower > 1.0) | (found.ec50_ratio_upper < 1.0)
     np.testing.assert_array_equal(outside, found.p_value < 0.05)
     assert outside.any() and not outside.all()
@@ -310,11 +334,11 @@ def test_equivalence_agrees_with_the_90_percent_interval(monkeypatch) -> None:
     # 90% interval lies within [1/3, 3], where the profile rises on each side.
     rng = np.random.default_rng(6)
     x, y1, y2 = draw(rng, 12, 0.6, ratio=2.0, sd=(0.5, 0.5))
-    found = compare_values((x, x), (y1, y2), fold=3.0)
+    found = _compare_values((x, x), (y1, y2), fold=3.0)
     import cytepool.potency_comparisons as module
 
     monkeypatch.setattr(module, "LEVEL", 0.90)
-    narrow = compare_values((x, x), (y1, y2), fold=3.0)
+    narrow = _compare_values((x, x), (y1, y2), fold=3.0)
     within = (narrow.ec50_ratio_lower >= 1 / 3) & (narrow.ec50_ratio_upper <= 3.0)
     np.testing.assert_array_equal(within, found.equivalence_p_value <= 0.05)
     assert within.any() and not within.all()
@@ -338,29 +362,10 @@ def test_equivalence_reads_the_smallest_deviance_of_the_null_region() -> None:
     )
 
 
-def prepared(x: np.ndarray, y1: np.ndarray, y2: np.ndarray) -> tuple[list, _Covariance]:
-    """Each cell type's curves of its values and the covariance of their means from
-    the samples, all shared."""
-    sides, found = [], []
-    names = [f"gene_{g}" for g in range(y1.shape[1])]
-    for j, y in enumerate((y1, y2)):
-        fits = fit_dose_curves(x, y, models="ll4")
-        sides.append(_CellType.of_fits(f"cell_type_{j + 1}", fits, names))
-        operators, projection, residuals = _mean_operators(
-            _group_design(x, np.asarray(fits.doses)), np.eye(fits.doses.size), None, y
-        )
-        found.append(
-            _FitData([f"s{i}" for i in range(x.size)], operators, projection, residuals)
-        )
-    return sides, _shared_covariance(sides, found)
-
-
 def test_a_fit_short_of_its_maximum_gets_no_interval() -> None:
-    from cytepool.potency_comparisons import _Search
-
     rng = np.random.default_rng(7)
     x, y1, y2 = draw(rng, 1, 0.5)
-    sides, covariance = prepared(x, y1, y2)
+    sides, covariance = _constant_pair((x, x), (y1, y2))
     found = _compare_curves(sides, covariance, None, None, "ug/kg", "constant")
     means = np.r_[sides[0].fits.means[0], sides[1].fits.means[0]]
     root = np.tril(np.linalg.inv(np.linalg.cholesky(covariance.covariance[0])))
@@ -368,10 +373,7 @@ def test_a_fit_short_of_its_maximum_gets_no_interval() -> None:
     whiten(root, means.reshape((18, 1)), z.reshape((18, 1)))
     u, inverse = np.zeros((18, 2)), np.zeros((2, 2))
     rest, total = _level_projection(9, root, z, u, inverse)
-    log_x, first, slopes, _, _, bounds, scan, n_logs, _ = _Search.of(sides, None).pair
-    from cytepool.potency_comparisons import _separate_starts
-
-    separate = _separate_starts(sides)[0]
+    log_x, first, slopes, _, _, bounds, scan, n_logs, _ = _search_inputs(sides, None)
     phi = np.array(
         [
             abs(found.hill_slope[0, 0, 0]),
@@ -382,59 +384,173 @@ def test_a_fit_short_of_its_maximum_gets_no_interval() -> None:
     )
     ends, equivalence = np.full(2, np.nan), np.full(2, np.nan)
     threshold = float(f_ppf(0.95, 1.0, float(found.df[0])))
-    best = float(found.objective[0, 0])
-    arguments = (
-        log_x,
-        first,
-        root,
-        z,
-        rest,
-        total,
-        u,
-        inverse,
-        slopes,
-        n_logs,
-        bounds,
-        scan,
-        separate,
-        phi,
-    )
+    best = float(found.weighted_sum_of_squares[0, 0])
+    gene = (log_x, first, root, z, rest, total, u, inverse, slopes, n_logs, bounds)
+    arguments = (0, gene, scan, phi)
     # The fit's objective reported 1 above its minimum: profiles beat it.
     _, short = _ratio_profile(
-        0, *arguments, best + 1.0, threshold, math.nan, ends, equivalence
+        *arguments, best + 1.0, threshold, math.nan, ends, equivalence
     )
     assert short
-    _, short = _ratio_profile(
-        0, *arguments, best, threshold, math.nan, ends, equivalence
-    )
+    _, short = _ratio_profile(*arguments, best, threshold, math.nan, ends, equivalence)
     assert not short
     np.testing.assert_allclose(
         ends, [found.ec50_ratio_lower[0, 0], found.ec50_ratio_upper[0, 0]], rtol=1e-9
     )
     missing = replace(
         found,
-        profile_short=read_only(np.array([[True, False, False]])),
+        interval_not_computed=read_only(np.array([[True, False, False]])),
         ec50_ratio_lower=read_only(
             np.where([[True, False, False]], np.nan, found.ec50_ratio_lower)
         ),
     )
     assert (
-        "intervals not computed 1 (the profile found a curve better than the fit)"
+        "1 without an interval (a profile found a curve better than the fit)"
         in repr(missing)
     )
     assert "interval not computed" in repr(missing)
+
+
+def test_a_profile_that_beats_the_fit_leaves_its_interval_and_test_out(
+    monkeypatch,
+) -> None:
+    # From a grid of 2 slopes and 3 EC50s, some fits stop short of their minimum and
+    # the profiles' denser grids find better curves: those rows keep their ratio and
+    # give no interval, test of equal potency or equivalence test.
+    import cytepool.stats._dose_curve_models as models
+
+    monkeypatch.setitem(models.GRID_SIZES, "slopes", 2)
+    monkeypatch.setitem(models.GRID_SIZES, "locations", 3)
+    rng = np.random.default_rng(101)
+    x, y1, y2 = draw(rng, 30, 0.5, ratio=1.0)
+    y2 = y2 * rng.uniform(0.5, 1.5, size=y2.shape[1])
+    found = _compare_values((x, x), (y1, y2), fold=3.0)
+    short = found.interval_not_computed
+    assert short.any()
+    for name in (
+        "ec50_ratio_lower",
+        "ec50_ratio_upper",
+        "p_value",
+        "equivalence_p_value",
+    ):
+        assert np.all(np.isnan(getattr(found, name)[short])), name
+        assert np.all(np.isfinite(getattr(found, name)[~short])), name
+    assert np.all(np.isfinite(found.ec50_ratio[short]))
+
+
+def test_grid_values_of_dependent_and_empty_columns() -> None:
+    # Q at a grid point from the projected columns' dot products, by hand: free columns
+    # w_1 and w_2 = 2 w_1 are dependent, so the better one alone fits, p_2^2 / g_2 = 4
+    # against p_1^2 / g_1 = 1; columns that are 0 fit nothing; nor does the shared
+    # shape's column w_1 + w_2 when it is 0.
+    from cytepool.potency_comparisons import _SHARED_SHAPE, _SHARED_SLOPE
+
+    assert _grid_value(_SHARED_SLOPE, 1.0, 4.0, 1.0, 4.0, 2.0, 10.0) == 6.0
+    assert _grid_value(_SHARED_SLOPE, 1.0, 1.0, 0.0, 0.0, 0.0, 5.0) == 5.0
+    assert _grid_value(_SHARED_SHAPE, 1.0, -1.0, 1.0, 1.0, -1.0, 5.0) == 5.0
+    # Independent columns: the least-squares fit of both, y'P y with P their projector.
+    assert _grid_value(_SHARED_SLOPE, 1.0, 2.0, 1.0, 1.0, 0.0, 10.0) == 5.0
+
+
+def test_the_search_passes_over_values_that_are_not_finite() -> None:
+    # Means that are not finite give no fit and no interval; a start that is not
+    # finite is passed over.
+    from cytepool.potency_comparisons import _SHARED_SLOPE
+
+    rng = np.random.default_rng(17)
+    x, y1, y2 = draw(rng, 1, 0.5)
+    sides, covariance = _constant_pair((x, x), (y1, y2))
+    root = np.tril(np.linalg.inv(np.linalg.cholesky(covariance.covariance[0])))
+    pair = _search_inputs(sides, 3.0)
+    separate = _separate_starts(sides)[0]
+    means = np.r_[sides[0].fits.means[0], sides[1].fits.means[0]]
+    broken = means.copy()
+    broken[0] = np.nan
+    phi, alpha = np.full((3, 4), np.nan), np.full((3, 4), np.nan)
+    values, converged = np.full(3, np.nan), np.ones(3, dtype=bool)
+    ends, zero = np.full((3, 2), np.nan), np.full(3, np.nan)
+    equivalence, short = np.full((3, 2), np.nan), np.zeros(3, dtype=bool)
+    outputs = (phi, alpha, values, converged, ends, zero, equivalence, short)
+    _gene_ratios(pair, root, broken, separate, 4.4, *outputs)
+    assert np.all(np.isinf(values)) and not converged.any()
+    assert np.all(np.isnan(phi)) and np.all(np.isnan(ends)) and np.all(np.isnan(zero))
+    # From a start that is not finite and the shared slope's own optimum, the
+    # refinement keeps the optimum.
+    found = _compare_values((x, x), (y1, y2))
+    best = np.array(
+        [
+            abs(found.hill_slope[0, 1, 0]),
+            abs(found.hill_slope[0, 1, 1]),
+            math.log(found.ec50[0, 1, 0]),
+            math.log(found.ec50[0, 1, 1]),
+        ]
+    )
+    log_x, first, _, _, _, bounds, _, _, _ = pair
+    z = root @ means
+    optima, optimum_values = np.full((2, 4), np.nan), np.full(2, np.inf)
+    value, _ = _refine_starts(
+        _SHARED_SLOPE,
+        False,
+        0.0,
+        np.array([np.full(4, np.nan), best]),
+        2,
+        log_x,
+        first,
+        root,
+        z,
+        bounds,
+        optima,
+        optimum_values,
+        np.zeros(4),
+    )
+    assert value == pytest.approx(found.weighted_sum_of_squares[0, 1], rel=1e-9)
+    assert np.isinf(optimum_values[1])
+
+
+def test_an_ec50_beyond_its_bound_lands_on_it() -> None:
+    # A slow rise whose true EC50, 1e-7, lies far below the lowest EC50 allowed, a
+    # hundredth of the lowest dose: the shared slope's fit holds both EC50s exactly at
+    # that bound, from a start just above it.
+    from cytepool.potency_comparisons import _SHARED_SLOPE
+
+    x = np.repeat(np.asarray(HALF_LOG), 3)
+    y1 = 6.0 + 3.0 * hill(x, 0.5, 1e-7) + np.tile([-0.05, 0.0, 0.05], 9)
+    y2 = 4.0 + 3.0 * hill(x, 0.5, 1e-7) + np.tile([0.05, -0.15, 0.1], 9) / 3
+    sides, covariance = _constant_pair((x, x), (y1[:, None], y2[:, None]))
+    root = np.tril(np.linalg.inv(np.linalg.cholesky(covariance.covariance[0])))
+    z = root @ np.r_[sides[0].fits.means[0], sides[1].fits.means[0]]
+    log_x, first, _, _, _, bounds, _, _, _ = _search_inputs(sides, None)
+    lower, upper = np.zeros(3), np.zeros(3)
+    _psi_bounds(_SHARED_SLOPE, False, 0.0, bounds, lower, upper)
+    assert math.exp(lower[1]) == pytest.approx(0.01 / 100)
+    psi = np.array([0.5, lower[1] + 1e-9, lower[2] + 1e-9])
+    _, converged = _refine(
+        _SHARED_SLOPE,
+        False,
+        0.0,
+        psi,
+        lower,
+        upper,
+        log_x,
+        first,
+        root,
+        z,
+        np.zeros(4),
+        np.zeros(4),
+    )
+    assert converged
+    assert psi[1] == lower[1] and psi[2] == lower[2]
 
 
 def test_a_fit_starts_from_the_fits_it_nests() -> None:
     # From a grid of one point on a flat stretch, far beyond the doses, the shared
     # slope stays there; the shared shape's optimum, which it nests, starts it below
     # the shared shape, as nesting requires.
-    from cytepool.potency_comparisons import _Search
     from cytepool.potency_comparisons import _SHARED_SLOPE, _fit_pair
 
     rng = np.random.default_rng(13)
     x, y1, y2 = draw(rng, 1, 0.5)
-    sides, covariance = prepared(x, y1, y2)
+    sides, covariance = _constant_pair((x, x), (y1, y2))
     found = _compare_curves(sides, covariance, None, None, "ug/kg", "constant")
     means = np.r_[sides[0].fits.means[0], sides[1].fits.means[0]]
     root = np.tril(np.linalg.inv(np.linalg.cholesky(covariance.covariance[0])))
@@ -442,7 +558,7 @@ def test_a_fit_starts_from_the_fits_it_nests() -> None:
     whiten(root, means.reshape((18, 1)), z.reshape((18, 1)))
     u, inverse = np.zeros((18, 2)), np.zeros((2, 2))
     rest, total = _level_projection(9, root, z, u, inverse)
-    log_x, first, slopes, _, _, bounds, _, _, _ = _Search.of(sides, None).pair
+    log_x, first, slopes, _, _, bounds, _, _, _ = _search_inputs(sides, None)
     far = np.array([bounds[3]])
     shape = np.array(
         [
@@ -471,10 +587,14 @@ def test_a_fit_starts_from_the_fits_it_nests() -> None:
     )
     nested, _ = _fit_pair(_SHARED_SLOPE, *arguments, shape, 1, phi, alpha)
     alone, _ = _fit_pair(_SHARED_SLOPE, *arguments, shape, 0, phi, alpha)
-    assert nested <= found.objective[0, 0] + 1e-9
-    assert alone > found.objective[0, 0] + 1.0
+    assert nested <= found.weighted_sum_of_squares[0, 0] + 1e-9
+    assert alone > found.weighted_sum_of_squares[0, 0] + 1.0
     # The order holds for the result's fits.
-    assert found.objective[0, 0] >= found.objective[0, 1] >= found.objective[0, 2]
+    assert (
+        found.weighted_sum_of_squares[0, 0]
+        >= found.weighted_sum_of_squares[0, 1]
+        >= found.weighted_sum_of_squares[0, 2]
+    )
 
 
 def test_the_fits_nest_from_a_coarse_grid(monkeypatch) -> None:
@@ -488,8 +608,8 @@ def test_the_fits_nest_from_a_coarse_grid(monkeypatch) -> None:
     rng = np.random.default_rng(101)
     x, y1, y2 = draw(rng, 30, 0.5, ratio=1.0)
     y2 = y2 * rng.uniform(0.5, 1.5, size=y2.shape[1])
-    found = compare_values((x, x), (y1, y2))
-    q = found.objective
+    found = _compare_values((x, x), (y1, y2))
+    q = found.weighted_sum_of_squares
     assert np.all(q[:, 1] <= q[:, 0] * (1 + 1e-10))
     assert np.all(q[:, 2] <= q[:, 1] * (1 + 1e-10))
     assert np.all(np.isfinite(found.shape_p_value[:, :2]))
@@ -497,34 +617,80 @@ def test_the_fits_nest_from_a_coarse_grid(monkeypatch) -> None:
 
 def test_parameters_at_bounds_and_ec50s_beyond_the_doses_are_flagged() -> None:
     x = np.repeat(np.asarray(HALF_LOG), 3)
-    noise = np.tile([-0.05, 0.0, 0.05], 9)
-    # A step between 0.3 and 1 ug/kg in the first cell type, and in the second a rise
-    # that only starts at the top dose, its EC50 beyond it.
-    y1 = 6.0 + 2.0 * (x >= 1.0) + noise
-    y2 = 4.0 + 2.0 * hill(x, 2.0, 60.0) + noise[::-1]
-    found = compare_values((x, x), (y1[:, None], y2[:, None]))
-    free = FITS.index("free")
+    # Noise of mean 0 in every dose group, correlated 0.19 between the cell types.
+    noise1 = np.tile([-0.05, 0.0, 0.05], 9)
+    noise2 = np.tile([0.05, -0.15, 0.1], 9) / 3
+    # Gene 0: a step between 0.3 and 1 ug/kg in the first cell type, and in the second
+    # a rise that only starts at the top dose, its EC50 beyond it. Gene 1: steps in
+    # both, between 0.1 and 0.3 and between 0.3 and 1 ug/kg.
+    y1 = (
+        np.column_stack([6.0 + 2.0 * (x >= 1.0), 6.0 + 2.0 * (x >= 0.3)])
+        + noise1[:, None]
+    )
+    y2 = (
+        np.column_stack([4.0 + 2.0 * hill(x, 2.0, 60.0), 4.0 + 2.0 * (x >= 1.0)])
+        + noise2[:, None]
+    )
+    found = _compare_values((x, x), (y1, y2))
+    assert found.not_compared_reason.tolist() == ["", ""]
+    free = FITS.index("free_shapes")
     assert "hill_slope" in found.parameters_at_bounds[0, free, 0]
     assert found.ec50_status[0, free, 1] == "above the top dose"
+    assert found.ec50[0, free, 1] == pytest.approx(60.0, rel=0.01)
     table = found.table()
-    row = table.filter(np.asarray(table["fit"].tolist()) == "free")
+    row = table.filter(np.asarray(table["fit"].tolist()) == "free_shapes")
     assert "hill_slope (cell_type_1)" in row["parameters_at_bounds"][0]
     assert not bool(row["ec50s_within_the_doses"][0])
+    # One slope for both cell types, at its bound, is named once.
+    assert table["parameters_at_bounds"][3] == "hill_slope (shared)"
     curves = found.table("curves")
+    assert curves["fit"].tolist()[:6] == [f for f in FITS for _ in range(2)]
     assert curves["ec50_status"].tolist()[5] == "above the top dose"
+
+
+def test_an_ec50_below_the_lowest_dose_is_reported_there() -> None:
+    # The first cell type's change is complete by the lowest dose: its EC50 lies at a
+    # thirtieth of it, below the lowest positive dose, not below the vehicle's 0.
+    x = np.repeat(np.asarray(HALF_LOG), 3)
+    y1 = 6.0 + 2.0 * hill(x, 1.5, 0.01 / 30) + np.tile([-0.05, 0.0, 0.05], 9)
+    y2 = 4.0 + 2.0 * hill(x, 1.5, 0.3) + np.tile([0.05, -0.15, 0.1], 9) / 3
+    found = _compare_values((x, x), (y1[:, None], y2[:, None]))
+    free = FITS.index("free_shapes")
+    assert found.ec50[0, free, 0] < 0.01
+    assert found.ec50_status[0, free, 0] == "below the lowest dose"
+
+
+def test_sebaughs_condition_counts_positive_doses_only() -> None:
+    # Slope 1.5 puts the bends at EC50 / 4.6805^(1/1.5) and EC50 x 2.798. EC50 0.06:
+    # the lower bend at 0.0214 has one positive dose below it, 0.01, so the condition
+    # fails, which counting the vehicle's 0 would pass. EC50 0.3: 0.01, 0.03 and 0.1
+    # below 0.107, and 1, 3, 10 and 30 above 0.839, so it holds.
+    x = np.repeat(np.asarray(HALF_LOG), 3)
+    y1 = 6.0 + 2.0 * hill(x, 1.5, 0.06) + np.tile([-0.05, 0.0, 0.05], 9)
+    y2 = 4.0 + 2.0 * hill(x, 1.5, 0.3) + np.tile([0.05, -0.15, 0.1], 9) / 3
+    found = _compare_values((x, x), (y1[:, None], y2[:, None]))
+    free = FITS.index("free_shapes")
+    np.testing.assert_allclose(found.ec50[0, free], [0.06, 0.3], rtol=1e-6)
+    assert not found.two_doses_beyond_each_bend[0, free, 0]
+    assert found.two_doses_beyond_each_bend[0, free, 1]
 
 
 def test_a_gene_without_a_hill_curve_in_one_cell_type_gets_nan_rows() -> None:
     rng = np.random.default_rng(8)
     x, y1, y2 = draw(rng, 2, 0.5)
     y2[:, 1] = 5.0  # values that do not vary: no curve
-    found = compare_values((x, x), (y1, y2))
-    assert found.not_compared[1].startswith(
+    found = _compare_values((x, x), (y1, y2))
+    assert found.not_compared_reason[1].startswith(
         "its ll4 curve was not fitted in 'cell_type_2'"
     )
     assert np.all(np.isnan(found.ec50_ratio[1])) and np.all(np.isnan(found.p_value[1]))
     assert np.all(np.isfinite(found.ec50_ratio[0]))
     assert "not compared: 1 gene" in repr(found)
+    # Only the cell type without a Hill curve has none; the other was not compared.
+    assert found.ec50_status[1].tolist() == [["not compared", "no curve"]] * 3
+    reason = found.not_compared_reason[1]
+    assert found.table()["not_compared_reason"].tolist() == [""] * 3 + [reason] * 3
+    assert found.table("curves")["not_compared_reason"].tolist()[6:] == [reason] * 6
 
 
 def test_degrees_of_freedom_read_tau_where_samples_are_shared() -> None:
@@ -534,7 +700,7 @@ def test_degrees_of_freedom_read_tau_where_samples_are_shared() -> None:
     # Cell type 2 lacks one sample of each of the vehicle, 0.01 and 0.03 ug/kg.
     keep = np.ones(x.size, dtype=bool)
     keep[[0, 3, 6]] = False
-    found = compare_values(
+    found = _compare_values(
         (x, x[keep]), (y1, y2[keep]), (samples, [s for s, k in zip(samples, keep) if k])
     )
     # By hand over dose groups: n_12 (1 - 1/n_1 - 1/n_2 + n_12 / (n_1 n_2)): 3 groups
@@ -543,7 +709,7 @@ def test_degrees_of_freedom_read_tau_where_samples_are_shared() -> None:
     assert found.df[0] == pytest.approx(15.0)  # below cell type 1's 18
     assert "on 15 degrees of freedom" in repr(found)
     # One shared sample, alone in no group: tau = (1 - 1/3)(1 - 1/3) = 4/9.
-    only = compare_values(
+    only = _compare_values(
         (x, x),
         (y1, y2),
         (samples, [s if i == 4 else f"other{i}" for i, s in enumerate(samples)]),
@@ -552,13 +718,13 @@ def test_degrees_of_freedom_read_tau_where_samples_are_shared() -> None:
     assert only.df[0] == pytest.approx(4 / 9, rel=EXACT)
     assert abs(only.residual_correlation[0]) == pytest.approx(1.0)
     # Disjoint samples: no correlation, the smaller of the two cell types' df.
-    apart = compare_values(
+    apart = _compare_values(
         (x, x), (y1, y2), (samples, [f"other{i}" for i in range(x.size)])
     )
     assert apart.n_shared_samples == 0 and np.isnan(apart.residual_correlation[0])
     assert apart.df[0] == 18.0
     # Disjoint samples, cell type 2 short of 3: the smaller of 18 and 15.
-    fewer = compare_values(
+    fewer = _compare_values(
         (x, x[keep]),
         (y1, y2[keep]),
         (samples, [f"other{i}" for i in range(int(keep.sum()))]),
@@ -576,14 +742,14 @@ def test_a_shared_sample_alone_in_its_dose_group_leaves_no_correlation() -> None
     top = int(np.flatnonzero(x == x.max())[0])
     first = [f"a{i}" for i in range(x.size)]
     second = [first[i] if i == top else f"b{i}" for i in range(x.size)]
-    found = compare_values((x, x), (y1, y2), (first, second))
+    found = _compare_values((x, x), (y1, y2), (first, second))
     assert found.n_shared_samples == 1
     # By hand: n_12 (1 - 1/n_1 - 1/n_2 + n_12 / (n_1 n_2)) = 1 (1 - 1 - 1 + 1) = 0, and
     # the sample's residuals are 0 in both cell types.
     assert np.all(found.correlation_df == 0.0)
     assert np.all(np.isnan(found.residual_correlation))
     assert (
-        found.not_compared.tolist()
+        found.not_compared_reason.tolist()
         == [
             "its residuals over the shared samples leave no degrees of freedom for the "
             "correlation between the cell types"
@@ -601,7 +767,7 @@ def test_a_covariance_that_is_not_positive_definite_is_not_compared() -> None:
     # its own covariance, a correlation of exactly 1: its stacked covariance is
     # singular, while the second gene's is not.
     y2[:, 0] = y1[:, 0]
-    sides, covariance = prepared(x, y1, y2)
+    sides, covariance = _constant_pair((x, x), (y1, y2))
     k1 = sides[0].fits.doses.size
     blocks = covariance.covariance.copy()
     own = blocks[0, :k1, :k1].copy()
@@ -610,19 +776,54 @@ def test_a_covariance_that_is_not_positive_definite_is_not_compared() -> None:
     blocks[0, k1:, k1:] = own
     singular = replace(covariance, covariance=blocks)
     found = _compare_curves(sides, singular, None, 1, "ug/kg", "constant")
-    assert found.not_compared.tolist() == [
-        "the covariance of the two cell types' means is not positive definite, as a "
-        "correlation of 1 between them makes it",
-        "",
-    ]
+    assert found.not_compared_reason.tolist() == [SINGULAR, ""]
     assert np.all(np.isnan(found.ec50_ratio[0])) and np.all(np.isnan(found.p_value[0]))
     assert np.all(np.isfinite(found.ec50_ratio[1]))
+
+
+SINGULAR = (
+    "the covariance of the two cell types' means is singular to rounding, as a "
+    "correlation of 1 or -1 between their residuals makes it"
+)
+
+
+def test_proportional_residuals_are_not_compared() -> None:
+    # The second cell type's values a multiple of the first's, every sample shared:
+    # their residuals correlate 1, and the stacked covariance is singular in exact
+    # arithmetic, which Cholesky's factor passes by rounding for some draws. The
+    # negative multiple correlates -1. The third gene's residuals are independent.
+    for seed in range(6):
+        rng = np.random.default_rng(seed)
+        x, y1, y2 = draw(rng, 3, 0.5)
+        y2[:, 0] = 1.0 + 1.7 * y1[:, 0]
+        y2[:, 1] = 9.0 - 0.6 * y1[:, 1]
+        found = _compare_values((x, x), (y1, y2))
+        assert found.not_compared_reason.tolist() == [SINGULAR, SINGULAR, ""], seed
+        assert np.all(np.isnan(found.ec50_ratio[:2]))
+        assert np.all(np.isnan(found.residual_correlation[:2]))
+        assert np.all(np.isfinite(found.ec50_ratio[2]))
+
+
+def test_values_without_spread_in_a_cell_type_are_not_compared() -> None:
+    # The second cell type's values lie on their dose-group means: the variance of its
+    # means is 0 to rounding, with or without shared samples.
+    x = np.repeat(np.asarray(HALF_LOG), 3)
+    y1 = 6.0 + 2.0 * hill(x, 1.5, 0.1) + np.tile([-0.2, 0.0, 0.2], 9)
+    y2 = 4.0 + 2.0 * hill(x, 1.5, 0.3)
+    samples = [f"s{i}" for i in range(x.size)]
+    for second in (samples, [f"t{i}" for i in range(x.size)]):
+        found = _compare_values((x, x), (y1[:, None], y2[:, None]), (samples, second))
+        assert found.not_compared_reason.tolist() == [
+            "its values in 'cell_type_2' do not vary within dose groups, so the "
+            "variance of its means there is 0 to rounding"
+        ]
+        assert np.all(np.isnan(found.ec50_ratio))
 
 
 def test_benjamini_hochberg_within_each_fit() -> None:
     rng = np.random.default_rng(10)
     x, y1, y2 = draw(rng, 6, 0.5, ratio=1.0, sd=(0.6, 0.6))
-    found = compare_values((x, x), (y1, y2), fold=3.0)
+    found = _compare_values((x, x), (y1, y2), fold=3.0)
     for fit in range(3):
         np.testing.assert_allclose(
             found.adjusted_p_value[:, fit],
@@ -639,10 +840,10 @@ def test_benjamini_hochberg_within_each_fit() -> None:
 def test_genes_order_and_threads_do_not_change_a_gene() -> None:
     rng = np.random.default_rng(11)
     x, y1, y2 = draw(rng, 5, 0.6)
-    one = compare_values((x, x), (y1, y2), fold=3.0, n_threads=1)
-    four = compare_values((x, x), (y1, y2), fold=3.0, n_threads=4)
+    one = _compare_values((x, x), (y1, y2), fold=3.0, n_threads=1)
+    four = _compare_values((x, x), (y1, y2), fold=3.0, n_threads=4)
     for name in (
-        "objective",
+        "weighted_sum_of_squares",
         "ec50_ratio",
         "ec50_ratio_lower",
         "ec50_ratio_upper",
@@ -651,9 +852,9 @@ def test_genes_order_and_threads_do_not_change_a_gene() -> None:
     ):
         np.testing.assert_array_equal(getattr(one, name), getattr(four, name))
     order = [4, 2, 0, 3, 1]
-    reordered = compare_values((x, x), (y1[:, order], y2[:, order]), fold=3.0)
+    reordered = _compare_values((x, x), (y1[:, order], y2[:, order]), fold=3.0)
     for name in (
-        "objective",
+        "weighted_sum_of_squares",
         "ec50_ratio",
         "ec50_ratio_lower",
         "p_value",
@@ -668,19 +869,12 @@ def test_infinite_degrees_of_freedom_give_the_limit_of_large_ones() -> None:
     rng = np.random.default_rng(12)
     x, y1, y2 = draw(rng, 1, 0.0)
     samples = ([f"s{i}" for i in range(x.size)], [f"t{i}" for i in range(x.size)])
-    sides, found = [], []
-    for j, y in enumerate((y1, y2)):
-        fits = fit_dose_curves(x, y, models="ll4")
-        sides.append(_CellType.of_fits(f"c{j}", fits, ["g"]))
-        operators, projection, residuals = _mean_operators(
-            _group_design(x, np.asarray(fits.doses)), np.eye(9), None, y
-        )
-        found.append(_FitData(samples[j], operators, projection, residuals))
+    sides, base = _constant_pair((x, x), (y1, y2), samples)
     results = []
     for df in (np.inf, 1e12):
         for side in sides:
             side.fits = replace(side.fits, df=read_only(np.array([df])))
-        covariance = _shared_covariance(sides, found)
+        covariance = base
         results.append(
             _compare_curves(sides, covariance, 3.0, None, "ug/kg", "moderated")
         )
@@ -706,25 +900,8 @@ def test_the_covariance_matches_rs_multivariate_linear_model() -> None:
         doses = np.array([float(d) for d in case["group"]])
         y1 = np.array(case["y1"])[:, None]
         y2 = np.array(case["y2"])[:, None]
-        sides, found = [], []
-        for j, y in enumerate((y1, y2)):
-            fits = fit_dose_curves(doses, y, models="ll4")
-            sides.append(_CellType.of_fits(f"c{j}", fits, ["g"]))
-            operators, projection, residuals = _mean_operators(
-                _group_design(doses, np.asarray(fits.doses)),
-                np.eye(fits.doses.size),
-                None,
-                y,
-            )
-            found.append(
-                _FitData(
-                    [f"s{i}" for i in range(doses.size)],
-                    operators,
-                    projection,
-                    residuals,
-                )
-            )
-        ours = _shared_covariance(sides, found).covariance[0]
+        _, covariance = _constant_pair((doses, doses), (y1, y2))
+        ours = covariance.covariance[0]
         theirs = np.array(case["covariance"])
         assert np.max(np.abs(ours - theirs)) <= EXACT * np.max(np.abs(theirs))
 
@@ -882,6 +1059,12 @@ def results(cube: Cube) -> dict:
     return out
 
 
+def all_genes(result, group: str) -> _CellType:
+    """A cell type of a result with every gene of its curves compared, in order."""
+    fits, curves, name = _hill_curves(result, group)
+    return _CellType(group, fits, curves, name, np.arange(len(curves)))
+
+
 def genes_in_both(result) -> list[str]:
     first = result.table("cell_type_1", "curves")["feature_id"].tolist()
     second = set(result.table("cell_type_2", "curves")["feature_id"].tolist())
@@ -891,8 +1074,7 @@ def genes_in_both(result) -> list[str]:
 @pytest.mark.parametrize("variance", ["constant", "weighted", "moderated"])
 def test_the_operators_give_each_cell_types_curve_data(results, variance) -> None:
     result = results[variance]
-    side = _CellType.of(result, "cell_type_1")
-    side.rows = np.arange(len(side.features))
+    side = all_genes(result, "cell_type_1")
     found = _fit_data(result, side)
     fit = result.fit("cell_type_1")
     weights = fit.weights
@@ -925,8 +1107,7 @@ def test_the_operators_with_a_design_term_and_sample_weights(cube: Cube) -> None
             groups=["cell_type_1"],
             **options,
         )
-        side = _CellType.of(result, "cell_type_1")
-        side.rows = np.arange(len(side.features))
+        side = all_genes(result, "cell_type_1")
         found = _fit_data(result, side)
         fit = result.fit("cell_type_1")
         # limma-trend without prior weights fits the values unweighted.
@@ -952,12 +1133,8 @@ def test_the_moderated_cross_block_uses_the_moderated_variance(results) -> None:
     # correlation times that of the operators, whatever the variances, when the
     # diagonal and cross blocks read the same ones.
     result = results["moderated"]
-    sides = [_CellType.of(result, group) for group in ("cell_type_1", "cell_type_2")]
     genes = genes_in_both(result)[:6]
-    for side in sides:
-        side.rows = np.array(
-            [side.features["feature_id"].tolist().index(g) for g in genes]
-        )
+    sides = _cell_types(result, ("cell_type_1", "cell_type_2"), genes)
     found = [_fit_data(result, side) for side in sides]
     covariance = _shared_covariance(sides, found)
     shared1, shared2 = _shared_positions(found[0].samples, found[1].samples)
@@ -976,19 +1153,31 @@ def test_the_moderated_cross_block_uses_the_moderated_variance(results) -> None:
 
 
 def test_compare_potency_runs_in_each_mode_with_shared_samples(results) -> None:
+    # Genes asked for out of the fits' order keep their values, weights and curve
+    # data together in each mode.
+    pair = ["cell_type_1", "cell_type_2"]
     for variance, result in results.items():
         genes = genes_in_both(result)[:3]
-        found = compare_potency(result, ["cell_type_1", "cell_type_2"], genes=genes)
+        found = compare_potency(result, pair, genes=genes)
         assert found.variance == variance
         assert found.n_shared_samples == 27
         assert found.feature_ids.tolist() == genes
         assert np.all(np.isfinite(found.residual_correlation))
         assert np.all(found.df <= 18.0)
+        backward = compare_potency(result, pair, genes=genes[::-1])
+        for name in (
+            "ec50_ratio",
+            "ec50_ratio_lower",
+            "ec50_ratio_upper",
+            "p_value",
+            "residual_correlation",
+        ):
+            np.testing.assert_array_equal(
+                getattr(backward, name), getattr(found, name)[::-1], err_msg=variance
+            )
 
 
 def test_dosefindings_sigmoid_emax_curves_give_the_same_hill_fits() -> None:
-    from cytepool.potency_comparisons import _Search
-
     rng = np.random.default_rng(16)
     x, y1, y2 = draw(rng, 8, 0.5)
     # The sigmoid Emax model orders its parameters (EC50, slope), the log-logistic
@@ -1001,14 +1190,14 @@ def test_dosefindings_sigmoid_emax_curves_give_the_same_hill_fits() -> None:
         )
         for j, y in enumerate((y1, y2))
     ]
-    _, _, slopes, logs1, logs2, bounds, _, _, _ = _Search.of(sides, None).pair
+    _, _, slopes, logs1, logs2, bounds, _, _, _ = _search_inputs(sides, None)
     assert bounds[:2].tolist() == [0.5, 10.0]
     assert slopes.min() >= 0.5 and slopes.max() <= 10.0
     for logs in (logs1, logs2):
         assert math.exp(logs.min()) == pytest.approx(1e-4)
         assert math.exp(logs.max()) == pytest.approx(150.0)
-    first = compare_values((x, x), (y1, y2))
-    second = compare_values((x, x), (y1, y2), models="dosefinding")
+    first = _compare_values((x, x), (y1, y2))
+    second = _compare_values((x, x), (y1, y2), models="dosefinding")
     assert (second.model, second.model_set) == ("sigmoid_emax", "dosefinding")
     # Where no parameter reaches a bound of either set, both find the same Hill fits.
     checked = 0
@@ -1019,8 +1208,8 @@ def test_dosefindings_sigmoid_emax_curves_give_the_same_hill_fits() -> None:
             ).any()
             if at_bounds or np.any(np.abs(first.hill_slope[g, fit]) > 9.0):
                 continue
-            assert second.objective[g, fit] == pytest.approx(
-                first.objective[g, fit], rel=1e-8
+            assert second.weighted_sum_of_squares[g, fit] == pytest.approx(
+                first.weighted_sum_of_squares[g, fit], rel=1e-8
             )
             assert second.ec50_ratio[g, fit] == pytest.approx(
                 first.ec50_ratio[g, fit], rel=CLOSE
@@ -1073,7 +1262,7 @@ def test_no_shared_samples_gives_each_cell_types_own_fit(cube: Cube) -> None:
     assert np.all(np.isnan(found.residual_correlation))
     assert "0 shared samples" in repr(found)
     assert "residual correlation" not in repr(found)
-    free = FITS.index("free")
+    free = FITS.index("free_shapes")
     for j, table in enumerate(tables):
         rows = [table["feature_id"].tolist().index(g) for g in genes]
         np.testing.assert_allclose(
@@ -1112,8 +1301,25 @@ def test_compare_potency_on_the_tcdd_fixture() -> None:
     cube = tcdd_cube()
     groups = theirs["groups"]
     result = dose_response(
-        cube, Design(cube.samples, "~ 1"), dose=AXIS, models="ll4", groups=groups
+        cube,
+        Design(cube.samples, "~ 1"),
+        dose=AXIS,
+        models="ll4",
+        groups=[*groups, "Macrophage"],
     )
+    # Lama3's free shapes between central hepatocytes and macrophages: the profile
+    # reaches the same interval in both orientations only from the macrophages'
+    # curve a step at each of their doses, a basin narrower than any grid's step.
+    pair = [groups[0], "Macrophage"]
+    ahead = compare_potency(result, pair, genes="Lama3")
+    behind = compare_potency(result, pair[::-1], genes="Lama3")
+    np.testing.assert_allclose(
+        behind.ec50_ratio_upper, 1.0 / ahead.ec50_ratio_lower, rtol=1e-7
+    )
+    np.testing.assert_allclose(
+        behind.ec50_ratio_lower, 1.0 / ahead.ec50_ratio_upper, rtol=1e-7
+    )
+    np.testing.assert_allclose(behind.p_value, ahead.p_value, rtol=1e-6)
     symbols = [case["symbol"] for case in theirs["cases"]]
     found = compare_potency(result, groups, genes=symbols, equivalence_fold=3.0)
     # Genes named by symbol keep their symbols in both tables.
@@ -1123,7 +1329,9 @@ def test_compare_potency_on_the_tcdd_fixture() -> None:
     ]
     for g, case in enumerate(theirs["cases"]):
         for fit, entry in enumerate(case["scipy"]["fits"]):
-            assert found.objective[g, fit] <= entry["objective"] * (1 + 1e-8)
+            assert found.weighted_sum_of_squares[g, fit] <= entry["objective"] * (
+                1 + 1e-8
+            )
             for side, end in enumerate(entry["ends"]):
                 ours = (found.ec50_ratio_lower, found.ec50_ratio_upper)[side][g, fit]
                 if end in (0.0, math.inf):
@@ -1163,12 +1371,16 @@ def test_intervals_and_tests_match_scipy() -> None:
     assert len(cases) >= 8
     for case in cases:
         doses, values, samples = pair_of(case)
-        found = compare_values(doses, values, samples, fold=3.0)
+        found = _compare_values(doses, values, samples, fold=3.0)
         theirs = case["scipy"]
         assert found.df[0] == pytest.approx(theirs["df"], rel=EXACT)
         for fit, entry in enumerate(theirs["fits"]):
-            assert found.objective[0, fit] <= entry["objective"] * (1 + 1e-8)
-            assert found.objective[0, fit] >= entry["objective"] * (1 - 1e-8)
+            assert found.weighted_sum_of_squares[0, fit] <= entry["objective"] * (
+                1 + 1e-8
+            )
+            assert found.weighted_sum_of_squares[0, fit] >= entry["objective"] * (
+                1 - 1e-8
+            )
             for side, end in enumerate(entry["ends"]):
                 ours = (found.ec50_ratio_lower, found.ec50_ratio_upper)[side][0, fit]
                 if end in (0.0, math.inf):
@@ -1204,13 +1416,13 @@ def test_joint_fits_match_drc() -> None:
     agreed = 0
     for case in reference("drc.json")["cases"]:
         doses, ys, samples = pair_of(values[case["key"]])
-        found = compare_values(doses, ys, samples)
+        found = _compare_values(doses, ys, samples)
         threshold = float(f_ppf(0.95, 1.0, float(found.df[0])))
         for fit, name in enumerate(FITS):
             theirs = case["drc"].get(name, {})
             if "objective" not in theirs:
                 continue
-            ours = float(found.objective[0, fit])
+            ours = float(found.weighted_sum_of_squares[0, fit])
             gap = theirs["objective"] - ours
             # drc may stop above the minimum, never below it.
             assert gap >= -1e-8 * max(ours, 1.0)
@@ -1249,19 +1461,37 @@ def test_arguments_are_refused(results, cube: Cube) -> None:
     with pytest.raises(TypeError, match="groups must be a list of two cell types"):
         compare_potency(result, "cell_type_1", genes=gene)
     with pytest.raises(TypeError, match="groups must be a list of two cell types"):
+        compare_potency(result, ["cell_type_1", 2], genes=gene)
+    with pytest.raises(ValueError, match="groups names 1 cell type; compare_potency"):
         compare_potency(result, ["cell_type_1"], genes=gene)
+    with pytest.raises(ValueError, match="groups names 3 cell types; compare_potency"):
+        compare_potency(result, [*pair, "cell_type_1"], genes=gene)
     with pytest.raises(ValueError, match="names 'cell_type_1' twice"):
         compare_potency(result, ["cell_type_1", "cell_type_1"], genes=gene)
     with pytest.raises(KeyError, match="no cell type 'Kupffer' was checked"):
         compare_potency(result, ["cell_type_1", "Kupffer"], genes=gene)
-    with pytest.raises(ValueError, match="genes is empty"):
-        compare_potency(result, pair, genes=[])
+    # Genes are named, never every gene of each cell type paired by position.
+    for named in (None, 3, {gene}, {gene: 1}):
+        with pytest.raises(TypeError, match="genes must be a feature id or symbol"):
+            compare_potency(result, pair, genes=named)
+    with pytest.raises(TypeError, match="genes must be feature ids or symbols"):
+        compare_potency(result, pair, genes=[gene, 3])
+    for empty in ([], np.array([], dtype=str)):
+        with pytest.raises(ValueError, match="genes is empty"):
+            compare_potency(result, pair, genes=empty)
     with pytest.raises(ValueError, match="more than once"):
         compare_potency(result, pair, genes=[gene, gene])
-    with pytest.raises(KeyError, match="was not fitted in 'cell_type_1'"):
-        compare_potency(result, pair, genes=["no_such_gene"])
-    with pytest.raises(TypeError, match="genes must be"):
-        compare_potency(result, pair, genes=3)
+    # Every gene without curves, in each cell type, in one message.
+    first = set(result.table("cell_type_1", "curves")["feature_id"].tolist())
+    second = set(result.table("cell_type_2", "curves")["feature_id"].tolist())
+    only_second = sorted(second - first)[:2]
+    assert only_second
+    with pytest.raises(KeyError) as refused:
+        compare_potency(result, pair, genes=[gene, "no_such", *only_second])
+    message = str(refused.value)
+    assert "genes without curves in a cell type" in message
+    assert all(name in message for name in ["no_such", *only_second])
+    assert "in 'cell_type_2'" in message and "'no_such' in 'cell_type_2'" in message
     with pytest.raises(TypeError, match="equivalence_fold must be a real number"):
         compare_potency(result, pair, genes=gene, equivalence_fold="3")
     with pytest.raises(TypeError, match="equivalence_fold must be a real number"):
@@ -1269,6 +1499,8 @@ def test_arguments_are_refused(results, cube: Cube) -> None:
     for fold in (1.0, 0.5, math.inf, math.nan):
         with pytest.raises(ValueError, match="finite and above 1"):
             compare_potency(result, pair, genes=gene, equivalence_fold=fold)
+    with pytest.raises(ValueError, match="beyond the EC50 ratios"):
+        compare_potency(result, pair, genes=gene, equivalence_fold=1e9)
     design = Design(cube.samples, "~ 1")
     plain = dose_response(cube, design, dose=AXIS, groups=pair)
     with pytest.raises(ValueError, match="without models"):
@@ -1276,17 +1508,18 @@ def test_arguments_are_refused(results, cube: Cube) -> None:
     epa = dose_response(cube, design, dose=AXIS, models="epa", groups=pair)
     with pytest.raises(ValueError, match="can put its EC50 at 0"):
         compare_potency(epa, pair, genes=gene)
-    limma = dose_response(
-        cube,
-        design,
-        dose=AXIS,
-        models="ll4",
-        variance="weighted",
-        groups=pair,
-        contrast_standard_errors="limma",
-    )
-    with pytest.raises(ValueError, match="approximate standard errors"):
-        compare_potency(limma, pair, genes=gene)
+    for variance in ("weighted", "moderated"):
+        limma = dose_response(
+            cube,
+            design,
+            dose=AXIS,
+            models="ll4",
+            variance=variance,
+            groups=pair,
+            contrast_standard_errors="limma",
+        )
+        with pytest.raises(ValueError, match="approximate standard errors"):
+            compare_potency(limma, pair, genes=gene)
     rules = dose_response(cube, design, dose=AXIS, rules="ntp_2018", groups=pair)
     with pytest.raises(ValueError, match="ran rules='ntp_2018'"):
         compare_potency(rules, pair, genes=gene)
@@ -1295,6 +1528,31 @@ def test_arguments_are_refused(results, cube: Cube) -> None:
     )
     with pytest.raises(ValueError, match="compares the curves of a cube's genes"):
         compare_potency(composition, pair, genes=gene)
+
+
+def test_a_symbol_of_different_genes_in_the_two_cell_types_is_refused(
+    cube: Cube,
+) -> None:
+    # Two genes share a symbol, and each is filtered out of one cell type: the symbol
+    # names a different gene in each, which must not be compared as one.
+    counts = np.array(cube.layer("counts"))
+    counts[1, :, 0] = 0  # gene 0 out of cell type 2
+    counts[0, :, 1] = 0  # gene 1 out of cell type 1
+    symbols = [f"sym{g}" for g in range(counts.shape[2])]
+    symbols[0] = symbols[1] = "shared"
+    features = {"feature_id": cube.features["feature_id"].tolist(), "symbol": symbols}
+    renamed = Cube(
+        {"counts": counts},
+        samples=cube.samples,
+        groups=cube.groups,
+        features=features,
+        n_cells=np.asarray(cube.n_cells),
+    )
+    result = dose_response(
+        renamed, Design(renamed.samples, "~ 1"), dose=AXIS, models="ll4"
+    )
+    with pytest.raises(ValueError, match="genes name different features"):
+        compare_potency(result, ["cell_type_1", "cell_type_2"], genes="shared")
 
 
 def test_a_cell_type_without_replicates_or_a_hill_curve_is_refused() -> None:
@@ -1343,6 +1601,8 @@ def test_the_tables_read_back(results) -> None:
         "passes_both_gates",
         "ec50s_within_the_doses",
         "parameters_at_bounds",
+        "converged",
+        "not_compared_reason",
         "equivalence_p_value",
         "adjusted_equivalence_p_value",
     )
@@ -1364,6 +1624,7 @@ def test_the_tables_read_back(results) -> None:
         "passes_gate",
         "two_doses_beyond_each_bend",
         "parameters_at_bounds",
+        "not_compared_reason",
     )
     assert len(curves) == 2 * len(FITS) * 2
     assert curves["group_id"].tolist()[:2] == ["cell_type_1", "cell_type_2"]
@@ -1385,10 +1646,15 @@ def test_the_tables_read_back(results) -> None:
     assert text.startswith(
         "PotencyComparison (ll4 curves of the 'll4' set, constant variance): EC50 of 'cell_type_1' over 'cell_type_2', 2 genes, 27 shared samples"
     )
-    for name in FITS:
-        assert f"  {name}: ratio below 1 at 5% FDR" in text
-    assert "within 3-fold at 5% FDR" in text
-    assert "shape test not computed" not in text
+    np.testing.assert_array_equal(
+        np.asarray(ratios["converged"]), found.converged.ravel()
+    )
+    lines = text.splitlines()
+    for line, name in zip(lines[2:5], FITS, strict=True):
+        assert line.startswith(f"  {name}: ") and "above at 5% FDR" in line
+        assert "within 3-fold at 5% FDR" in line
+    assert lines[5].startswith("  reading order: ")
+    assert "without a shape test" not in text
     # A shared fit reported below free shapes, which nest it, has no shape test.
     below = np.array([[True, False, False], [False, False, False]])
     nested = replace(
@@ -1396,13 +1662,15 @@ def test_the_tables_read_back(results) -> None:
         shape_p_value=read_only(np.where(below, np.nan, found.shape_p_value)),
     )
     assert (
-        "  shared_shape: ratio below 1 at 5% FDR" in repr(nested)
-        and "shape test not computed 1 (the fit lay below free shapes, which nest it)"
+        "1 without a shape test (the fit lay below free shapes, which nest it)"
         in repr(nested).splitlines()[2]
     )
+    stopped = replace(found, converged=read_only(np.zeros_like(found.converged)))
+    assert "2 stopped at the iteration limit" in repr(stopped).splitlines()[4]
     single = compare_potency(result, ["cell_type_1", "cell_type_2"], genes=genes[0])
     assert "shared_shape ratio: " in repr(single)
     restored = pickle.loads(pickle.dumps(found))
+    assert isinstance(restored, PotencyComparison)
     for name in (
         "ec50_ratio",
         "p_value",
@@ -1416,3 +1684,30 @@ def test_the_tables_read_back(results) -> None:
     plain = compare_potency(result, ["cell_type_1", "cell_type_2"], genes=genes)
     assert "equivalence_p_value" not in plain.table().columns
     assert plain.equivalence_p_value is None
+
+
+def test_the_printout_counts_each_fit() -> None:
+    # Two genes on shifted curves of one shape, their means on the curves: one ratio
+    # of 1/3 and one of 3, every test of shape and fit far from rejecting, so that the
+    # reading order reads both under the shared shape.
+    x = np.repeat(np.asarray(HALF_LOG), 3)
+    noise1 = np.tile([-0.05, 0.0, 0.05], 9)
+    noise2 = np.tile([0.05, -0.15, 0.1], 9) / 3
+    y1 = np.column_stack([hill(x, 1.5, 0.1), hill(x, 1.5, 0.9)]) * 2.0 + 6.0
+    y2 = np.column_stack([hill(x, 1.5, 0.3), hill(x, 1.5, 0.3)]) * 2.0 + 4.0
+    found = _compare_values(
+        (x, x), (y1 + noise1[:, None], y2 + noise2[:, None]), fold=10.0
+    )
+    lines = repr(found).splitlines()
+    tail = (
+        "0 with lack of fit (p < 0.1); 0 with a parameter at a bound; 0 with an EC50 "
+        "outside the doses; 2 within 10-fold at 5% FDR"
+    )
+    shape = "0 with a shape unlike free shapes (p < 0.1); "
+    assert lines[2:6] == [
+        f"  shared_shape: 1 below 1 and 1 above at 5% FDR; {shape}{tail}",
+        f"  shared_slope: 1 below 1 and 1 above at 5% FDR; {shape}{tail}",
+        f"  free_shapes: 1 below 1 and 1 above at 5% FDR; {tail}",
+        "  reading order: 2 read under shared_shape, 0 under shared_slope and 0 under "
+        "free_shapes; 2 of them with a ratio that differs from 1 at 5% FDR",
+    ]
