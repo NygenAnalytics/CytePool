@@ -156,6 +156,13 @@ def composition_dose_response(
     depends on which cell types the data hold, since every other cell type counts
     towards the denominator. NTP caps an in vitro study's top concentration at a 20%
     loss of viability (NTP 2018), a cap and not a benchmark response for abundance.
+    Its bounds hold the true BMD less often than they claim: on simulated series
+    where a dominant cell type's ratio falls along a Hill curve, the best model's
+    BMDL of a 20% fall held it in 83% to 87% of series at 2 to 4 replicates when the
+    replicates varied as little as the hepatocytes of TCDD-dosed mouse livers, and in
+    22% to 69% when they varied three times as much, where curves averaged over the
+    models (``averaging="akaike"``) held it in 47% to 77%; read a composition BMD as
+    an order of magnitude.
     Exponential models need dose-group means above 0, so a cell type with fewer cells
     than all the others together, whose values lie below 0, gets the linear,
     polynomial 2, power and Hill curves of ``"epa"``, and the reason for the others
@@ -432,7 +439,10 @@ def cell_loss_flags(
     BMDL, the lower bound, of its abundance's BMD in a
     :func:`~cytepool.composition_dose_response` result, where that BMD is a fall; a
     gene's BMD at or above it lies in the loss range, a dose at which the data cannot
-    rule out that the cell type has lost cells.
+    rule out that the cell type has lost cells. That BMDL holds the true BMD less
+    often than it claims, so a range can start late: read it from a composition of
+    curves averaged over the models (``averaging="akaike"``), whose bounds hold it
+    more often where replicates vary much.
     https://docs.nygen.io/CytePool/statistics/potency#cell-loss-flags explains how to
     read the flags.
 

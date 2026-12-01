@@ -554,6 +554,12 @@ class DoseResponseResult:
     and ``average``, the mean score over the samples fitted, in place of
     ``average_log2_cpm``
     (https://docs.nygen.io/CytePool/statistics/dose-response#dose-response-signatures).
+    Those of the composition of cell types, from
+    :func:`~cytepool.composition_dose_response`, have one row per cell type, named in
+    ``cell_type``, with ``estimate`` in log2 units, and no
+    ``adjusted_p_value_across_groups``, as Benjamini-Hochberg adjusts each test over
+    the cell types already
+    (https://docs.nygen.io/CytePool/statistics/composition#composition-along-dose).
 
     :meth:`lowest_effective_doses` calls each dose against the vehicle in the genes
     that pass the gate, and gives each gene's lowest effective dose; with ``models``,

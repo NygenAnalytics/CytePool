@@ -38,6 +38,8 @@ description: The terms the CytePool documentation uses, each in one sentence, wi
 
 **Candidate shapes.** The guesses of a dose response that the MCP step of MCP-Mod tests, each a curve of the change from the vehicle along dose in a model family such as Emax or the beta model's umbrella shape. [Trends, doses against the vehicle and candidate shapes](../statistics/dose_response.md#dose-response-contrasts)
 
+**Cell recovery.** The cells of a cell type recovered from a sample per cell loaded into it, such as the cells seeded into a well or loaded onto a channel, which falls when cells die and when they divide less, as hashed drug screens read viability. [Composition along dose](../statistics/composition.md#composition-along-dose)
+
 **Competitive and self-contained tests.** A competitive gene-set test asks whether a set's genes change more than the other genes, and a self-contained test whether they change at all. [Competitive or self-contained](../statistics/gene_set_tests.md#competitive-and-self-contained)
 
 **Confidence band (pointwise).** Intervals around a fitted curve, one at each dose, each of which holds with the stated probability, such as 95%, the curve that the model fits to the true means; that is the true curve where the response has the model's shape, and over the whole range at once the curve stays inside less often. [Curves with a band](../statistics/dose_response.md#dose-response-curves)
@@ -129,6 +131,8 @@ description: The terms the CytePool documentation uses, each in one sentence, wi
 **Linear trend test.** The moderated t-test of the slope of a straight line fitted to the dose groups' means along the dose axis, whether expression rises or falls steadily with log dose; not the Hill slope of a fitted curve. [Which genes respond to dose](../statistics/dose_response.md#dose-response-tests)
 
 **Log-CPM.** The log2 of counts per million after a small count is added to every count, so that zero counts have finite logs. [Counts per million and log-CPM](../statistics/normalization_and_filtering.md#log-cpm)
+
+**Loss range.** The doses at or above the lower bound (BMDL) of the dose at which a cell type's abundance falls by a stated share, where a gene's benchmark dose in that cell type can measure the cells' dying rather than their response. [Benchmark doses where a cell type is lost](../statistics/potency.md#cell-loss-flags)
 
 **LOWESS span.** The share of the genes that each local fit of a LOWESS trend uses, which voom chooses from the number of genes. [The span](../statistics/limma_voom.md#voom-span)
 

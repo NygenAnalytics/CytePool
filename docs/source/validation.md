@@ -43,6 +43,7 @@ Each method is listed with the functions that implement it, the reference it is 
 | dream on every cell type of a cube | {api}`dream_voom`, {api}`voom_with_dream_weights`, {api}`moderated_fixed_effect_tests` | variancePartition 1.36.2, limma 3.62.1, lme4 1.1-38, lmerTest 3.1-3 | close: 1e-6; 1e-5 for Satterthwaite's degrees of freedom and the p-values and z-statistics that use them; exact: 1e-10 for the likelihoods at given estimates | [dream's weights, fits and tests](#validation-dream) |
 | Variance partitioning (`fitExtractVarPartModel`) on every cell type of a cube, and its figures (`plotVarPart`, `plotPercentBars`) | {api}`variance_fractions`, {api}`variance_partitioning`, {api}`plot_variance_fractions`, {api}`plot_feature_variance_fractions` | variancePartition 1.36.2, lme4 1.1-38, ggplot2 4.0.3 | close: 1e-6; exact: 1e-10 at given estimates, for linear models and for the figures; 1e-3 for the widths of the violins | [Variance partitioning](#validation-variance-partitioning) |
 | Cell-type composition (speckle's propeller) | {api}`propeller` | speckle 1.6.0, limma 3.62.1 | exact: 1e-10; close: 1e-6 for the robust prior | [Cell-type composition](#validation-composition-tests) |
+| Composition and cell recovery along dose: the values, the dose tests on them, abundance BMDs, and the flags of gene BMDs where a cell type is lost | {api}`composition_dose_response`, {api}`cell_loss_flags` | speckle 1.6.0, limma 3.62.1, pybmds 25.2, drc 4.0-0; the straight line's profile in closed form; the flags' rule coded in R | exact: 1e-10; close: 1e-6 for the robust prior, 1e-5 for BMDs given pybmds's parameters | [Composition and recovery along dose](#validation-composition-dose-response) |
 | Dose axes: positions of the doses, the vehicle in a group of its own or on the axis at an offset, and the design columns of a spline of dose | {api}`DoseAxis` | R 4.4.3, Hmisc 5.3-1, limma 3.62.1, edgeR 4.4.0 | exact: 1e-10; identical `dose_treated` and degrees of freedom; close: 1e-6 for limma's F-tests of Hmisc's columns | [Dose axes and their design columns](#validation-dose-axes) |
 | Dose designs: the samples each dose group keeps after filtering, the dose groups that other terms or a batch absorb, statuses, ETAP's design minimums | {api}`check_dose_design` | scanpy 1.12.4, pandas 3.1.0, R 4.4.3, limma 3.62.1 | exact: identical; statuses and ETAP's minimums against the same rules coded again in R; GSE208161: every cluster descriptive, as one participant per dose implies | [Dose designs](#validation-dose-design) |
 | Dose tests per cell type: a spline of dose, its departure from a line, its linear trend, its average change along the axis, the dose groups and each dose against the vehicle, adjusted within and across cell types, with curves and 95% bands; their error rates, power and the coverage of the bands on simulated series | {api}`dose_response`, {api}`DoseResponseResult` | limma 3.62.1, edgeR 4.4.0, rms 8.2-1, variancePartition 1.36.2; DRomics 2.6.3, dreamlet 1.4.1 and muscat 1.20.0 as information | exact: 1e-10; close: 1e-6 for dream, 1e-5 for its degrees of freedom and p-values; identical samples, genes and degrees of freedom; error rates and power as information | [Dose tests per cell type](#validation-dose-response-tests), [Error rates and power of the dose tests](#validation-dose-response-calibration) |
@@ -78,7 +79,7 @@ Each method is listed with the functions that implement it, the reference it is 
 | Tails and quantiles of distributions, special functions | {api}`cytepool.stats.distributions`, {api}`cytepool.stats.special` | mpmath 1.3.0 | exact: 1e-15 to 1e-12 | [Distributions and special functions](#validation-distributions) |
 | LOWESS; natural spline bases that keep their knots, in R's B-spline form and Harrell's restricted cubic form | {api}`lowess`, {api}`natural_spline_basis`, {api}`NaturalSplineBasis` | R 4.4.3, Hmisc 5.3-1, rms 8.2-1 | close: 1e-6 for LOWESS; exact: identical knots, 1e-10 for spline bases, restricted cubic columns and F-tests | [LOWESS and spline bases](#validation-smoothing) |
 
-In all, the scripts printed 3,859 checks: 3,110 pass, none failed; 540 information, 182 deliberate differences, 21 controls, 6 known limits.
+In all, the scripts printed 3,899 checks: 3,129 pass, none failed; 560 information, 183 deliberate differences, 21 controls, 6 known limits.
 
 Run time is the wall time of the whole script and peak memory the largest resident set of any of its processes, reference programs included, both of the second of two runs, one after the other, in the container described under [](#validation-timings). The first run downloaded the data that some scripts read and compiled CytePool's routines, which numba keeps in its cache for later runs. A first run in a new environment compiles them too: `differential_expression.py`, the first script in the container, took 52.7 s in its first run and 7.5 s in its second, and its peak memory fell from 578 to 362 MiB.
 
@@ -873,6 +874,51 @@ Each row compares every column that speckle reports, matched by cell type, and t
 - Samples that are copies of one another within each condition: the design fits the transformed proportions of every cell type exactly, so no variance can be estimated. speckle tests the rounding errors, with t-statistics up to 3.4e15 here; CytePool raises an error.
 
 CytePool computes the transforms as log((x + 0.5) / (N - x + 0.5 (I - 1))) and arctan2(sqrt(x), sqrt(N - x)), equal to speckle's formulas but without the cancellation in 1 - q and the loss of digits of arcsin near 1; on these data the two agree to rounding.
+
+(validation-composition-dose-response)=
+### Composition and recovery along dose
+
+The script printed 40 checks (19 pass, 20 information and 1 deliberate difference) on 2026-11-30, in 19 min 18 s, with a peak memory of 890 MiB. [Composition along dose](statistics/composition.md#composition-along-dose) and [Benchmark doses where a cell type is lost](statistics/potency.md#cell-loss-flags) explain what it checks.
+
+[`validation/composition_dose_response.py`](https://github.com/NygenAnalytics/CytePool/blob/master/validation/composition_dose_response.py) takes the cell numbers of six series from `simulate_dose_series` (seeds 20261280 to 20261290): a ladder, the vehicle and 0.1, 0.3, 1, 3 and 10 ug/kg x 3, with 6 cell types of 2,000 to 2 expected cells, one falling, one rising and the rarest with no cell in some samples, also with the vehicle on the axis at an offset of 0.03 ug/kg; the half-log ladder from 0.01 to 30 ug/kg x 3 with 12 cell types, one hypervariable, where robust moderation acts; the ladder x 4 under `"~ sex"`; 5 to 40 cells per sample, with a cell type absent from some samples, one absent from all and a sample without cells; and the ladder with 4,000 to 6,000 cells loaded per sample and 3 cell types, one lost from 3 ug/kg, for recovery. speckle 1.6.0 transforms one label per cell with `getTransformedProps(transform = "logit")`; limma 3.62.1 tests speckle's values in log2 units, and R's own log2((x + 1/2) / L) for recovery, with R's knots and spline columns (`ns()` and Hmisc's `rcspline.eval`), the rows of A = (Z'NZ)^-1 Z'N as contrasts and `eBayes(robust = TRUE)`, as [Dose tests of signature scores](#validation-dose-response-signatures) builds them. pybmds 25.2 fits each cell type's values of the ladder and the recovery, as R computed them, with the linear, polynomial 2, power and Hill models, and exponential 3 and 5 where every dose-group mean is above 0, at an absolute deviation of log2(1.25); drc 4.0-0 fits `LL.4` and reads `ED(type = "absolute")` at the curve's level at dose 0 moved by log2(1.25) in its direction. The rule of `cell_loss_flags` is coded in R on the tables CytePool exported, on ten series of the vehicle and 0.03 to 10 ug/kg x 3, 1,000 genes and 3 cell types, one of which loses 30% of its ratio at 1 ug/kg. Reference: R 4.4.3, speckle 1.6.0, limma 3.62.1, edgeR 4.4.0, Hmisc 5.3-1, drc 4.0-0; pybmds 25.2 under Python 3.13.12.
+
+| Check family | Reference | Largest difference | Tolerance | Outcome |
+| --- | --- | --- | --- | --- |
+| Composition values: the ladder, with the vehicle on the axis and under `"~ sex"`, the sparse series and the 12 cell types | speckle `getTransformedProps(transform = "logit")`, divided by ln 2 | 4.5e-15 | 1e-10 | 1 pass |
+| Cell types and samples without cells, left out | speckle, which never sees them | identical | identical | 1 pass |
+| Samples fitted, dose groups compared and their samples, and residual df, 6 series | R: the design's samples with values; limma `nonEstimable` | identical | identical | 1 pass |
+| Prior df; the spline, non-linearity and dose-group F-tests (F, df, p-values, adjusted p-values); the linear trend (estimate, standard error, average, t, B, p-values); each dose against the vehicle; 5 series, recovery on R's log2((x + 1/2) / L) | limma `lmFit`, `contrasts.fit`, `eBayes(robust = TRUE)`, `topTable`, `classifyTestsF`; `pf`, `p.adjust` | 1.4e-13 | 1e-10 | 5 pass |
+| Numerator df of the F-tests, 18 | `classifyTestsF` | identical | identical | 1 pass |
+| The same for 12 cell types, one hypervariable, where the robust prior acts | limma `eBayes(robust = TRUE)` | 2.9e-14 | 1e-6 | 5 pass |
+| Maxima of the curves of the ladder's and the recovery's 9 cell types, 38 fits: CytePool's not below pybmds's by more than 1e-8 of the residual sum of squares | pybmds, normal errors of constant variance | identical | identical | 1 pass |
+| BMDs at log2(1.25) given pybmds's parameters, 32 | pybmds | 3.0e-7 | 1e-5 | 1 pass |
+| The straight line's BMD, BMDL and BMDU at log2(1.25), 9 cell types | the line's profile likelihood in closed form, computed with numpy | 1.4e-11 | 1e-10 | 1 pass |
+| LL.4 BMDs at log2(1.25) given drc's parameters, 7 | drc `LL.4`, `ED(type = "absolute")` | 8.3e-14 | 1e-10 | 1 pass |
+| `cell_loss_flags`: `in_loss_range`, and `loss_bmdl` to the 15 digits R prints, 20 cell types | the rule coded in R | identical | identical | 1 pass |
+| pybmds's maximum below CytePool's, 12 fits | pybmds | n/a | n/a | 1 deliberate difference |
+| Recovery by edgeR's quasi-likelihood, pybmds's bounds, drc's own fits, the flags, the gate's null and the coverage of BMDLs, below | edgeR `glmQLFit`, pybmds, drc, simulation | n/a | n/a | 20 information |
+
+Statistics and p-values are scaled as [above](#reading-the-tables), the values relative to speckle's; the close tier is that of [Empirical Bayes moderation](#validation-empirical-bayes) for limma's robust prior. pybmds's wheel lacks NLopt's Luksan algorithms, as [Benchmark doses](#validation-benchmark-doses) reports, and its maximum lay below CytePool's for 12 of the 38 fits. Information rows:
+
+- **pybmds's bounds.** Where the two maxima agree, 31 of 34 BMDLs and BMDUs lay within 5e-3 of pybmds's, its root precision. The other three: a Hill BMDL of 0.91 against 2.72 ug/kg, a power BMDU of 9.79 against 9.89, and the rare cell type's straight-line BMDU of 18.60 against 13.20, where the line's exact profile gives CytePool's 18.60, so pybmds's search stopped short.
+- **drc's own fits.** CytePool's LL.4 BMDs lay from 0.96 to 7.2 times drc's on the 7 cell types both fitted, and CytePool's maximum, within its bounds of the parameters, was at or above drc's for 6 of them.
+- **Recovery's counts by edgeR.** `glmQLFit` with the cells loaded as library sizes, and `glmQLFTest` of the dose groups, called the same cell type as limma's F-test of log2 recovery at 5% FDR, the one that is lost (p 3.8e-9, against 9.7e-27), and neither the two others (0.58 and 0.73, against 0.69 and 0.53).
+- **The gate under the null.** On 1,000 series per design of the ladder's 6 cell types, none changing, the default gate called 2.9% (Monte Carlo standard error 0.3%), 2.1% (0.2%) and 1.4% (0.2%) of the cell types at 5% FDR with 2, 3 and 4 replicates.
+- **How often a BMDL holds the true BMD.** Series of the ladder, 3 cell types of 2,000, 600 and 300 expected cells, the dominant one falling, 500 per design; cell numbers drawn here as Poisson counts around the expected cells times exp(s z), z standard normal per sample and cell type, so that the SD of the dominant cell type's log2 ratio is about 1.8 s: low, s = 0.1, as the livers' hepatocytes (0.12 to 0.24 at the doses up to 0.3 ug/kg in the guide); high, s = 0.3, as most of their other cell types; or growing 5-fold along the doses from low. The share of series whose best model's BMDL of a 20% fall lay at or below the true BMD, at 2, 3 and 4 replicates:
+
+| True curve of the fall | Spread | Best model's profile BMDL | Averaged curves' bootstrap BMDL (150 series) |
+| --- | --- | --- | --- |
+| Hill curve in dose, true BMD 0.192 ug/kg | low | 85.4%, 82.6%, 87.2% | 78.7%, 86.0%, 84.7% |
+| Hill curve in dose | high | 21.8%, 56.2%, 68.8% | 46.7%, 68.7%, 77.3% |
+| Hill curve in dose | growing 5-fold | 24.8%, 59.6%, 76.6% | not run |
+| Steps along log dose, true BMD between 0.3 and 1 ug/kg: BMDL at or below 0.3; at or below 1 | low | 15.2%, 14.2%, 10.8%; 46.0%, 89.0%, 98.6% | not run |
+| Steps along log dose | high | 7.0%, 17.4%, 24.0%; 12.0%, 22.6%, 31.4% | not run |
+| Steps along log dose | growing 5-fold | 10.4%, 21.6%, 26.4%; 26.2%, 37.2%, 39.2% | not run |
+
+Monte Carlo standard errors are up to 2.2 points for 500 series and 4.1 for 150. No BMDL reaches the 95% it claims. Where replicates vary as little as the hepatocytes, both kinds hold the truth in 79% to 87% of series; where they vary three times as much, AICc often chooses the straight line, whose BMDL lies above a fall that comes early and levels off, and averaging over the models recovers part of the shortfall. A BMDL above 1 ug/kg for the steps misses a true BMD that lies below 1.
+
+- **A ratio that moves with the others.** In the same series, a cell type of 600 cells whose own cells do not change got a BMD of a 25% rise within the doses in 86% to 100% of series, as the dominant one fell: a composition BMD is a descriptive potency.
+- **Flag rates.** On the ten `flags` series, 321 of the 708 1.5-fold BMDs of the depleted cell type's genes that pass the gate (45.3%) lay in its loss range, 98 of them of genes whose true response starts below 1 ug/kg, where the ratio falls 30%; the cell type's BMDL of a 20% fall lay from 0.32 to 1.8 ug/kg, a median of 1.4. A cell type whose ratio rises beside the loss had no range, and none of its 795 BMDs was flagged.
 
 ## Dose response
 
@@ -2064,6 +2110,10 @@ python validation/differential_expression_options.py
 # unless --data or GSE96583_DATA names another directory outside the repository.
 python validation/interferon_stimulated_pbmcs.py
 RSCRIPT=$REF/r-speckle/bin/Rscript python validation/composition_tests.py
+# speckle in its R environment; limma, edgeR, Hmisc and drc in that of the dose-response
+# references (below); pybmds in its Python environment.
+RSCRIPT=$REF/r-dose/bin/Rscript SPECKLE_RSCRIPT=$REF/r-speckle/bin/Rscript \
+    BMDS_PYTHON=$REF/python-bmds/bin/python python validation/composition_dose_response.py
 RSCRIPT=$REF/r-metafor/bin/Rscript python validation/meta_analysis.py
 RSCRIPT=$REF/r-meta/bin/Rscript METAFOR_RSCRIPT=$REF/r-metafor/bin/Rscript \
     python validation/combined_p_values_and_replication.py
