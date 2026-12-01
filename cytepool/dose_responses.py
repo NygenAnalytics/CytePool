@@ -1177,7 +1177,7 @@ class DoseResponseResult:
         features, moderated = self._moderated(group)
         names = [dose_group_column(axis.column, dose) for dose in doses[1:]]
         estimates = _dose_group_estimates(moderated, names)
-        rows = _gene_rows(genes, features, group)
+        rows = gene_rows(genes, features, group)
         columns = axis.design_columns({axis.column: at_doses}, basis)
         z = np.column_stack([np.ones(at_doses.size), *columns.values()])
         # The curve's weights on the treated doses: f(x) - mu_0 = c(x)'theta. With
@@ -1490,7 +1490,7 @@ class DoseResponseResult:
         entry = next(e for e in self.provenance["groups"] if e["group_id"] == group)
         inferential = entry["status"] == INFERENTIAL
         if genes is not None:
-            rows = _gene_rows(genes, found, group, "fitted")
+            rows = gene_rows(genes, found, group, "fitted")
         elif inferential:
             gate = self._tables.get((group, GATE))
             if gate is None:
@@ -1567,7 +1567,7 @@ class DoseResponseResult:
             if at is None
             else _model_curve_doses(at, axis, doses, group)
         )
-        rows = _gene_rows(genes, found, group, "fitted")
+        rows = gene_rows(genes, found, group, "fitted")
         if model in (_BEST, AVERAGE):
             chosen = np.asarray(fits.best[rows], dtype=np.int64)
             missing = chosen < 0
@@ -4748,7 +4748,7 @@ def _model_curve_doses(
     return values
 
 
-def _gene_rows(
+def gene_rows(
     genes: Any, features: Table, group: str, verb: str = "tested"
 ) -> npt.NDArray[np.intp]:
     """The rows of the genes asked for among those tested, or fitted with curves

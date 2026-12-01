@@ -377,7 +377,7 @@ def _resolve_linear(
 
 
 @jit_numpy_errors
-def _projected_columns(
+def projected_columns(
     jac: FloatArray,
     linear_free: BoolArray,
     moving: BoolArray,
@@ -530,7 +530,7 @@ def refine(
             any_moving = any_moving or moving[j]
         if not any_moving:
             return value, True
-        _projected_columns(jac, linear_free, moving, projected)
+        projected_columns(jac, linear_free, moving, projected)
         # The decrease that a Gauss-Newton step predicts, r'N (N'N)^-1 N'r: when it
         # is negligible, so is what any step can gain. A damping of 1e-9 keeps the
         # direction of a flat valley, whose columns are nearly dependent, which the
