@@ -208,6 +208,8 @@ description: The terms the CytePool documentation uses, each in one sentence, wi
 
 **Reference level.** The first level of a factor, from which the coefficients of its other levels are differences in a design with an intercept. [The design](../statistics/linear_models.md#designs-and-formulas)
 
+**Relative potency.** In a bioassay, the dose of a standard over the dose of a test preparation that gives the same response, read where the two curves are parallel; between two cell types under a shared shape, the EC50 ratio is the second cell type's potency relative to the first's. [Potency compared between cell types](../statistics/potency.md#potency-between-cell-types)
+
 **REML.** Restricted maximum likelihood, which estimates variance components from the part of the data that the fixed effects do not fit, without the downward bias that estimating the fixed effects gives maximum likelihood estimates. [REML](../statistics/mixed_models.md#mixed-model-reml)
 
 **Residual degrees of freedom.** What a fit leaves to estimate the variance: the number of samples it uses minus the number of coefficients, or, in a mixed model, an approximation between $n - p$ and $n$ minus the rank of the fixed and random effects together. [REML](../statistics/mixed_models.md#mixed-model-reml)
@@ -227,6 +229,8 @@ description: The terms the CytePool documentation uses, each in one sentence, wi
 **Satterthwaite's degrees of freedom.** An approximation of the degrees of freedom of a mixed model's t-test, from how precisely the estimated variance components determine its standard error. [Satterthwaite's degrees of freedom](../statistics/mixed_models.md#satterthwaite)
 
 **Scaled residual.** The difference of a dose group's mean from a fitted curve divided by the mean's standard error; a value above 2 in absolute value warrants a look. [Read the curves table](../statistics/dose_response.md#dose-curve-table)
+
+**Shape test (test of parallelism).** The F test of a fit that shares a curve's shape between two cell types, or only its Hill slope, against free shapes; p of 0.1 or more lets the shared fit be read. [Potency compared between cell types](../statistics/potency.md#potency-between-cell-types)
 
 **Shared shape.** Two Hill curves with one slope and one maximal change, each at its own level, so that one is the other shifted along log dose, as in parallel-curve assays of relative potency. [Potency compared between cell types](../statistics/potency.md#potency-between-cell-types)
 
