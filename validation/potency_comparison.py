@@ -723,7 +723,7 @@ def pair_covariance(pair: Pair) -> tuple[list[Any], Any]:
     """Each cell type's constant-variance curves of its values, and the covariance of
     their means from the shared samples, as compare_potency builds them."""
     from cytepool.potency_comparisons import _CellType, _FitData, _shared_covariance
-    from cytepool.stats._shared_sample_covariance import group_design, mean_operators
+    from cytepool.potency_comparisons import _group_design, _mean_operators
     from cytepool.stats.dose_curves import fit_dose_curves
 
     n_genes = pair.values[0].shape[1]
@@ -732,8 +732,8 @@ def pair_covariance(pair: Pair) -> tuple[list[Any], Any]:
     for j in range(2):
         fits = fit_dose_curves(pair.doses[j], pair.values[j], models="ll4")
         sides.append(_CellType.of_fits(f"cell_type_{j + 1}", fits, ids))
-        operators, projection, residuals = mean_operators(
-            group_design(pair.doses[j], np.asarray(fits.doses)),
+        operators, projection, residuals = _mean_operators(
+            _group_design(pair.doses[j], np.asarray(fits.doses)),
             np.eye(fits.doses.size),
             None,
             pair.values[j],
@@ -953,11 +953,11 @@ def monte_carlo_rows(rows: Rows, rng: np.random.Generator) -> dict[str, Any]:
     """The cross block against the covariance of the means over 4,000 draws, through
     CytePool's linear model with the weights held, and the mean cross-product of the
     residuals against tau rho s1 s2 (calibrated)."""
-    from cytepool.stats._shared_sample_covariance import (
-        correlation_df,
-        cross_block,
-        mean_operators,
-        shared_positions,
+    from cytepool.potency_comparisons import (
+        _correlation_df,
+        _cross_block,
+        _mean_operators,
+        _shared_positions,
     )
     from cytepool.stats.linear_models import fit_linear_model
 
@@ -994,14 +994,14 @@ def monte_carlo_rows(rows: Rows, rng: np.random.Generator) -> dict[str, Any]:
         means.append(fit.coefficients @ to_means.T)
     m1, m2 = means
     empirical = (m1 - m1.mean(axis=0)).T @ (m2 - m2.mean(axis=0)) / (draws - 1)
-    operators1, projection1, residuals1 = mean_operators(
+    operators1, projection1, residuals1 = _mean_operators(
         design, to_means, weights1, y1[:, :1]
     )
-    operators2, projection2, residuals2 = mean_operators(
+    operators2, projection2, residuals2 = _mean_operators(
         design2, to_means, weights2[keep], y2[:, :1]
     )
-    shared1, shared2 = shared_positions(samples1, samples2)
-    formula = cross_block(
+    shared1, shared2 = _shared_positions(samples1, samples2)
+    formula = _cross_block(
         operators1,
         operators2,
         shared1,
@@ -1023,10 +1023,10 @@ def monte_carlo_rows(rows: Rows, rng: np.random.Generator) -> dict[str, Any]:
         formula.size,
     )
     # The residuals' cross-product over the shared samples, against tau rho s1 s2.
-    _, p1, r1 = mean_operators(design, to_means, weights1, y1)
-    _, p2, r2 = mean_operators(design2, to_means, weights2[keep], y2)
+    _, p1, r1 = _mean_operators(design, to_means, weights1, y1)
+    _, p2, r2 = _mean_operators(design2, to_means, weights2[keep], y2)
     products = np.einsum("gs,gs->g", r1[:, shared1], r2[:, shared2])
-    tau = float(correlation_df(projection1, projection2, shared1, shared2)[0])
+    tau = float(_correlation_df(projection1, projection2, shared1, shared2)[0])
     expected = tau * rho * sd1 * sd2
     se = float(products.std(ddof=1) / math.sqrt(draws))
     rows.check(
