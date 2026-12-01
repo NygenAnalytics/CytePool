@@ -78,9 +78,13 @@ description: The terms the CytePool documentation uses, each in one sentence, wi
 
 **EC50.** The dose that gives half of a curve's change from its level at dose 0 to its plateau at high doses, the relative EC50; the IC50 of an inhibitor is the EC50 of a fall. [EC50s, Hill slopes and plateaus](../statistics/potency.md#ec50s)
 
+**EC50 ratio.** One cell type's EC50 of a gene over another's, below 1 where the first responds at lower doses; under a shared shape, the ratio of the doses that give any change. [Potency compared between cell types](../statistics/potency.md#potency-between-cell-types)
+
 **Effective library size.** A library size times its normalization factor, by which counts per million and the offsets of count models scale the counts. [Normalization factors and size factors](../statistics/normalization_and_filtering.md#normalization-and-size-factors)
 
 **Empirical Bayes moderation.** Shrinking each gene's residual variance towards a value estimated from all the genes, which steadies the tests of experiments with few samples. [The model](../statistics/empirical_bayes.md#empirical-bayes-model)
+
+**Equivalence test.** A test that a quantity lies within a margin set in advance, such as an EC50 ratio within 3-fold, by two one-sided tests that reject each side's null hypothesis; equivalence at 5% holds where both do. [Potency compared between cell types](../statistics/potency.md#potency-between-cell-types)
 
 **Estimable contrast.** A contrast that the samples determine, a combination of the rows of the design matrix, as every contrast of a design of full rank is. [Designs that cannot answer the question](../statistics/linear_models.md#estimable-contrasts)
 
@@ -223,6 +227,8 @@ description: The terms the CytePool documentation uses, each in one sentence, wi
 **Satterthwaite's degrees of freedom.** An approximation of the degrees of freedom of a mixed model's t-test, from how precisely the estimated variance components determine its standard error. [Satterthwaite's degrees of freedom](../statistics/mixed_models.md#satterthwaite)
 
 **Scaled residual.** The difference of a dose group's mean from a fitted curve divided by the mean's standard error; a value above 2 in absolute value warrants a look. [Read the curves table](../statistics/dose_response.md#dose-curve-table)
+
+**Shared shape.** Two Hill curves with one slope and one maximal change, each at its own level, so that one is the other shifted along log dose, as in parallel-curve assays of relative potency. [Potency compared between cell types](../statistics/potency.md#potency-between-cell-types)
 
 **Single-step adjusted p-value.** The chance that the largest of a family's correlated test statistics is at least as extreme as a given one. It controls the family-wise error rate of the family, as Bonferroni's adjustment does, and takes the correlation into account. [Several contrasts of one gene](../statistics/multiple_testing.md#correlated-tests)
 
