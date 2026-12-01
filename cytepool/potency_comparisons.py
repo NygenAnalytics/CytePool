@@ -550,8 +550,10 @@ def compare_potency(
     approximate. Better, choose the fit before seeing the data where the question
     allows, since choosing it by a test moves the coverage of the interval. At a true
     ratio of 1, the shared fits' test of equal potency rejected in 5.9% of genes at
-    9 dose groups x 3 with changes of 6 to 12 SDs, but in 7% to 19% at 2 replicates,
-    5 doses or changes of 2 to 4 SDs, where the free shapes' test kept below 5%. The
+    9 dose groups x 3 with changes of 6 to 12 SDs, in 6% to 7% at 2 replicates or 5
+    doses, and in 10% to 12% with changes of 2 to 4 SDs, where the free shapes' test
+    rejected in 3% or less; for weak responses, read a shared fit's p-value near 0.05
+    as borderline. The
     curves are fitted together, so the cross-covariance moves each cell type's EC50s:
     the free shapes' EC50s equal each cell type's own only when the cell types share
     no sample, and where a curve misses its means they can move far from them, so
