@@ -5,10 +5,10 @@ Cell numbers come from ``simulate_dose_series`` with fixed seeds (20261280 to
 20261291), its cells only, or are drawn here. ``ladder``: the vehicle and 0.1, 0.3, 1,
 3 and 10 ug/kg x 3, 6 cell types of 2,000, 600, 300, 300, 150 and 2 expected cells,
 one falling (factors 1, 1, 0.9, 0.7, 0.5, 0.3), one rising (1, 1, 1.2, 1.6, 2.5, 4)
-and the rarest with no cell in some samples. ``many``: the half-log ladder from 0.01 to 30 ug/kg x 3, 12 cell types,
-one of them hypervariable (its cells times exp(z), z standard normal per sample), where
-robust moderation acts. ``sex``: the ladder x 4, two females and two males per
-dose, under ``"~ sex"``. ``on_axis``: the ladder's cells with the vehicle on the axis at
+and the rarest with no cell in some samples. ``many``: the half-log ladder from 0.01
+to 30 ug/kg x 3, 12 cell types, one of them hypervariable (its cells times exp(z), z
+standard normal per sample), where robust moderation acts. ``sex``: the ladder x 4,
+two females and two males per dose, under ``"~ sex"``. ``on_axis``: the ladder's cells with the vehicle on the axis at
 an offset of 0.03 ug/kg. ``sparse``: 5 to 40 cells per sample, a cell type absent from
 some samples, one absent from all, and a sample without cells. ``recovery``: the
 ladder, 4,000 to 6,000 cells loaded per sample, 3 cell types, one lost from 3 ug/kg (1,
