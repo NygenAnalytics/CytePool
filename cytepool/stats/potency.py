@@ -2781,7 +2781,7 @@ def ec50s(
     theta = np.full((n_genes, 4), np.nan)
     for g in np.flatnonzero(fitted):
         theta[g] = genes.theta[g]
-    ec50, hill_slope, bottom, top = _graphpad_terms(kind, theta)
+    ec50, hill_slope, bottom, top = graphpad_terms(kind, theta)
     positive = fits.doses[fits.doses > 0.0]
     with thread_limit(n_threads):
         lower, upper, thresholds = _ec50_intervals(
@@ -2806,14 +2806,14 @@ def ec50s(
         bottom_plateau=read_only(bottom),
         top_plateau=read_only(top),
         status=read_only(status),
-        two_doses_beyond_each_bend=read_only(_beyond_bends(ec50, hill_slope, positive)),
+        two_doses_beyond_each_bend=read_only(beyond_bends(ec50, hill_slope, positive)),
         best_model=read_only(np.asarray(fits.best == m)),
-        parameters_at_bounds=read_only(_hill_at_bounds(fits, kind, theta)),
+        parameters_at_bounds=read_only(hill_at_bounds(fits, kind, theta)),
         threshold=read_only(thresholds),
     )
 
 
-def _graphpad_terms(
+def graphpad_terms(
     kind: int, theta: FloatArray
 ) -> tuple[FloatArray, FloatArray, FloatArray, FloatArray]:
     """The EC50, Hill slope, Bottom and Top of Hill curves as GraphPad's Y = Bottom +
@@ -2834,7 +2834,7 @@ def _graphpad_terms(
     return ec50, hill_slope, np.fmin(start, end), np.fmax(start, end)
 
 
-def _hill_at_bounds(fits: DoseCurveFits, kind: int, theta: FloatArray) -> np.ndarray:
+def hill_at_bounds(fits: DoseCurveFits, kind: int, theta: FloatArray) -> np.ndarray:
     """``"ec50"``, ``"hill_slope"`` or both, comma-separated, where a curve's EC50 or
     slope lies at a bound of the fit or within ``AT_BOUND`` of it, relative to the
     bound; empty for none and without a curve. Both parameters' bounds are 0 or
@@ -2858,7 +2858,7 @@ def _hill_at_bounds(fits: DoseCurveFits, kind: int, theta: FloatArray) -> np.nda
     )
 
 
-def _beyond_bends(
+def beyond_bends(
     ec50: FloatArray, hill_slope: FloatArray, positive: FloatArray
 ) -> np.ndarray:
     """Whether two positive doses or more lie strictly below each curve's lower bend
