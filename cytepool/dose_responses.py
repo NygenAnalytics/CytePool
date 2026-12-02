@@ -189,6 +189,9 @@ References:
 
     McCarthy DJ, Smyth GK (2009). Testing significance relative to a fold-change
     threshold is a TREAT. Bioinformatics 25, 765-771. doi:10.1093/bioinformatics/btp053
+
+    Simes RJ (1986). An improved Bonferroni procedure for multiple tests of
+    significance. Biometrika 73, 751-754. doi:10.1093/biomet/73.3.751
 """
 
 import inspect
@@ -2568,8 +2571,9 @@ def dose_response(
     of each dose of each series, and each series runs every test, the gate, each dose
     against the vehicle and the multiple contrast tests, read with ``series=``. The
     fit is computed with the dose groups swept out, the dense fit to rounding, so that
-    a line of 188 compounds at 4 doses fits in seconds where each gene's dense fit
-    would take half a second. :meth:`DoseResponseResult.compound_summary` says which
+    a line of 188 compounds at 4 doses and 10,000 genes runs in about a minute, where
+    each gene's fit of the dense design takes about 0.2 s.
+    :meth:`DoseResponseResult.compound_summary` says which
     compounds change expression, by the Simes combination of each compound's gate
     p-values and Benjamini-Hochberg across the compounds of a cell type, calls that
     hold their error rate with a fold change in the gate, ``gate={"fold_change":
