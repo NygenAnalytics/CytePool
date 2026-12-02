@@ -26,8 +26,15 @@ supports, and returns a :class:`~cytepool.DoseDesignReport`
    ``qr()`` rule, gives the residual degrees of freedom. A dose group is estimable,
    comparable with the vehicle apart from the design's other terms, when its column
    lies outside the span of the other columns (Searle 1971), which R's ``qr()`` and
-   limma's ``nonEstimable`` report with the column placed last. Random intercepts
-   are checked on these samples as ``Design.check`` checks them.
+   limma's ``nonEstimable`` report with the column placed last. The indicators of
+   the dose groups are disjoint, so the rule is read without placing each column
+   last: dose group c is estimable when zbar_c, the mean row of the other columns
+   over its samples, lies in the row space of those columns with each treated
+   sample's row centred within its dose group (the vehicle's rows as they are), and
+   its column's part outside the span is more than R's tolerance of 1e-7 of its
+   norm, 1 / (1 + n_c zbar_c' V zbar_c) > 1e-14 for its n_c samples and V the
+   inverse cross-product of the centred rows. Random intercepts are checked on these
+   samples as ``Design.check`` checks them.
 4. The batch. A dose group is confounded with a processing batch, such as a lane or
    a plate, when its difference from the vehicle is also a difference between
    batches: it is estimable, and not once the batches join the model. Batches of a
@@ -48,6 +55,14 @@ Series crossed with dose:
     random intercepts are checked on that one model, so that an animal sampled in two
     series replicates its doses jointly, and each series gets its own status by the
     rules below, read on its own dose groups.
+
+A shared vehicle:
+    In a compound screen, the vehicle wells of a plate serve every compound on it.
+    With ``shared_vehicle``, the value of ``by`` that marks those samples, the series
+    are the other values, each compared with the one vehicle: the model has no
+    indicator of each series, only the design's terms (such as the plate), an
+    intercept and an indicator of each treated dose group of each series, and each
+    series' statuses are read on its dose groups with the shared vehicle as its own.
 
 Statuses:
     - ``"refused"``: no dose analysis. Every sample was left out; the design, or the
@@ -109,7 +124,7 @@ import numpy.typing as npt
 
 from ._analysis_records import cube_samples, only_key
 from ._columns import missing_mask, text_column
-from ._dose_series import series_key, series_labels
+from ._dose_series import series_key, series_labels, shared_vehicle_label
 from ._doses import column_doses, distinct_doses, dose_text, is_axis_column
 from ._expression_values import MIN_CELLS
 from ._group_fits import (
@@ -150,6 +165,7 @@ from .dose_axes import DoseAxis
 from .normalization import library_sizes
 from .pathway_scores import PathwayScores
 from .stats._mixed_model_designs import mixed_design_of_samples, random_intercepts
+from .stats._swept_least_squares import group_sums
 from .table import Table
 
 __all__ = ["DoseDesignReport", "check_dose_design"]
@@ -175,7 +191,11 @@ class DoseDesignReport:
     ``by``, the column ``series`` holds each row's series, the value of ``by`` as a
     label, after ``group_id`` in ``summary`` and ``doses`` and after ``sample_id`` in
     ``samples``, and ``summary`` has one row per cell type and series and ``doses``
-    one per cell type, series and dose of that series, the series in order:
+    one per cell type, series and dose of that series, the series in order. With a
+    shared vehicle, the value of ``by`` that marks it is no series: its label marks
+    the vehicle's samples in ``samples``, its row starts each series' rows of
+    ``doses``, and each series counts its samples in ``n_samples_used`` beside its
+    own:
 
     - ``summary``: ``group_id``; ``status``, ``"inferential"``, ``"descriptive"`` or
       ``"refused"``; ``reason``, why the cell type is not inferential, empty when it
@@ -422,7 +442,13 @@ class DoseDesignReport:
             f"DoseDesignReport: {checked}, {_count(doses.size, noun)} from "
             f"{doses[0]:g} to {doses[-1]:g} {unit}"
         )
-        if by is not None:
+        vehicle = settings.get("shared_vehicle")
+        if vehicle is not None:
+            series = list(dict.fromkeys(self._summary["series"].tolist()))
+            header += (
+                f", {len(series)} series of {by} against the shared vehicle {vehicle!r}"
+            )
+        elif by is not None:
             series = list(dict.fromkeys(self._summary["series"].tolist()))
             header += f", {len(series)} series of {by} ({listing(series)})"
         if settings["batch"] is not None:
@@ -430,8 +456,12 @@ class DoseDesignReport:
         if settings["rules"] is not None:
             header += f", rules {settings['rules']}"
         lines = [header]
-        for row in range(len(self._summary)):
-            lines.append(self._cell_type_line(row, unit, settings["batch"], by))
+        if vehicle is not None:
+            for group in dict.fromkeys(self._summary["group_id"].tolist()):
+                lines += self._screen_lines(group)
+        else:
+            for row in range(len(self._summary)):
+                lines.append(self._cell_type_line(row, unit, settings["batch"], by))
         check = self._design_check
         if check.errors or check.warnings:
             found = [
@@ -447,6 +477,34 @@ class DoseDesignReport:
                 "print report.design_check for the messages"
             )
         return fitted_lines("\n".join(lines))
+
+    def _screen_lines(self, group: str) -> list[str]:
+        """A cell type of a screen: its series counted by status, at most five of
+        each status other than inferential named with the reason, and the residual
+        df of its one model."""
+        mine = self._summary.filter(self._summary["group_id"] == group)
+        statuses = mine["status"].tolist()
+        counts = Counter(statuses)
+        found = [
+            f"{counts[status]} {status}"
+            for status in (INFERENTIAL, DESCRIPTIVE, REFUSED)
+            if counts[status]
+        ]
+        line = f"  {group}: {len(statuses)} series, {listing(found)}"
+        df = float(mine["df_residual"][0])
+        if not np.isnan(df):
+            line += f"; {df:g} residual df"
+        lines = [line]
+        for status in (DESCRIPTIVE, REFUSED):
+            rows = [row for row, found in enumerate(statuses) if found == status]
+            if not rows:
+                continue
+            named = [
+                f"{mine['series'][row]} ({mine['reason'][row]})" for row in rows[:5]
+            ]
+            more = f"; and {len(rows) - 5} more" if len(rows) > 5 else ""
+            lines.append(f"    {status}: " + "; ".join(named) + more)
+        return lines
 
     def _cell_type_line(
         self, row: int, unit: str, batch: str | None, by: str | None
@@ -509,6 +567,7 @@ def check_dose_design(
     *,
     dose: DoseAxis,
     by: str | None = None,
+    shared_vehicle: Any = None,
     batch: str | None = None,
     rules: str | None = None,
     sex: str | None = None,
@@ -543,10 +602,8 @@ def check_dose_design(
             cube sample ids and the dose column; its rows may be some of the cube's
             samples, in any order. The check adds the dose groups itself, so a design
             whose terms use the dose column or the axis's columns
-            (``{column}_treated``, ``{column}_s1``, ...) is refused. The dose groups
-            are the distinct doses of all the design's samples, so check a screen of
-            several compounds one compound at a time, with a design of that
-            compound's samples and the vehicle's.
+            (``{column}_treated``, ``{column}_s1``, ...) is refused. A screen of
+            several compounds is checked with ``by`` and ``shared_vehicle``.
         dose: The :class:`~cytepool.DoseAxis` whose ``column`` holds each sample's
             dose, 0 for the vehicle. The dose groups are the distinct doses of the
             design's samples.
@@ -559,6 +616,13 @@ def check_dose_design(
             text sorted by Unicode code point. The design's terms may not use it,
             since the check adds an indicator of each series itself
             (https://docs.nygen.io/CytePool/statistics/dose-response#dose-crossed-factors).
+        shared_vehicle: With ``by``, the value of its column that marks the vehicle
+            samples every series is compared with, such as ``"vehicle"`` in a
+            compound screen whose vehicle wells serve every compound on their plates,
+            by label or by value; None (default) gives each series a vehicle of its
+            own. Every sample of that value has dose 0, no other sample has dose 0,
+            and the value is not a series, so a screen of one compound is allowed
+            (https://docs.nygen.io/CytePool/statistics/dose-response#dose-compound-screens).
         batch: A column of the design's samples that names each sample's processing
             batch, such as a lane, plate or run, read as labels whatever their type;
             None for none.
@@ -586,8 +650,9 @@ def check_dose_design(
     Raises:
         TypeError: If ``data`` is not a Cube, PathwayScores or Activities, ``design``
             not a Design, ``dose`` not a DoseAxis, an option has the wrong type, the
-            dose column does not hold real numbers, or ``groups`` or ``min_cells`` is
-            or holds a numpy masked array.
+            dose column does not hold real numbers, ``shared_vehicle`` is not text,
+            True or False, or a number, or ``groups`` or ``min_cells`` is or holds a
+            numpy masked array.
         ValueError: If the design has random effects that are not random
             intercepts, has no ``sample_id`` column, names samples the cube does not
             have or names a sample twice; if its terms use the dose column, the axis's
@@ -595,15 +660,27 @@ def check_dose_design(
             column is missing or holds a missing value; if a dose is not finite or is
             negative, or two doses differ by less than 1e-8 of the dose; if ``by`` is
             the dose column, holds one series or values that would name the same series,
-            or the design's levels for it leave out a value; if ``rules`` names no rule
-            set, is given with ``by``, or ``sex`` is given without ``rules``; or if an
-            option is out of range. For scores, if the activities are of contrasts, no
+            or the design's levels for it leave out a value; if ``shared_vehicle`` is
+            given without ``by`` or names no value of its column, a sample of that
+            value has a dose above 0, or another sample has dose 0; if ``rules`` names
+            no rule set, is given with ``by``, or ``sex`` is given without ``rules``;
+            or if an option is out of range. For scores, if the activities are of contrasts, no
             design sample is among the scores' samples, the design has random effects,
             or ``groups``, ``min_cells`` or ``min_counts`` is given.
         KeyError: If a group is not in the cube.
     """
     inputs = _checked_inputs(
-        data, design, dose, by, batch, rules, sex, min_cells, min_counts, groups
+        data,
+        design,
+        dose,
+        by,
+        shared_vehicle,
+        batch,
+        rules,
+        sex,
+        min_cells,
+        min_counts,
+        groups,
     )
     checks = [_check_cell_type(inputs, k) for k in range(len(inputs.group_ids))]
     minimums = None
@@ -613,6 +690,7 @@ def check_dose_design(
     settings = {
         "dose": dose.to_dict(),
         "by": by,
+        "shared_vehicle": inputs.vehicle,
         "batch": batch,
         "rules": rules,
         "sex": sex,
@@ -651,9 +729,13 @@ class _Inputs:
     doses: FloatArray  # the dose of each
     by: str | None  # the column of the series crossed with dose
     series: tuple[str | None, ...]  # the series in order; (None,) without by
-    series_of: IntArray  # the series of each design sample
+    # The label of the value of by that marks the vehicle samples every series
+    # shares, or None.
+    vehicle: str | None
+    series_of: IntArray  # the series of each design sample, -1 for a shared vehicle's
     # The cells, a series and a dose in it: the cells of a series together, in the
-    # order of the series, doses ascending; without by, the distinct doses.
+    # order of the series, doses ascending; without by, the distinct doses. A shared
+    # vehicle is the first cell, of series -1.
     cell_series: IntArray
     cell_doses: FloatArray
     cell_of: IntArray  # the cell of each design sample
@@ -670,6 +752,7 @@ def _checked_inputs(
     design: Any,
     axis: Any,
     by: Any,
+    shared_vehicle: Any,
     batch: Any,
     rules: Any,
     sex: Any,
@@ -739,12 +822,26 @@ def _checked_inputs(
     distinct_doses(doses, axis.unit)
     series: tuple[str | None, ...] = (None,)
     series_of = np.zeros(doses.size, dtype=np.intp)
+    vehicle = None
+    if shared_vehicle is not None and by is None:
+        raise ValueError(
+            "shared_vehicle names the value of by that marks the vehicle samples "
+            "every series shares, and by is None; give by, the column of the "
+            "compounds, such as by='compound'"
+        )
     if by is not None:
         labels, series = series_labels(design, by)
+        if shared_vehicle is not None:
+            vehicle = shared_vehicle_label(shared_vehicle, series, by)
+            series = tuple(label for label in series if label != vehicle)
         position = {label: s for s, label in enumerate(series)}
+        if vehicle is not None:
+            position[vehicle] = -1
         series_of = np.array(
             [position[labels[row]] for row in model_rows], dtype=np.intp
         )
+        if vehicle is not None:
+            _check_shared_vehicle(series_of, doses, sample_ids, by, vehicle)
     pairs = sorted(set(zip(series_of.tolist(), doses.tolist())))
     cell_index = {pair: c for c, pair in enumerate(pairs)}
     batches = None
@@ -772,6 +869,7 @@ def _checked_inputs(
         doses=doses,
         by=by,
         series=series,
+        vehicle=vehicle,
         series_of=series_of,
         cell_series=np.array([s for s, _ in pairs], dtype=np.intp),
         cell_doses=np.array([dose for _, dose in pairs], dtype=np.float64),
@@ -786,6 +884,33 @@ def _checked_inputs(
         min_cells=cells,
         min_counts=counts,
     )
+
+
+def _check_shared_vehicle(
+    series_of: IntArray,
+    doses: FloatArray,
+    sample_ids: list[str],
+    by: str,
+    vehicle: str,
+) -> None:
+    """Refuse a shared vehicle whose samples are not all of dose 0, or other samples
+    of dose 0, which would be a vehicle of their own series."""
+    shared = series_of == -1
+    for wrong, what in (
+        (
+            shared & (doses != 0.0),
+            f"of {by} {vehicle!r}, the shared vehicle, have a dose",
+        ),
+        (~shared & (doses == 0.0), f"of dose 0 are not of {by} {vehicle!r}"),
+    ):
+        if wrong.any():
+            named = [sample_ids[i] for i in np.flatnonzero(wrong)]
+            raise ValueError(
+                f"the samples {quoted(named[:5])}"
+                f"{f' and {len(named) - 5} more' if len(named) > 5 else ''} {what}; "
+                f"with shared_vehicle, every vehicle sample has {by} {vehicle!r} and "
+                "dose 0, and every other sample a dose above 0"
+            )
 
 
 def _refuse_cube_options(groups: Any, min_cells: Any, min_counts: Any) -> None:
@@ -1017,11 +1142,13 @@ def _dose_group_model(inputs: _Inputs, used: np.ndarray) -> _Model:
         )
     treated = np.flatnonzero((cell_doses > 0.0) & (kept > 0))
     series_of = inputs.series_of[used]
+    # A shared vehicle leaves the series without indicators of their own.
+    series_columns = n_series if inputs.vehicle is None else 1
     others = np.column_stack(
         [
             design.matrix[rows],
             np.ones(rows.size),
-            (series_of[:, None] == np.arange(1, n_series)).astype(np.float64),
+            (series_of[:, None] == np.arange(1, series_columns)).astype(np.float64),
         ]
     )
     indicators = (cells[:, None] == treated).astype(np.float64)
@@ -1031,15 +1158,21 @@ def _dose_group_model(inputs: _Inputs, used: np.ndarray) -> _Model:
     compared = np.array([_compared(inputs, kept, s) for s in range(n_series)])
     of_treated = inputs.cell_series[treated]
     if compared.any():
-        estimable[treated] = _outside_span(others, indicators) & compared[of_treated]
+        estimable[treated] = (
+            _outside_span(others, cells, treated) & compared[of_treated]
+        )
+    aliasing = None
     for s in np.flatnonzero(compared).tolist():
         mine = of_treated == s
         if not estimable[treated[mine]].any():
-            relations[s] = _relations(inputs, x, others.shape[1], treated, mine)
+            aliasing = _aliasing(x) if aliasing is None else aliasing
+            relations[s] = _relations(
+                inputs, x, aliasing, others.shape[1], treated, mine
+            )
     if estimable.any() and inputs.batches is not None:
         labels = [inputs.batches[i] for i in np.flatnonzero(used)]
         with_batch = np.column_stack([others, _batch_columns(labels)])
-        outside = _outside_span(with_batch, indicators)
+        outside = _outside_span(with_batch, cells, treated)
         confounded[treated] = estimable[treated] & ~outside
         batches = _levels_per_group(labels, cells, kept)
         for s in range(n_series):
@@ -1080,10 +1213,29 @@ def _dose_group_model(inputs: _Inputs, used: np.ndarray) -> _Model:
     )
 
 
+def _series_cells(inputs: _Inputs, s: int) -> IntArray:
+    """The cells of series s, doses ascending: its own, or the shared vehicle's
+    first and then its own."""
+    own = np.flatnonzero(inputs.cell_series == s)
+    if inputs.vehicle is None:
+        return own
+    return np.concatenate([[0], own]).astype(np.intp)
+
+
+def _series_samples(inputs: _Inputs, s: int) -> np.ndarray:
+    """Whether each design sample is one of series s's, the shared vehicle's
+    included."""
+    mine: np.ndarray = inputs.series_of == s
+    if inputs.vehicle is not None:
+        mine |= inputs.series_of == -1
+    return mine
+
+
 def _vehicle_cell(inputs: _Inputs, s: int) -> int | None:
     """The cell of a series' vehicle, or None when the design has no vehicle sample
     in the series."""
-    found = np.flatnonzero((inputs.cell_series == s) & (inputs.cell_doses == 0.0))
+    cells = _series_cells(inputs, s)
+    found = cells[inputs.cell_doses[cells] == 0.0]
     return int(found[0]) if found.size else None
 
 
@@ -1097,10 +1249,10 @@ def _compared(inputs: _Inputs, kept: IntArray, s: int) -> bool:
 def _status(inputs: _Inputs, model: _Model, s: int, found: _Samples) -> tuple[str, str]:
     """The status of a cell type's series s and the reason, from the facts of its
     dose-group model, by the rules of the module documentation in order."""
-    mine = inputs.cell_series == s
+    mine = _series_cells(inputs, s)
     doses, kept = inputs.cell_doses[mine], model.kept[mine]
     estimable, replicates = model.estimable[mine], model.replicates[mine]
-    of_series = inputs.series_of == s
+    of_series = _series_samples(inputs, s)
     n_used = int(kept.sum())
     if not n_used:
         return REFUSED, found.none_used(int(np.count_nonzero(of_series)))
@@ -1214,13 +1366,35 @@ def _batch_reason(inputs: _Inputs, model: _Model, s: int) -> str:
     return reason
 
 
-def _outside_span(base: FloatArray, columns: FloatArray) -> np.ndarray:
-    """Whether each column lies outside the span of ``base`` and the other columns:
-    whether R's ``qr()`` keeps it when it comes last, so that its coefficient is
-    estimable whatever the order of the columns."""
-    found = np.zeros(columns.shape[1], dtype=bool)
-    for k in range(columns.shape[1]):
-        x = np.column_stack([base, np.delete(columns, k, axis=1), columns[:, k]])
+def _outside_span(base: FloatArray, cells: IntArray, treated: IntArray) -> np.ndarray:
+    """Whether the indicator of each treated cell lies outside the span of ``base``
+    and the other treated cells' indicators: whether R's ``qr()`` keeps it when it
+    comes last, so that its coefficient is estimable whatever the order of the
+    columns. ``cells`` gives each row's cell.
+
+    The indicators are disjoint, so no column is placed last. With each treated
+    row of ``base`` centred within its cell and the others as they are, Z~ = QR, and
+    the indicator d_c of cell c, of n_c samples and mean row zbar_c, is orthogonal to
+    Z~'s columns; its least-squares residual on the other columns is the smallest
+    ||Z~u||^2 + n_c (1 - zbar_c'u)^2, the residual of (0, sqrt(n_c)) on the columns
+    of [R; sqrt(n_c) zbar_c'], which R's rule compares with sqrt(n_c), the norm of
+    d_c.
+    """
+    position = np.full(cells.max(initial=0) + 1, -1, dtype=np.intp)
+    position[treated] = np.arange(treated.size)
+    group = position[cells]
+    members = group >= 0
+    found_sizes, found_means = group_sums(None, base, group, np.arange(treated.size))
+    sizes, means = found_sizes[0], found_means[0]
+    swept = np.array(base, dtype=np.float64)
+    swept[members] -= means[group[members]]
+    r = np.linalg.qr(swept, mode="r")
+    found = np.zeros(treated.size, dtype=bool)
+    target = np.zeros(r.shape[0] + 1)
+    for k in range(treated.size):
+        root = np.sqrt(sizes[k])
+        target[-1] = root
+        x = np.column_stack([np.vstack([r, root * means[k]]), target])
         found[k] = x.shape[1] - 1 not in column_space(x).aliased
     return found
 
@@ -1250,11 +1424,16 @@ def _levels_per_group(
 
 
 def _relations(
-    inputs: _Inputs, x: FloatArray, n_others: int, treated: IntArray, wanted: np.ndarray
+    inputs: _Inputs,
+    x: FloatArray,
+    aliasing: Any,
+    n_others: int,
+    treated: IntArray,
+    wanted: np.ndarray,
 ) -> str:
     """How the dose columns of a series (``wanted`` among the treated cells) that R's
     ``qr()`` pivots out of ``x`` depend on the columns before them, as
-    ``Design.check`` writes it."""
+    ``Design.check`` writes it, from ``aliasing``, ``x``'s."""
     design, axis = inputs.design, inputs.axis
     series = _series_names(inputs)
     model = replace(
@@ -1270,7 +1449,10 @@ def _relations(
         coding=(
             *design.model_matrix.coding,
             (),
-            *[((str(inputs.by), str(label)),) for label in inputs.series[1:]],
+            *[
+                ((str(inputs.by), str(label)),)
+                for label in (inputs.series[1:] if series else ())
+            ],
             *[
                 ((axis.column, f"{inputs.cell_doses[c]:g}"),)
                 + _series_coding(inputs, int(inputs.cell_series[c]))
@@ -1278,7 +1460,6 @@ def _relations(
             ],
         ),
     )
-    aliasing = _aliasing(x)
     columns = set((n_others + np.flatnonzero(wanted)).tolist())
     relations = [
         _relation(model, aliasing, j) for j in aliasing.aliased if j in columns
@@ -1325,7 +1506,9 @@ def _cell_names(inputs: _Inputs, cells: IntArray) -> list[str]:
 
 def _series_names(inputs: _Inputs) -> list[str]:
     """Names of the indicators of the series after the first, for messages, such as
-    "genotype KO"; none without by."""
+    "genotype KO"; none without by, or with a shared vehicle."""
+    if inputs.vehicle is not None:
+        return []
     return [f"{inputs.by} {label}" for label in inputs.series[1:]]
 
 
@@ -1344,10 +1527,10 @@ def _summary_table(
     rows = [(check, s) for check in checks for s in range(n_series)]
 
     def per_cell(s: int, values: np.ndarray) -> int:
-        return int(np.count_nonzero(values[inputs.cell_series == s]))
+        return int(np.count_nonzero(values[_series_cells(inputs, s)]))
 
     def per_sample(s: int, values: np.ndarray) -> int:
-        return int(np.count_nonzero(values & (inputs.series_of == s)))
+        return int(np.count_nonzero(values & _series_samples(inputs, s)))
 
     columns: dict[str, Any] = {
         "group_id": text_column([check.group_id for check, _ in rows]),
@@ -1379,37 +1562,50 @@ def _summary_table(
 
 
 def _series_column(inputs: _Inputs, series: list[int]) -> dict[str, Any]:
-    """The column ``series`` of each row's series; none without by."""
+    """The column ``series`` of each row's series, the shared vehicle's label for its
+    samples; none without by."""
     if inputs.by is None:
         return {}
-    return {"series": text_column([inputs.series[s] for s in series])}
+    return {
+        "series": text_column(
+            [inputs.vehicle if s == -1 else inputs.series[s] for s in series]
+        )
+    }
 
 
 def _dose_table(inputs: _Inputs, checks: list[_CellType]) -> Table:
     k, cell_of = inputs.cell_doses.size, inputs.cell_of
+    # Each series' cells in turn: a shared vehicle's row starts every series.
+    parts = [_series_cells(inputs, s) for s in range(len(inputs.series))]
+    order = np.concatenate(parts)
+    series = [s for s, part in enumerate(parts) for _ in part]
     columns: dict[str, Any] = {
-        "group_id": text_column([check.group_id for check in checks for _ in range(k)]),
-        **_series_column(inputs, inputs.cell_series.tolist() * len(checks)),
-        "dose": np.tile(inputs.cell_doses, len(checks)),
-        "n_samples_used": np.concatenate([check.model.kept for check in checks]).astype(
-            np.int64
+        "group_id": text_column(
+            [check.group_id for check in checks for _ in range(order.size)]
         ),
+        **_series_column(inputs, series * len(checks)),
+        "dose": np.tile(inputs.cell_doses[order], len(checks)),
+        "n_samples_used": np.concatenate(
+            [check.model.kept[order] for check in checks]
+        ).astype(np.int64),
         "n_samples_left_out": np.concatenate(
-            [np.bincount(cell_of[~check.used], minlength=k) for check in checks]
+            [np.bincount(cell_of[~check.used], minlength=k)[order] for check in checks]
         ).astype(np.int64),
     }
     if checks[0].cells is not None:
         columns["n_cells_min"] = np.concatenate(
-            [_group_min(check.cells, check, cell_of) for check in checks]
+            [_group_min(check.cells, check, cell_of)[order] for check in checks]
         )
     if checks[0].totals is not None:
         columns["total_counts_min"] = np.concatenate(
-            [_group_min(check.totals, check, cell_of) for check in checks]
+            [_group_min(check.totals, check, cell_of)[order] for check in checks]
         )
-    columns["estimable"] = np.concatenate([check.model.estimable for check in checks])
+    columns["estimable"] = np.concatenate(
+        [check.model.estimable[order] for check in checks]
+    )
     if inputs.batches is not None:
         columns["confounded_with_batch"] = np.concatenate(
-            [check.model.confounded for check in checks]
+            [check.model.confounded[order] for check in checks]
         )
     return Table(columns)
 

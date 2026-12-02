@@ -126,6 +126,7 @@ def _analysis_options(result: DoseResponseResult) -> dict[str, Any]:
 _SETTINGS = (
     "dose",
     "by",
+    "shared_vehicle",
     "tests",
     "direction",
     "spline_df",

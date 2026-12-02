@@ -2,7 +2,9 @@
 the dose tests share.
 
 A dose series crossed with time, genotype or drug holds one series of doses per value
-of a column of the sample table, ``by``, each with a vehicle of its own. Each sample's
+of a column of the sample table, ``by``, each with a vehicle of its own; in a compound
+screen, one value of ``by`` instead marks the vehicle samples that every series
+shares (``shared_vehicle``), and is not a series itself. Each sample's
 series is a label: text as it is, True and False as ``"True"`` and ``"False"``, and a
 number with 12 significant digits, as dose labels are written. The series are ordered
 as the design orders the levels of a factor: by the levels the design was given for
@@ -92,6 +94,30 @@ def series_label(value: Any) -> str:
     if isinstance(value, bool | np.bool_):
         return str(bool(value))
     return dose_label(float(value))
+
+
+def shared_vehicle_label(value: Any, labels: Sequence[str], by: str) -> str:
+    """The label of the value of ``by`` that marks the vehicle samples every series
+    shares, by its label or by its value, which must be one of ``labels``.
+
+    Raises:
+        TypeError: If ``value`` is not text, True or False, or a number.
+        ValueError: If no sample has that value.
+    """
+    if not isinstance(value, str | numbers.Real | np.bool_):
+        reject_masked(value, "shared_vehicle")
+        raise TypeError(
+            f"shared_vehicle must be the value of {by!r} that marks the vehicle "
+            f"samples, as text or as the value, got {type(value).__name__}"
+        )
+    label = series_label(value)
+    if label not in labels:
+        raise ValueError(
+            f"shared_vehicle is {label!r}, and no sample has that value of {by!r}; "
+            f"its values are {quoted(list(labels))}"
+            f"{close_matches(label, list(labels))}"
+        )
+    return label
 
 
 def series_key(value: Any, labels: Sequence[str], by: str) -> str:
