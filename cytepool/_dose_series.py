@@ -5,10 +5,10 @@ A dose series crossed with time, genotype or drug holds one series of doses per 
 of a column of the sample table, ``by``, each with a vehicle of its own. Each sample's
 series is a label: text as it is, True and False as ``"True"`` and ``"False"``, and a
 number with 12 significant digits, as dose labels are written. The series are ordered
-as a design orders the levels of a factor: numbers ascending, False before True, and
-text sorted. The model of a series names the indicator of each series after the first
-``{by}_{label}`` and the indicator of each treated dose of a series
-``{column}_{dose}_{by}_{label}``, such as ``dose_0.1_genotype_KO``.
+as the design orders the levels of a factor: by the levels the design was given for
+``by``, or the categories of a pandas categorical, else numbers ascending, False
+before True, and text sorted by Unicode code point. The first series is the reference
+that the interaction tests compare the others with.
 """
 
 import numbers
@@ -18,24 +18,24 @@ from typing import Any
 import numpy as np
 
 from ._columns import missing_mask
-from ._doses import dose_group_column, dose_label
+from ._doses import dose_label
 from ._masked_arrays import reject_masked
-from ._messages import close_matches, listing, quoted
-from .table import Table
-
-INTERACTION_SUFFIX = "_interaction"
-"""The suffix of the name of a test of whether the series' responses differ."""
+from ._messages import close_matches, quoted
+from .design import Design
 
 
-def series_labels(samples: Table, by: str) -> tuple[list[str], tuple[str, ...]]:
-    """Each sample's series as a label, and the series in order.
+def series_labels(design: Design, by: str) -> tuple[list[str], tuple[str, ...]]:
+    """Each design sample's series as a label, and the series in order.
 
     Raises:
         TypeError: If the column holds values other than numbers, True and False, or
-            text, or several of these kinds.
-        ValueError: If a value is missing, two values have the same label, a text
-            value is empty or holds a backtick, or the column holds one series.
+            text.
+        ValueError: If a value is missing or infinite, the column holds one series,
+            two values have the same label, a text value is empty or holds a
+            backtick, or the levels the design was given for the column leave out
+            one of its values.
     """
+    samples = design.samples
     values = samples[by]
     missing = np.flatnonzero(missing_mask(values))
     if missing.size:
@@ -44,36 +44,44 @@ def series_labels(samples: Table, by: str) -> tuple[list[str], tuple[str, ...]]:
         raise ValueError(
             f"the by column {by!r} is missing{named}; every sample needs a series"
         )
-    found = values.tolist()
-    kinds = {_kind(value) for value in found}
-    if None in kinds or len(kinds) > 1:
+    kind = values.dtype.kind
+    if kind not in "biufO":
         raise TypeError(
-            f"the by column {by!r} must hold numbers, True and False, or text, one "
-            f"kind only, got {listing(sorted({type(v).__name__ for v in found}))}"
+            f"the by column {by!r} must hold numbers, True and False, or text, got "
+            f"values of dtype {values.dtype}"
         )
-    if kinds == {"number"} and not np.all(np.isfinite(np.array(found, dtype=float))):
+    if kind in "iuf" and not np.all(np.isfinite(values.astype(np.float64))):
         raise ValueError(f"the by column {by!r} holds an infinite value")
-    ordered = sorted(set(found))
-    labels = [series_label(value) for value in ordered]
-    alike = sorted({label for label in labels if labels.count(label) > 1})
+    found = values.tolist()
+    labels = [series_label(value) for value in found]
+    distinct = sorted(set(found))
+    if len(distinct) < 2:
+        raise ValueError(
+            f"the by column {by!r} holds one series, {quoted(labels[:1])}, so there "
+            "is nothing to cross with dose; leave by out"
+        )
+    order = design._factor_levels(by)
+    if order is None:  # numbers, ascending
+        ordered = [series_label(value) for value in distinct]
+    else:
+        # The design's labels of True and False are R's, TRUE and FALSE.
+        levels = [str(level == "TRUE") if kind == "b" else level for level in order]
+        present = set(labels)
+        ordered = [label for label in levels if label in present]
+    # Numbers that agree to 12 significant digits share a label.
+    alike = sorted({label for label in ordered if ordered.count(label) > 1})
     if alike:
         raise ValueError(
             f"the by column {by!r} holds several values written {quoted(alike)}, "
             "which would be one series; make the values distinct"
         )
-    bad = [label for label in labels if not label.strip() or "`" in label]
+    bad = [label for label in ordered if not label.strip() or "`" in label]
     if bad:
         raise ValueError(
             f"the by column {by!r} holds {quoted(bad)}; a series needs a name that is "
             "not empty and holds no backtick"
         )
-    if len(labels) < 2:
-        raise ValueError(
-            f"the by column {by!r} holds one series, {quoted(labels)}, so there is "
-            "nothing to cross with dose; leave by out"
-        )
-    label_of = dict(zip(ordered, labels, strict=True))
-    return [label_of[value] for value in found], tuple(labels)
+    return labels, tuple(ordered)
 
 
 def series_label(value: Any) -> str:
@@ -84,34 +92,6 @@ def series_label(value: Any) -> str:
     if isinstance(value, bool | np.bool_):
         return str(bool(value))
     return dose_label(float(value))
-
-
-def series_column(by: str, label: str) -> str:
-    """The name of the design column that is 1 for the samples of a series."""
-    return f"{by}_{label}"
-
-
-def cell_column(column: str, dose: float, by: str, label: str) -> str:
-    """The name of the design column that is 1 for the samples of a series given a
-    treated dose, such as ``dose_0.1_genotype_KO``."""
-    return f"{dose_group_column(column, dose)}_{by}_{label}"
-
-
-def series_suffix(by: str, label: str) -> str:
-    """What the names of a series' contrasts and tests end with in a fit of several
-    series, such as ``_genotype_KO``."""
-    return f"_{by}_{label}"
-
-
-def _kind(value: Any) -> str | None:
-    """The kind of a value of the by column: number, flag or text; None for others."""
-    if isinstance(value, bool | np.bool_):
-        return "flag"
-    if isinstance(value, numbers.Real):
-        return "number"
-    if isinstance(value, str):
-        return "text"
-    return None
 
 
 def series_key(value: Any, labels: Sequence[str], by: str) -> str:
@@ -143,9 +123,10 @@ def series_key(value: Any, labels: Sequence[str], by: str) -> str:
     return label
 
 
-def refuse_series(settings: Mapping[str, Any], what: str) -> None:
+def refuse_series(settings: Mapping[str, Any], what: str, instead: str) -> None:
     """Refuse the result of a run with ``by``, from its settings, in a step that
-    reads the result of one dose series.
+    reads the result of one dose series; ``instead`` says what a run on one series'
+    samples gives in its place.
 
     Raises:
         ValueError: If the run had a column of series.
@@ -154,6 +135,5 @@ def refuse_series(settings: Mapping[str, Any], what: str) -> None:
     if by is not None:
         raise ValueError(
             f"{what} reads the result of one dose series, and this result tests a "
-            f"series per value of {by!r}; run dose_response on one series' samples, "
-            f"with a design of them, for {what}"
+            f"series per value of {by!r}; {instead}"
         )

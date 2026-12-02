@@ -485,7 +485,12 @@ def permutation_check(
             "result must be a DoseResponseResult, from dose_response, or a "
             f"PointsOfDeparture, from points_of_departure, got {type(result).__name__}"
         )
-    refuse_series(result.settings, "permutation_check")
+    refuse_series(
+        result.settings,
+        "permutation_check",
+        "check one series: run dose_response on its samples, with a design of them, "
+        "and check that result",
+    )
     reject_masked(n_permutations, "n_permutations")
     runs = positive_integer(n_permutations, "n_permutations")
     rerun = _Rerun.of(result)

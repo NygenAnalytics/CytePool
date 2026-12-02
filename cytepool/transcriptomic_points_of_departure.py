@@ -1431,7 +1431,12 @@ def _checked_result(result: Any) -> str | None:
             "result must be a DoseResponseResult, from dose_response, got "
             f"{type(result).__name__}"
         )
-    refuse_series(result.settings, "points_of_departure")
+    refuse_series(
+        result.settings,
+        "points_of_departure",
+        "run dose_response with models and bmr on one series' samples, with a "
+        "design of them, and read the points of departure of that result",
+    )
     kind = value_kind(result.provenance.get("scores"))
     if kind is not None:
         raise ValueError(

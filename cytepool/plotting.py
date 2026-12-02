@@ -2323,7 +2323,9 @@ def plot_dose_response(
             of several models, named ``average`` in the legend.
         series: With a result of series crossed with dose (``by``), the series to
             draw, as :meth:`~cytepool.DoseResponseResult.table` takes it; refused
-            without ``by``. Draw two series into one Axes to compare them.
+            without ``by``. Draw two series into one Axes to compare them: the
+            legend names each series, and a series drawn into an Axes that already
+            has a legend takes the hues after its entries.
         ax: The Axes to draw into, or None for a new figure.
 
     Returns:
@@ -2431,11 +2433,19 @@ def plot_dose_response(
     linestyle = "--" if model == AVERAGE else "-"
     ax = _axes(ax, (6.5, 4.0))
     ax.axhline(0.0, color=_GREY, linewidth=0.8, zorder=1)
-    # The entries of a legend the Axes already has, which keep their labels.
+    # The entries of a legend the Axes already has, which keep their labels; a series
+    # drawn beside them takes the hues after them, so that two series differ.
     earlier = ax.get_legend()
     handles = [] if earlier is None else list(earlier.legend_handles)
+    hues = _CATEGORICAL[len(handles) :] if series is not None else _CATEGORICAL
+    if len(names) > len(hues):
+        raise ValueError(
+            f"the Axes already has {len(handles)} curves in its legend, and genes "
+            f"names {len(names)} more, beyond the {len(_CATEGORICAL)} colours that "
+            "stay distinguishable; draw this series into another Axes"
+        )
     for i, (gene, feature, color) in enumerate(
-        zip(names, features, _CATEGORICAL, strict=False)
+        zip(names, features, hues, strict=False)
     ):
         rows = slice(i * n, (i + 1) * n)
         if model is None:

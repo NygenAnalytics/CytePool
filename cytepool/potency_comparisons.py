@@ -619,7 +619,13 @@ def compare_potency(
 
 def _check_result(result: DoseResponseResult) -> None:
     """Refuse results whose curves cannot be compared."""
-    refuse_series(result.settings, "compare_potency")
+    refuse_series(
+        result.settings,
+        "compare_potency",
+        "compare_potency compares the EC50s of two cell types of one series: run "
+        "dose_response with models on one series' samples, with a design of them, "
+        "and compare its cell types; EC50s are not compared between series yet",
+    )
     kind = value_kind(result.provenance["scores"])
     if kind is not None:
         raise ValueError(

@@ -84,7 +84,11 @@ class DoseAxis:
             medium; ``"measured"``, the amount measured in the medium, blood or
             tissue; ``"internal"``, the amount at the target estimated by a model;
             or ``"copies"``, the copies of an allele, gene or chromosome that a
-            genome carries, such as 0, 1 or 2
+            genome carries, such as 0, 1 or 2. The metric labels the axis and
+            changes no test: for 0, 1 and 2 copies, give ``scale="linear"`` and
+            ``vehicle="on_axis"`` and run ``dose_response(..., spline_df=2)``, so
+            that ``linear_trend`` gives the change per copy and ``nonlinearity``
+            tests dominance
             (https://docs.nygen.io/CytePool/statistics/dose-response#dose-allele-copies).
         scale: ``"log10"`` (default), positions at log10 of the dose, or
             ``"linear"``, at the dose itself.

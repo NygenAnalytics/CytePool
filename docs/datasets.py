@@ -324,7 +324,7 @@ GENOTYPE_DOSES = (0.0, 0.03, 0.1, 0.3, 1.0, 3.0, 10.0)
 GENOTYPE_CELL_TYPES = ("Hepatocyte", "Kupffer cell")
 GENOTYPE_CELLS = (400.0, 80.0)
 LOST, HALVED = 0.3, 0.2
-BIOLOGICAL_SD = 0.25  # simulate_dose_series' default
+BIOLOGICAL_SD = 0.25
 
 
 def simulated_genotype_dose_series(downloads: Path, output: Path) -> None:
@@ -344,6 +344,7 @@ def simulated_genotype_dose_series(downloads: Path, output: Path) -> None:
         cells=list(GENOTYPE_CELLS),
         n_genes=1_500,
         responsive=0.2,
+        biological_sd=BIOLOGICAL_SD,
         rng=20261227,
     )
     doses = np.asarray(wild.samples["dose"])

@@ -149,7 +149,7 @@ def test_each_series_matches_limma(analysis: str) -> None:
     # WT at 30 ug/kg and of KO at 1 ug/kg: each series' tests, doses and gate.
     result = fixture_result("crossed", analysis)
     theirs = fixture("crossed")["reference"][analysis]
-    assert list(dict.fromkeys(result.summary["genotype"].tolist())) == theirs["levels"]
+    assert list(dict.fromkeys(result.summary["series"].tolist())) == theirs["levels"]
     for ct, found in theirs["cell_types"].items():
         for label, expected in found["series"].items():
             entry = next(
@@ -284,6 +284,9 @@ def test_series_under_dream_match_variancepartition() -> None:
         ]
         for table, expected in tables:
             if "F" in expected:
+                # dream reads the p-value of every gene's F-test of several contrasts
+                # on the first gene's df (Validation, "Deliberate differences"),
+                # where CytePool gives each gene its own: F and df1 are compared.
                 assert scaled(table["f_statistic"], expected["F"]) <= CLOSE
                 continue
             if "f_statistic" in table:
@@ -295,6 +298,28 @@ def test_series_under_dream_match_variancepartition() -> None:
                 assert scaled(table["t"], expected["t"]) <= CLOSE
             assert scaled(table["df"], expected["df"]) <= DREAM_DF
             assert p_scaled(table["p_value"], expected["p"]) <= DREAM_DF
+        df1 = {
+            (label, test): expected["df1"]
+            for label, found_s in found["series"].items()
+            for test, expected in found_s.items()
+            if "F" in expected
+        } | {
+            (None, name): expected["df1"]
+            for name, expected in found["interactions"].items()
+            if "F" in expected
+        }
+        assert df1
+        for (label, test), expected in df1.items():
+            entry = next(
+                e
+                for e in (
+                    result.provenance["groups"]
+                    if label is not None
+                    else result.provenance["interactions"]
+                )
+                if e["group_id"] == ct and e.get("series") == label
+            )
+            assert entry["f_test_df1"][test] == expected
 
 
 @pytest.mark.parametrize("analysis", ["voom", "trend"])
@@ -385,11 +410,12 @@ def simulated(seed: int, replicates: int = 3) -> Cube:
     return cube
 
 
-def run(cube: Cube, analysis: Any = limma_trend, **options: Any) -> Any:
+def run(
+    cube: Cube, analysis: Any = limma_trend, design: Any = None, **options: Any
+) -> Any:
     options = {"by": "series", "tests": list(TESTS), "spline_df": 2} | options
-    return dose_response(
-        cube, Design(cube.samples, "~ 1"), dose=AXIS, analysis=analysis, **options
-    )
+    design = Design(cube.samples, "~ 1") if design is None else design
+    return dose_response(cube, design, dose=AXIS, analysis=analysis, **options)
 
 
 @pytest.mark.parametrize("analysis", [limma_trend, limma_voom])
@@ -552,6 +578,17 @@ def test_shuffled_rows_give_the_same_tables() -> None:
                 )
 
 
+def reference_level(samples: dict[str, Any], column: str, **options: Any) -> str:
+    """The level of a factor that Design codes with no column, its reference, from
+    the columns of a design that uses the factor; Design writes flags TRUE and
+    FALSE."""
+    columns = Design(samples, f"~ {column}", **options).columns
+    flags = isinstance(samples[column][0], bool)
+    levels = {"TRUE", "FALSE"} if flags else set(samples[column])
+    (reference,) = [level for level in levels if f"{column}{level}" not in columns]
+    return reference
+
+
 def test_series_are_ordered_as_a_design_orders_a_factor() -> None:
     cube = simulated(15, replicates=4)
     days = [10, 9] * (len(cube.samples) // 2)
@@ -560,17 +597,77 @@ def test_series_are_ordered_as_a_design_orders_a_factor() -> None:
         cube, Design(samples, "~ 1"), dose=AXIS, by="day", analysis=limma_trend
     )
     # Numbers ascending, not as text: 9 before 10.
-    assert result.summary["day"].tolist() == ["9", "10"]
+    assert result.summary["series"].tolist() == ["9", "10"]
     np.testing.assert_array_equal(
         result.table(None, "spline", series=9)["p_value"],
         result.table(None, "spline", series="9")["p_value"],
     )
-    labels, order = series_labels(Table({"flag": [True, False, True]}), "flag")
-    assert order == ("False", "True") and labels == ["True", "False", "True"]
-    labels, order = series_labels(Table({"text": ["b", "a", "B"]}), "text")
-    assert order == ("B", "a", "b")
-    labels, order = series_labels(Table({"x": [2.5, 1.0, 2.5]}), "x")
+    # Text and flags: the first series is the level Design codes with no column.
+    ids = [f"s{i}" for i in range(4)]
+    for column, values, options in (
+        ("text", ["b", "a", "B", "a"], {}),
+        ("text", ["WT", "KO", "WT", "KO"], {}),
+        ("text", ["WT", "KO", "WT", "KO"], {"levels": {"text": ["WT", "KO"]}}),
+        ("flag", [True, False, True, False], {}),
+        ("flag", [True, False, True, False], {"levels": {"flag": [True, False]}}),
+    ):
+        samples_of = {"sample_id": ids, column: values}
+        _, order = series_labels(Design(samples_of, "~ 1", **options), column)
+        first = reference_level(samples_of, column, **options)
+        assert order[0] == {"TRUE": "True", "FALSE": "False"}.get(first, first)
+    _, order = series_labels(Design({"x": [2.5, 1.0, 2.5]}, "~ 1"), "x")
     assert order == ("1", "2.5")
+    # Levels the design was given order the series, those without samples left out.
+    _, order = series_labels(
+        Design(
+            {"g": ["KO", "WT", "het"]}, "~ 1", levels={"g": ["WT", "none", "het", "KO"]}
+        ),
+        "g",
+    )
+    assert order == ("WT", "het", "KO")
+    with pytest.raises(ValueError, match="not among its levels"):
+        series_labels(Design({"g": ["KO", "WT"]}, "~ 1", levels={"g": ["WT"]}), "g")
+    with pytest.raises(ValueError, match="it is a numeric column"):
+        series_labels(Design({"x": [1.0, 2.0]}, "~ 1", levels={"x": ["2", "1"]}), "x")
+
+
+def test_a_categorical_by_column_keeps_its_categories_order() -> None:
+    pd = pytest.importorskip("pandas")
+    cube = stacked(
+        [(simulated(13), list(range(15)), "WT"), (simulated(14), list(range(15)), "KO")]
+    )
+    frame = pd.DataFrame(
+        {
+            "sample_id": cube.samples["sample_id"].tolist(),
+            "dose": cube.samples["dose"].tolist(),
+            "series": pd.Categorical(
+                cube.samples["series"].tolist(), categories=["WT", "KO"]
+            ),
+        }
+    )
+    assert Design(frame, "~ series").columns == ("(Intercept)", "seriesKO")
+    result = run(cube, design=Design(frame, "~ 1"))
+    assert list(dict.fromkeys(result.summary["series"].tolist())) == ["WT", "KO"]
+    # The same series given levels in a Design of text: the same tables.
+    other = run(
+        cube, design=Design(cube.samples, "~ 1", levels={"series": ["WT", "KO"]})
+    )
+    np.testing.assert_allclose(
+        result.table(None, "linear_trend_interaction")["t"],
+        other.table(None, "linear_trend_interaction")["t"],
+        rtol=1e-12,
+    )
+    # Sorted text puts KO first: the difference changes sign.
+    plain = run(cube)
+    assert list(dict.fromkeys(plain.summary["series"].tolist())) == ["KO", "WT"]
+    np.testing.assert_allclose(
+        result.table(None, "linear_trend_interaction")["log2_fold_change"],
+        -np.asarray(plain.table(None, "linear_trend_interaction")["log2_fold_change"]),
+        rtol=1e-9,
+        atol=1e-12,
+    )
+    text = " ".join(repr(result).split())
+    assert "interactions with series WT: calls at 5% FDR" in text
 
 
 def test_labels_with_spaces_and_colons_name_columns_and_contrasts() -> None:
@@ -689,7 +786,7 @@ def test_series_comparing_different_doses_are_not_compared() -> None:
     with pytest.raises(KeyError, match="compare different doses"):
         result.table(None, "spline_interaction")
     text = " ".join(repr(result).split())
-    assert "series compared: not run: the series compare different doses" in text
+    assert "interactions with series a: not run: the series compare different" in text
 
 
 def test_a_series_not_tested_in_one_cell_type_runs_no_comparison() -> None:
@@ -741,7 +838,7 @@ def test_a_cell_type_without_a_tested_series_has_no_fit() -> None:
     assert result.summary["status"].tolist() == ["descriptive", "descriptive"]
     with pytest.raises(KeyError, match="was not tested in any series"):
         result.fit("liver")
-    assert "series compared: not run" in " ".join(repr(result).split())
+    assert "interactions with series a: not run" in " ".join(repr(result).split())
 
 
 # Refusals.
@@ -760,17 +857,15 @@ def test_by_is_refused_where_it_cannot_work() -> None:
     check(ValueError, "by names 'missing', which is not a column", by="missing")
     check(ValueError, "by names the dose column, 'dose'", by="dose")
     check(ValueError, "rules lists ETAP's design minimums", rules="etap_2024")
-    renamed = dict(samples) | {"status": samples["series"]}
-    check(
-        ValueError,
-        "by names 'status', which is also a column of the report's tables",
-        by="status",
-        design=Design(renamed, "~ 1"),
-    )
     check(
         ValueError,
         "the design uses 'series', the column of the series",
         design=Design(samples, "~ series"),
+    )
+    check(
+        ValueError,
+        "the design uses 'series', the column of the series",
+        design=Design(samples, "~ 1", random="(1 | series)"),
     )
     one = dict(samples) | {"one": ["x"] * 8}
     check(ValueError, "holds one series, 'x'", by="one", design=Design(one, "~ 1"))
@@ -805,7 +900,8 @@ def test_a_run_with_by_refuses_what_reads_one_series() -> None:
     samples = series_samples({"a": [0, 0, 1, 1], "b": [0, 0, 1, 1]})
     cube, design = bulk(samples), Design(samples, "~ 1")
     with pytest.raises(
-        ValueError, match=re.escape("does not take models, bmr and rules")
+        ValueError,
+        match=re.escape("with by, dose_response does not take models, bmr and rules"),
     ):
         dose_response(
             cube,
@@ -820,10 +916,12 @@ def test_a_run_with_by_refuses_what_reads_one_series() -> None:
         dose_response(cube, design, dose=AXIS, by=3)
     with pytest.raises(ValueError, match="does not take variance") as refused:
         dose_response(cube, design, dose=AXIS, by="series", variance="weighted")
-    # The message lists what a run with by takes; defaults given again are taken.
-    assert "takes tests, direction, spline_df, candidates, gate, analysis" in str(
-        refused.value
-    )
+    # The message lists what a run with by takes, and the route to one series;
+    # defaults given again are taken.
+    message = str(refused.value)
+    assert "takes tests, direction, spline_df, candidates, gate, analysis" in message
+    assert "min_cells, min_counts and rng and the analysis's options" in message
+    assert "Design(samples.filter(samples['series'] == series), '~ 1')" in message
     found = dose_response(
         cube, design, dose=AXIS, by="series", variance="constant", models=None
     )
@@ -878,20 +976,39 @@ def crossed_result() -> Any:
 
 
 def test_steps_that_read_one_series_refuse_a_result_with_by(tmp_path: Path) -> None:
+    # Each refusal names the step called, and what a run on one series gives.
     result = crossed_result()
-    message = "reads the result of one dose series"
-    for call in (
-        lambda: permutation_check(result, n_permutations=2),
-        lambda: compare_potency(
-            result, ["cell_type_1", "cell_type_1"], genes="gene_01"
+    for name, call, instead in (
+        (
+            "permutation_check",
+            lambda: permutation_check(result, n_permutations=2),
+            "and check that result",
         ),
-        lambda: points_of_departure(result),
-        lambda: result.record(),
-        lambda: result.methods_text(),
-        lambda: write_dose_response_records(result, tmp_path / "records"),
+        (
+            "compare_potency",
+            lambda: compare_potency(
+                result, ["cell_type_1", "cell_type_1"], genes="gene_01"
+            ),
+            "compares the EC50s of two cell types of one series",
+        ),
+        (
+            "points_of_departure",
+            lambda: points_of_departure(result),
+            "read the points of departure of that result",
+        ),
+        ("record", lambda: result.record(), "for the records of that series"),
+        ("methods_text", lambda: result.methods_text(), "for the records"),
+        (
+            "write_dose_response_records",
+            lambda: write_dose_response_records(result, tmp_path / "records"),
+            "for the records",
+        ),
     ):
-        with pytest.raises(ValueError, match=message):
+        with pytest.raises(ValueError) as refused:
             call()
+        message = str(refused.value)
+        assert message.startswith(f"{name} reads the result of one dose series")
+        assert instead in message
     with pytest.raises(KeyError, match="no curves were fitted"):
         result.curve_fits()
 
@@ -907,7 +1024,10 @@ def test_a_result_with_by_keys_every_table_by_its_series() -> None:
     text = " ".join(repr(result).split())
     assert "2 series of series, a and b" in text
     assert "cell_type_1, series a: 5 dose groups" in text
-    assert "cell_type_1, series compared: calls at 5% FDR: spline_interaction" in text
+    assert (
+        "cell_type_1, interactions with series a: calls at 5% FDR: spline_interaction"
+        in text
+    )
     with pytest.raises(TypeError, match="every table of a result with by"):
         type(result)(
             result.summary,
@@ -941,8 +1061,22 @@ def test_the_figure_draws_a_series_and_names_it() -> None:
     ax = plot_dose_response(result, genes=["gene_01"], series="b", ax=ax)
     labels = [text.get_text() for text in ax.get_legend().get_texts()]
     assert labels == ["gene_01, series a", "gene_01, series b"]
+    # The second series takes the next hue, in its curve, band, points and entry.
+    curves = [line.get_color() for line in ax.get_lines() if line.get_gid() == "curve"]
+    bands = [
+        tuple(item.get_facecolor()[0][:3])
+        for item in ax.collections
+        if item.get_gid() == "band"
+    ]
+    entries = [handle.get_color() for handle in ax.get_legend().legend_handles]
+    assert len(set(curves)) == 2 and len(set(bands)) == 2
+    assert entries == curves
     with pytest.raises(ValueError, match="name the series with series="):
         plot_dose_response(result, genes=["gene_01"])
+    genes = result.table(None, "spline", series="a")["feature_id"].tolist()
+    ax = plot_dose_response(result, genes=genes[:5], series="a")
+    with pytest.raises(ValueError, match="already has 5 curves in its legend"):
+        plot_dose_response(result, genes=genes[:4], series="b", ax=ax)
 
 
 def test_one_sided_tests_stay_two_sided_between_series() -> None:
@@ -1088,5 +1222,363 @@ def test_a_run_with_by_refuses_scores() -> None:
         MappingProxyType({}),
     )
     design = Design({"sample_id": ids, "dose": doses, "series": series}, "~ 1")
-    with pytest.raises(ValueError, match="it does not take scores"):
+    with pytest.raises(ValueError, match="dose_response does not take scores"):
         dose_response(scores, design, dose=AXIS, by="series")
+
+
+# Each series' own tables, on two series of different data, where reading another
+# series' indicators or tables gives other numbers.
+
+
+@functools.cache
+def two_series(**options: Any) -> Any:
+    return run(
+        stacked(
+            [
+                (simulated(13), list(range(15)), "a"),
+                (simulated(14), list(range(15)), "b"),
+            ]
+        ),
+        **options,
+    )
+
+
+def test_each_series_dunnett_reads_its_own_doses() -> None:
+    # Dunnett's t of each gene is the moderated t, in the same series, of the dose
+    # its contrast names, whatever the Monte Carlo draws of its p-value.
+    result = two_series(tests=("spline", "dunnett"), rng=3)
+    for label in ("a", "b"):
+        dunnett = result.table(None, "dunnett", series=label)
+        each = result.table(None, "each_dose", series=label)
+        t_of = {
+            (gene, dose): t
+            for gene, dose, t in zip(
+                each["feature_id"].tolist(),
+                each["dose"].tolist(),
+                each["t"].tolist(),
+                strict=True,
+            )
+        }
+        expected = [
+            t_of[(gene, float(contrast.split(" - ")[0]))]
+            for gene, contrast in zip(
+                dunnett["feature_id"].tolist(),
+                dunnett["contrast"].tolist(),
+                strict=True,
+            )
+        ]
+        np.testing.assert_allclose(dunnett["t"], expected, rtol=1e-12, atol=1e-12)
+    a = np.asarray(result.table(None, "dunnett", series="a")["t"])
+    b = np.asarray(result.table(None, "dunnett", series="b")["t"])
+    assert np.max(np.abs(a - b)) > 1.0
+
+
+def test_each_series_lowest_effective_doses_read_its_own_tables() -> None:
+    from cytepool.stats.multiple_contrasts import stage_wise_adjusted_p_values
+
+    result = two_series()
+    found = {}
+    for label in ("a", "b"):
+        gate = result.table(None, "gate", series=label)
+        each = result.table(None, "each_dose", series=label)
+        doses = np.unique(np.asarray(each["dose"]))
+        per_dose = np.asarray(each["p_value"]).reshape(doses.size, -1).T
+        adjusted = stage_wise_adjusted_p_values(
+            np.asarray(gate["p_value"]), per_dose, alpha=0.05, method="holm"
+        )
+        called = adjusted <= 0.05
+        expected = np.where(
+            called.any(axis=1), doses[np.argmax(called, axis=1)], np.nan
+        )
+        found[label] = np.asarray(
+            result.lowest_effective_doses(series=label)["lowest_effective_dose"]
+        )
+        np.testing.assert_array_equal(found[label], expected)
+    assert not np.array_equal(found["a"], found["b"], equal_nan=True)
+
+
+def test_each_series_records_its_f_tests_numerator_df() -> None:
+    result = two_series()
+    for entry in result.provenance["groups"]:
+        assert entry["f_test_df1"] == {
+            "spline": 3,
+            "nonlinearity": 1,
+            "linear_trend": 1,
+            "average_change": 1,
+            "dose_groups": 4,
+        }
+    (record,) = result.provenance["interactions"]
+    assert record["f_test_df1"] == {
+        "spline_interaction": 3,
+        "nonlinearity_interaction": 1,
+        "linear_trend_interaction": 1,
+        "average_change_interaction": 1,
+        "dose_groups_interaction": 4,
+    }
+
+
+def test_a_run_with_by_takes_a_batch() -> None:
+    cube = stacked(
+        [(simulated(13), list(range(15)), "a"), (simulated(14), list(range(15)), "b")]
+    )
+    samples = cube.samples.with_columns({"batch": ["p", "q", "r"] * 10})
+    result = run(cube, design=Design(samples, "~ 1"), batch="batch")
+    assert result.settings["batch"] == "batch"
+    assert result.summary["status"].tolist() == ["inferential", "inferential"]
+
+
+def test_series_comparing_as_many_but_other_doses_are_not_compared() -> None:
+    # Each series compares the vehicle and three doses, but a lacks 30 ug/kg and b
+    # lacks 10 ug/kg: the same count, other doses.
+    cube = stacked(
+        [(simulated(16), list(range(15)), "a"), (simulated(21), list(range(15)), "b")]
+    )
+    cells = np.asarray(cube.n_cells).copy()
+    cells[12:15] = 2  # a's samples at 30 ug/kg
+    cells[24:27] = 2  # b's samples at 10 ug/kg
+    result = run(with_cells(cube, cells))
+    (record,) = result.provenance["interactions"]
+    assert record["tests"] == {}
+    reason = record["tests_not_run"]["spline_interaction"]
+    assert "a, 0, 0.1, 1 and 10 ug/kg; b, 0, 0.1, 1 and 30 ug/kg" in reason
+    assert "leave the doses that a series lacks out of the design's samples" in reason
+
+
+def test_allele_copies_crossed_with_a_background_compare_the_dominance() -> None:
+    # 0, 1 and 2 copies x 4 in two backgrounds, on the copies' linear axis with the
+    # vehicle on it: the interaction of the dominance test is one column of the
+    # spline, the column after the first, where the vehicle is on the axis.
+    def copies_of(seed: int) -> Cube:
+        cube, _ = simulate_dose_series(
+            [0.0, 1.0, 2.0],
+            replicates=4,
+            cell_types=1,
+            cells=100.0,
+            n_genes=80,
+            rng=seed,
+        )
+        return cube
+
+    cube = stacked(
+        [
+            (copies_of(30), list(range(12)), "B6"),
+            (copies_of(31), list(range(12)), "DBA"),
+        ]
+    )
+    samples = cube.samples.with_columns({"copies": cube.samples["dose"]})
+    result = dose_response(
+        cube,
+        Design(samples, "~ 1"),
+        dose=COPIES,
+        by="series",
+        tests=["spline", "nonlinearity", "linear_trend"],
+        spline_df=2,
+        analysis=limma_trend,
+    )
+    (record,) = result.provenance["interactions"]
+    assert record["f_test_df1"] == {
+        "spline_interaction": 2,
+        "nonlinearity_interaction": 1,
+        "linear_trend_interaction": 1,
+    }
+    # Equal replicates: each difference is the difference of the two series' own
+    # coefficients.
+    moderated = result.fit(None).moderated.fit
+    names = list(moderated.coefficient_names)
+    beta = np.asarray(moderated.coefficients)
+    for row, own in (
+        ("spline_copies_s2 (DBA - B6)", "spline_copies_s2_series_{}"),
+        ("linear_trend_interaction", "linear_trend_series_{}"),
+    ):
+        np.testing.assert_allclose(
+            beta[:, names.index(row)],
+            beta[:, names.index(own.format("DBA"))]
+            - beta[:, names.index(own.format("B6"))],
+            rtol=1e-9,
+            atol=1e-12,
+        )
+
+
+def test_two_drugs_at_doses_of_their_own_fit_the_spline_each_can() -> None:
+    # Drug A at 0, 1 and 10 and drug B at 0, 3 and 30 ug/kg: four doses on the axis
+    # over both drugs, two in each. The default spline follows the drug with the
+    # fewest, one column, which each drug fits as it does alone.
+    def drug(doses: list[float], seed: int) -> Cube:
+        cube, _ = simulate_dose_series(
+            doses, replicates=3, cell_types=1, cells=100.0, n_genes=200, rng=seed
+        )
+        return cube
+
+    a, b = drug([0.0, 1.0, 10.0], 301), drug([0.0, 3.0, 30.0], 302)
+    both = stacked([(a, list(range(9)), "A"), (b, list(range(9)), "B")])
+    result = dose_response(
+        both, Design(both.samples, "~ 1"), dose=AXIS, by="series", analysis=limma_trend
+    )
+    # The spline test's numerator df: the treated column and the spline's one column,
+    # as each drug alone has them.
+    for label, part in (("A", a), ("B", b)):
+        entry = next(e for e in result.provenance["groups"] if e["series"] == label)
+        assert "spline" in entry["tests"] and entry["f_test_df1"]["spline"] == 2
+        alone = dose_response(
+            part, Design(part.samples, "~ 1"), dose=AXIS, analysis=limma_trend
+        )
+        assert alone.provenance["groups"][0]["f_test_df1"]["spline"] == 2
+        assert result.table(None, "gate", series=label)["passes_gate"].any()
+
+
+def test_a_by_column_named_after_a_summary_column_stays_apart() -> None:
+    # The series sit in the column series, so a by column named after a column of
+    # the summary, such as tested, keeps both.
+    cube = stacked(
+        [(simulated(13), list(range(15)), "a"), (simulated(14), list(range(15)), "b")]
+    )
+    samples = cube.samples.with_columns({"tested": cube.samples["series"]})
+    result = run(cube, design=Design(samples, "~ 1"), by="tested")
+    assert result.summary["series"].tolist() == ["a", "b"]
+    assert result.summary["tested"].tolist() == [True, True]
+    assert len(result.table(None, "spline", series="a")) > 0
+    assert "2 series of tested, a and b" in " ".join(repr(result).split())
+
+
+# The check's rules of each series, with two series.
+
+
+def layout(series: dict[str, list[tuple[float, str]]]) -> dict[str, list[Any]]:
+    """Samples of each series as (dose, batch) pairs."""
+    samples: dict[str, list[Any]] = {
+        "sample_id": [],
+        "dose": [],
+        "series": [],
+        "batch": [],
+    }
+    for label, rows in series.items():
+        for i, (dose, batch) in enumerate(rows):
+            samples["sample_id"].append(f"{label}{i}")
+            samples["dose"].append(float(dose))
+            samples["series"].append(label)
+            samples["batch"].append(batch)
+    return samples
+
+
+def test_a_batch_confounded_in_one_series_leaves_the_other_inferential() -> None:
+    # A fixed batch: b's top dose sits in a batch of its own; a is balanced.
+    samples = layout(
+        {
+            "a": [(0, "p"), (0, "q"), (1, "p"), (1, "q"), (10, "p"), (10, "q")],
+            "b": [(0, "p"), (0, "q"), (1, "p"), (1, "q"), (10, "z"), (10, "z")],
+        }
+    )
+    report = check_dose_design(
+        bulk(samples), Design(samples, "~ 1"), dose=AXIS, by="series", batch="batch"
+    )
+    assert report.summary["status"].tolist() == ["inferential", "descriptive"]
+    assert "the difference of 10 ug/kg from the vehicle" in report.summary["reason"][1]
+    assert report.doses["confounded_with_batch"].tolist() == [False] * 5 + [True]
+
+
+def test_a_random_batch_intercept_needs_each_series_own_vehicle_to_span_batches() -> (
+    None
+):
+    # a's vehicle spans two batches, b's one; b's top dose spans two batches of its
+    # own.
+    samples = layout(
+        {
+            "a": [(0, "p"), (0, "p"), (0, "q"), (0, "q")]
+            + [(1, "p"), (1, "q")] * 2
+            + [(10, "p"), (10, "q")] * 2,
+            "b": [(0, "p")] * 4
+            + [(1, "p")] * 4
+            + [(10, "r"), (10, "r"), (10, "s"), (10, "s")],
+        }
+    )
+    design = Design(samples, "~ 1", random="(1 | batch)")
+    report = check_dose_design(
+        bulk(samples), design, dose=AXIS, by="series", batch="batch"
+    )
+    assert report.summary["status"].tolist() == ["inferential", "descriptive"]
+
+
+def test_a_series_aliased_with_a_design_term_names_its_own_relations() -> None:
+    samples = layout(
+        {
+            s: [(0, "p"), (0, "p"), (1, "p"), (1, "p"), (10, "p"), (10, "p")]
+            for s in "ab"
+        }
+    )
+    samples["cov"] = [
+        1.0 if s == "b" and d > 0 else 0.0
+        for s, d in zip(samples["series"], samples["dose"], strict=True)
+    ]
+    report = check_dose_design(
+        bulk(samples), Design(samples, "~ cov"), dose=AXIS, by="series"
+    )
+    assert report.summary["status"].tolist() == ["inferential", "refused"]
+    assert (
+        "dose 10 ug/kg, series b = cov - dose 1 ug/kg, series b"
+        in report.summary["reason"][1]
+    )
+
+
+def test_the_summary_counts_each_series_own_dose_groups() -> None:
+    samples = layout(
+        {
+            "a": [(0, "p"), (0, "p"), (1, "p"), (1, "p"), (10, "p"), (10, "p")],
+            "b": [(d, "p") for d in (0, 0, 1, 1, 10, 10, 30, 30)],
+        }
+    )
+    report = check_dose_design(
+        bulk(samples), Design(samples, "~ 1"), dose=AXIS, by="series"
+    )
+    assert report.summary["n_dose_groups"].tolist() == [3, 4]
+    assert report.summary["n_dose_groups_estimable"].tolist() == [2, 3]
+    assert report.summary["n_samples_used"].tolist() == [6, 8]
+    assert "3 doses from 0 to 30 ug/kg" not in repr(report)
+    assert "4 doses from 0 to 30 ug/kg, 2 series of series" in " ".join(
+        repr(report).split()
+    )
+
+
+def test_a_series_without_its_own_vehicle_or_doses_is_refused_as_such() -> None:
+    samples = series_samples({"a": [0, 0, 1, 1], "b": [1, 1, 10, 10], "c": [0, 0, 0]})
+    report = check_dose_design(
+        bulk(samples), Design(samples, "~ 1"), dose=AXIS, by="series"
+    )
+    assert report.summary["status"].tolist() == ["inferential", "refused", "refused"]
+    reasons = report.summary["reason"].tolist()
+    assert reasons[1].startswith(
+        "series b of series has no sample of dose 0, a vehicle of its own"
+    )
+    assert reasons[2] == "series c of series has no treated sample, only the vehicle"
+
+
+# Reading a result with by: names, series and the steps that read one series.
+
+
+def test_table_names_are_checked_before_the_series() -> None:
+    result = two_series(tests=("spline", "linear_trend"))
+    with pytest.raises(
+        KeyError, match=r"no table 'spline_interactions'.*did you mean 'spline_inter"
+    ):
+        result.table(None, "spline_interactions")
+    for name in ("average_change_interaction", "williams_interaction"):
+        with pytest.raises(KeyError, match=f"no table '{name}'; the tables are"):
+            result.table(None, name)
+    plain = dose_response(
+        simulated(13), Design(simulated(13).samples, "~ 1"), dose=AXIS
+    )
+    with pytest.raises(KeyError, match="no table 'spline_interaction'"):
+        plain.table(None, "spline_interaction")
+
+
+def test_curves_of_a_run_with_by_point_to_one_series() -> None:
+    result = crossed_result()
+    for call in (
+        lambda: result.curve_fits(),
+        lambda: result.ec50s(),
+        lambda: result.curve(None, ["gene_01"], model="hill", series="a"),
+        lambda: result.target_doses(change=1.0),
+    ):
+        with pytest.raises(KeyError, match="a run with by='series' fits none; run"):
+            call()
+    with pytest.raises(KeyError, match="a run with by='series' computes none"):
+        result.benchmark_doses()

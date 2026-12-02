@@ -1,8 +1,9 @@
 """Check dose_response's series crossed with dose (``by``) against limma, R's lm and
 variancePartition, the recipe for allele copies against limma and R's lm, and the
-tests of the series' differences under the null.
+interaction tests under the null.
 
-Series simulated by ``simulate_dose_series`` from fixed seeds (20261701 to 20261705):
+Series simulated by ``simulate_dose_series`` from fixed seeds (20261701 to 20261705, and
+20261708 for series of unequal spread):
 ``crossed``, two genotypes, KO and WT, each a series of the vehicle and 4 doses from
 0.1 to 30 ug/kg x 3 drawn on its own, 200 genes, in a cell type of every sample and
 one whose samples of fewer than 10 cells are left out, two of WT at 30 ug/kg and one
@@ -22,9 +23,9 @@ compared with their vehicle when placed last. It places the knots with its own r
 all samples' doses (``attr(ns(unique(x), df), "knots")``), fits each series' spline
 through its dose groups' means with its own columns, ``ns()`` for the spline, Hmisc's
 ``rcspline.eval`` for the non-linearity and the line ``x - min(x)`` for the linear
-trend, each group weighted by its samples, A_s = (Z'N_sZ)^-1 Z'N_s, and the tests of
-the series' differences with the same columns weighted by each dose's samples pooled
-over the series, C (theta_s - theta_1). edgeR's ``filterByExpr`` and
+trend, each group weighted by its samples, A_s = (Z'N_sZ)^-1 Z'N_s, and the
+interaction tests with the same columns weighted by each dose's samples pooled over
+the series, C (theta_s - theta_1). edgeR's ``filterByExpr`` and
 ``calcNormFactors``, then ``voom(adaptive.span = TRUE)`` and ``lmFit`` (limma-voom) or
 ``cpm(log = TRUE, prior.count = 3)``, ``lmFit`` and ``eBayes(trend = TRUE)``
 (limma-trend); ``contrasts.fit``, ``eBayes``, ``topTable(sort.by = "none")`` for
@@ -44,8 +45,11 @@ slope on the copies under limma-trend, the per-copy slope. variancePartition's
 
 Information: the spline-by-factor F of the limma User's Guide, section 9.6.2,
 ``~ series * ns(dose)`` on the samples, which differs from the test on the dose
-groups' means by the spline's lack of fit; and the tests of the series' differences
-on 200 series pairs that share one non-flat truth, with unequal replicates.
+groups' means by the spline's lack of fit, and where the series keep unequal
+replicates by how each dose is weighted; the interaction tests on 200 series pairs
+that share one non-flat truth, with unequal replicates; and each series' spline test
+of flat genes when one series varies more than the other, with and without voom's
+quality weights, against each series fitted alone.
 
 Tiers: exact (1e-10) for limma and lm; close (1e-6) for dream, with 1e-5 for its
 degrees of freedom and p-values, as ``validation/dream.py`` bounds them; identical
@@ -100,6 +104,7 @@ COPIES = DoseAxis(
 # The doses of the curves R checks, within each series' doses.
 CURVE_DOSES = [0.1, 0.3, 1.0, 3.0, 10.0, 30.0]
 NULL_PAIRS = 200
+SPREAD_DATASETS = 50
 FIXTURE_GENES = 20  # the genes whose curves and doses the fixture keeps
 
 HELPERS = r"""
@@ -171,7 +176,7 @@ joint_model <- function(d, levels) {
   list(X = X, cells = cells, base = base, estimable = estimable, rank = qr(X)$rank)
 }
 # Every contrast of a cell type on its model: each series' tests and doses, and the
-# tests of the series' differences with the rows of the samples pooled over them.
+# interaction tests with the rows of the samples pooled over them.
 crossed_rows <- function(d, levels, m, case, own, ns_at, rcs_at, line_at, position) {
   series <- list(); L <- NULL; owner <- character(0); who <- character(0)
   for (s in levels) {
@@ -842,14 +847,11 @@ def compare_limma(
                 np.array_equal(np.asarray(gate["passes_gate"]), called),
                 "BH of R's spline p-values",
             )
-            if analysis != "dream":
-                compare_curve(
-                    case, analysis, result, ct, label_s, theirs_s, checks, label
-                )
+            compare_curve(case, analysis, result, ct, label_s, theirs_s, checks, label)
         for name, theirs_i in found["interactions"].items():
             table = result.table(ct, name)
             compare_test(
-                f"{label}, tests of the series' differences",
+                f"{label}, interaction tests",
                 table,
                 theirs_i,
                 "f_statistic" not in table,
@@ -965,7 +967,7 @@ def compare_across(
     reference: str,
 ) -> None:
     """adjusted_p_value_across_groups: Benjamini-Hochberg over every cell type and
-    series of a test, and over the cell types of a test of the series' differences."""
+    series of a test, and over the cell types of an interaction test."""
     from cytepool.stats.multiple_testing import adjust_p_values
 
     for test in case.tests:
@@ -1061,7 +1063,7 @@ def compare_copies(
 def compare_dream(
     case: Case, result: Any, theirs: dict[str, Any], checks: Checks
 ) -> None:
-    """Each series' tests and the tests of the series' differences under dream_voom
+    """Each series' tests and the interaction tests under dream_voom
     against variancePartition with the same contrasts."""
     reference = "variancePartition dream, topTable"
     for ct, found in theirs["cell_types"].items():
@@ -1089,7 +1091,8 @@ def compare_dream_test(
             reference,
         )
         checks.record(
-            "crossed_animals, dream: df and p-values",
+            "crossed_animals, dream: df and p-values of t-tests and one-contrast "
+            "F-tests",
             max(
                 scaled(table["df"], theirs["df"]),
                 p_scaled(table["p_value"], theirs["p"]),
@@ -1099,6 +1102,8 @@ def compare_dream_test(
         )
         return
     if "F" in theirs:
+        # dream reads every gene's p-value of an F-test of several contrasts on the
+        # first gene's df, where CytePool gives each gene its own: F is compared.
         checks.record(
             "crossed_animals, dream: F-statistics",
             scaled(table["f_statistic"], theirs["F"]),
@@ -1116,7 +1121,7 @@ def compare_dream_test(
         reference,
     )
     checks.record(
-        "crossed_animals, dream: df and p-values",
+        "crossed_animals, dream: df and p-values of t-tests and one-contrast F-tests",
         max(scaled(table["df"], theirs["df"]), p_scaled(table["p_value"], theirs["p"])),
         DREAM_DF,
         reference,
@@ -1157,7 +1162,7 @@ def samples_information(result: Any, theirs: dict[str, Any]) -> tuple[str, ...]:
 
 
 def null_information() -> list[tuple[str, ...]]:
-    """The tests of the series' differences on series pairs that share one truth,
+    """The interaction tests on series pairs that share one truth,
     with unequal replicates: the share of p-values at most 0.05 and 0.01, and the
     largest distance of their distribution from the uniform's."""
     doses = [0.0, 0.1, 1.0, 10.0, 30.0]
@@ -1204,6 +1209,106 @@ def null_information() -> list[tuple[str, ...]]:
                 "<= 0.01; largest distance from the uniform distribution",
                 "the simulated truth",
                 f"{np.mean(p <= 0.05):.4f}, {np.mean(p <= 0.01):.4f}; {distance:.4f}",
+                "n/a",
+                "info",
+            )
+        )
+    return rows
+
+
+def spread_information() -> list[tuple[str, ...]]:
+    """Each series' spline test of flat genes when series b varies more than series
+    a, against each series fitted alone, and the spline interaction test of every
+    gene, which is null: replicates 1 to 3 of a simulation of biological SD 0.25 are
+    series a, and replicates 4 to 6 of the same simulation with a larger SD, the same
+    curves and gene levels, series b."""
+    doses = [0.0, 0.1, 1.0, 10.0, 30.0]
+    rows = []
+    for sd in (0.4, 0.6):
+        joint: dict[str, dict[str, list[np.ndarray]]] = {
+            way: {"a": [], "b": []} for way in ("plain", "quality", "alone")
+        }
+        interactions: list[np.ndarray] = []
+        seeds = np.random.SeedSequence(20261708).generate_state(SPREAD_DATASETS)
+        for seed in seeds.tolist():
+            draws = [
+                simulate_dose_series(
+                    doses,
+                    replicates=6,
+                    cell_types=1,
+                    cells=100.0,
+                    n_genes=400,
+                    biological_sd=spread,
+                    rng=seed,
+                )
+                for spread in (0.25, sd)
+            ]
+            (low, truth), (high, _) = draws
+            replicate = np.array(
+                [int(s.split("_r")[1]) for s in low.samples["sample_id"]]
+            )
+            later = replicate > 3
+            counts = np.array(low.layer("counts"))
+            counts[:, later] = np.asarray(high.layer("counts"))[:, later]
+            cells = np.array(low.n_cells)
+            cells[later] = np.asarray(high.n_cells)[later]
+            samples = low.samples.with_columns(
+                {"series": np.where(later, "b", "a").tolist()}
+            )
+            cube = Cube(
+                {"counts": counts},
+                samples=samples,
+                groups={"group_id": low.groups["group_id"].tolist()},
+                features={"feature_id": low.features["feature_id"].tolist()},
+                n_cells=cells,
+            )
+            genes = truth.table("cell_type_1")
+            flat = set(
+                np.asarray(genes["feature_id"])[np.asarray(genes["shape"]) == "flat"]
+            )
+            for way, options in (("plain", {}), ("quality", {"quality_weights": True})):
+                result = dose_response(
+                    cube,
+                    Design(samples, "~ 1"),
+                    dose=AXIS,
+                    by="series",
+                    tests=["spline"],
+                    **options,
+                )
+                for label in ("a", "b"):
+                    table = result.table(None, "spline", series=label)
+                    keep = np.isin(table["feature_id"], list(flat))
+                    joint[way][label].append(np.asarray(table["p_value"])[keep])
+                if way == "plain":
+                    interactions.append(
+                        np.asarray(result.table(None, "spline_interaction")["p_value"])
+                    )
+            for label in ("a", "b"):
+                alone = dose_response(
+                    cube,
+                    Design(samples.filter(samples["series"] == label), "~ 1"),
+                    dose=AXIS,
+                    tests=["spline"],
+                )
+                table = alone.table(None, "spline")
+                keep = np.isin(table["feature_id"], list(flat))
+                joint["alone"][label].append(np.asarray(table["p_value"])[keep])
+
+        def share(way: str, label: str) -> str:
+            return f"{np.mean(np.concatenate(joint[way][label]) <= 0.05):.4f}"
+
+        rows.append(
+            (
+                f"each series' spline test of flat genes, series b's biological SD "
+                f"{sd / 0.25:.1f} times a's, {SPREAD_DATASETS} datasets x 400 genes, "
+                "3 replicates per dose: share of p <= 0.05 in a and b, in one fit; "
+                "with quality_weights=True; each series alone; and of "
+                "spline_interaction, every gene",
+                "the simulated truth",
+                f"{share('plain', 'a')}, {share('plain', 'b')}; "
+                f"{share('quality', 'a')}, {share('quality', 'b')}; "
+                f"{share('alone', 'a')}, {share('alone', 'b')}; "
+                f"{np.mean(np.concatenate(interactions) <= 0.05):.4f}",
                 "n/a",
                 "info",
             )
@@ -1381,7 +1486,7 @@ def main() -> int:
                 "the order of the series",
                 f"{name}, {analysis}",
                 name == "copies"
-                or list(dict.fromkeys(result.summary[cases[name].by].tolist()))
+                or list(dict.fromkeys(result.summary["series"].tolist()))
                 == list(np.atleast_1d(theirs["levels"])),
                 "R sort()",
             )
@@ -1398,6 +1503,7 @@ def main() -> int:
     rows, failures = table_rows(checks)
     rows.append(samples_information(runs["crossed_trend"], on_samples))
     rows += null_information()
+    rows += spread_information()
     print("| check | reference | value | tolerance | result |")
     print("| --- | --- | --- | --- | --- |")
     for row in rows:
