@@ -1485,11 +1485,12 @@ class DoseResponseResult:
         (https://docs.nygen.io/CytePool/statistics/dose-response#dose-compound-screens).
 
         Returns:
-            One row per cell type and series, in the summary's order: ``group_id``,
-            ``series``, ``status``, ``tested`` and ``n_genes_passing_gate``, as in
-            the summary; ``p_value``, the Simes p-value of the series' gate p-values,
-            NaN where its gate did not run; ``adjusted_p_value``, Benjamini-Hochberg
-            over the series of the cell type that have one; and ``active``.
+            A table of one row per cell type and series, in the summary's order,
+            with ``group_id``, ``series``, ``status``, ``tested`` and
+            ``n_genes_passing_gate``, as in the summary; ``p_value``, the Simes
+            p-value of the series' gate p-values, NaN where its gate did not run;
+            ``adjusted_p_value``, Benjamini-Hochberg over the series of the cell
+            type that have one; and ``active``.
 
         Raises:
             ValueError: If the result is not of a screen with a shared vehicle.
