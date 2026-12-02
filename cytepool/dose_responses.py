@@ -580,25 +580,23 @@ class DoseResponseResult:
     tests, which compare each series with the first, the reference, keyed (cell
     type, table, None): ``"spline_interaction"``, ``"nonlinearity_interaction"`` and
     ``"dose_groups_interaction"``, F-tests with the columns of the F-tests above, and
-    ``"linear_trend_interaction"`` and ``"average_change_interaction"``, a
-    contrast's table for two series, whose ``log2_fold_change`` is the second
-    series' slope or average change minus the first's, and an F-test's for more.
-    The slopes and splines of the interaction tests weigh each dose by its samples
-    pooled over the series, so they equal the difference of the series' own
-    ``linear_trend`` estimates and curves where the series keep proportional
-    replicates at each dose
+    ``"linear_trend_interaction"`` and ``"average_change_interaction"``, a contrast's
+    table for two series, whose ``log2_fold_change`` is the second series' slope or
+    average change minus the first's, and an F-test's for more. The slopes and splines
+    of the interaction tests weigh each dose by its samples pooled over the series, so
+    they equal the difference of the series' own ``linear_trend`` estimates and curves
+    where the series keep proportional replicates at each dose
     (https://docs.nygen.io/CytePool/statistics/dose-response#dose-crossed-factors).
 
     ``summary`` has one row per cell type checked, or per cell type and series with
-    ``by``, the series in the column ``series`` after ``group_id``:
-    ``group_id``; ``status``, the check's (``"inferential"``, ``"descriptive"`` or
-    ``"refused"``); ``tested``;
-    ``reason``, why a cell type was not tested, the check's reason or the
-    analysis's when its fit stopped, empty when tested; ``n_dose_groups_tested``,
-    the vehicle and the treated doses compared; ``n_samples_used``;
-    ``n_features_tested``; ``df_residual`` and ``df_prior`` of the fit (medians for
-    dream; with ``by``, of the cell type's one fit), NaN where not tested; ``tests_not_run``, the tests of the design that a
-    tested cell type did not run, whose reasons :meth:`table` gives; and
+    ``by``, the series in the column ``series`` after ``group_id``: ``group_id``;
+    ``status``, the check's (``"inferential"``, ``"descriptive"`` or ``"refused"``);
+    ``tested``; ``reason``, why a cell type was not tested, the check's reason or the
+    analysis's when its fit stopped, empty when tested; ``n_dose_groups_tested``, the
+    vehicle and the treated doses compared; ``n_samples_used``; ``n_features_tested``;
+    ``df_residual`` and ``df_prior`` of the fit (medians for dream; with ``by``, of the
+    cell type's one fit), NaN where not tested; ``tests_not_run``, the tests of the
+    design that a tested cell type did not run, whose reasons :meth:`table` gives; and
     ``n_genes_passing_gate``, NaN where the gate did not run, which is not a cell
     type without responding genes. With ``rules``, also ``rule_set_status``
     (``"analysed"``, ``"inactive: no gene passes the ANOVA pre-modelling test"``,
@@ -805,8 +803,8 @@ class DoseResponseResult:
     def tables(self) -> Mapping[TableKey, Table]:
         """The tables of the tests, by (cell type, test), (cell type, ``"each_dose"``)
         and (cell type, ``"gate"``), or with ``by`` by (cell type, test, series) and
-        (cell type, interaction test, None); the tables of curves,
-        benchmark doses and EC50s are built by :meth:`table` when asked for."""
+        (cell type, interaction test, None); the tables of curves, benchmark doses and
+        EC50s are built by :meth:`table` when asked for."""
         return self._tables
 
     @property
@@ -933,20 +931,19 @@ class DoseResponseResult:
         doses it read, the dose levels ETAP's minimums left out, the genes kept, the
         genes that pass each step and the seed of Williams' permutations. With
         ``by``, ``groups`` holds an entry per cell type and series, whose ``series``
-        names its series, and ``interactions`` one per cell type: its interaction
-        tests' contrasts (``tests``), those that did not run with the reasons
+        names its series, and ``interactions`` one per cell type: its interaction tests'
+        contrasts (``tests``), those that did not run with the reasons
         (``tests_not_run``) and the numerator degrees of freedom of each that ran
-        (``f_test_df1``). Each cell type's ``run_time`` gives the seconds of each of
-        its stages that ran
-        (``linear_model``, which also computes the fit again for the multiple contrast
-        tests and the curves, ``multiple_contrast_tests``, ``gate``, which with a fold
-        change computes the fit again too, ``curves``, ``benchmark_doses`` and
-        ``rule_set``, which holds the rule set's curves and benchmark doses); the
-        provenance's ``run_time`` gives the start (``started_at``, UTC), the seconds of
-        the design check (``design_check``) and of the whole run (``total``); and
-        ``environment`` the computer that ran it: the operating system, the machine,
-        Python's implementation, llvmlite's version, numpy's BLAS and the instruction
-        sets numpy uses (``cpu_features``), and numba's threads.
+        (``f_test_df1``). Each cell type's ``run_time`` gives the seconds of each of its
+        stages that ran (``linear_model``, which also computes the fit again for the
+        multiple contrast tests and the curves, ``multiple_contrast_tests``, ``gate``,
+        which with a fold change computes the fit again too, ``curves``,
+        ``benchmark_doses`` and ``rule_set``, which holds the rule set's curves and
+        benchmark doses); the provenance's ``run_time`` gives the start (``started_at``,
+        UTC), the seconds of the design check (``design_check``) and of the whole run
+        (``total``); and ``environment`` the computer that ran it: the operating system,
+        the machine, Python's implementation, llvmlite's version, numpy's BLAS and the
+        instruction sets numpy uses (``cpu_features``), and numba's threads.
         """
         record: dict[str, Any] = json.loads(self._record)
         return record
@@ -967,21 +964,19 @@ class DoseResponseResult:
                 ``"curves"`` for the curves of named models; ``"benchmark_doses"``
                 for their benchmark doses; ``"ec50s"`` for the EC50s of their Hill
                 curves; or ``"rule_set"`` for the rule set's steps of each gene; with
-                ``by``, also ``"spline_interaction"``,
-                ``"nonlinearity_interaction"``, ``"linear_trend_interaction"``,
-                ``"average_change_interaction"`` or ``"dose_groups_interaction"``
-                for the interaction tests. The class documentation
-                gives the columns.
-            series: With ``by``, the series of a table of one series, as the
-                summary's column of it names it or as the value of the sample
-                table's column; None for the interaction tests, and
-                without ``by``.
+                ``by``, also ``"spline_interaction"``, ``"nonlinearity_interaction"``,
+                ``"linear_trend_interaction"``, ``"average_change_interaction"`` or
+                ``"dose_groups_interaction"`` for the interaction tests. The class
+                documentation gives the columns.
+            series: With ``by``, the series of a table of one series, as the summary's
+                column ``series`` names it or as the value of the sample table's column;
+                None for the interaction tests, and without ``by``.
 
         Raises:
             ValueError: If ``group`` is left out and several cell types were
                 checked, ``name`` is left out, or ``series`` is left out for a table
-                of one series of a result with ``by``, given for a test of the
-                interaction test or given without ``by``.
+                of one series of a result with ``by``, given for an interaction
+                test, or given without ``by``.
             TypeError: If ``group`` is not a string, or ``series`` is not text,
                 True or False, or a number.
             KeyError: If the cell type was not checked or not tested, or the test, or
@@ -2378,34 +2373,33 @@ def dose_response(
     a drug on a pharmacodynamic signature
     (https://docs.nygen.io/CytePool/statistics/dose-response#one-sided-dose-tests).
 
-    With ``by``, a column such as the time, genotype or drug, each of whose values
-    holds a dose series with a vehicle of its own, every cell type is fitted once,
-    with an indicator of each series and of each dose of a series, so that the
-    series share one moderated variance per gene, and each series runs every test,
-    the gate, each dose against the vehicle and the multiple contrast tests, as one
-    series does: ``table(group, name, series=...)`` gives its tables. The
-    interaction tests, whether the series respond alike, ``"spline_interaction"``,
-    ``"nonlinearity_interaction"``, ``"linear_trend_interaction"``,
-    ``"average_change_interaction"`` and ``"dose_groups_interaction"``, compare each
-    series after the first with the first over the same doses, with the spline and
-    the line weighted by each dose's samples pooled over the series: an F-test, or a
-    moderated t-test for a test of one contrast and two series, whose
-    ``log2_fold_change`` is the second series' minus the first's. They run where
-    every series of the cell type is tested and the series compare the same doses.
-    Each series' tests and the interaction tests share one variance per gene, so
-    their error rates hold when the series share their spread; with
+    With ``by``, a column such as the time, genotype or drug, each of whose values holds
+    a dose series with a vehicle of its own, every cell type is fitted once, with an
+    indicator of each series and of each dose of a series, so that the series share one
+    moderated variance per gene, and each series runs every test, the gate, each dose
+    against the vehicle and the multiple contrast tests, as one series does:
+    ``table(group, name, series=...)`` gives its tables. The interaction tests, whether
+    the series respond alike, ``"spline_interaction"``, ``"nonlinearity_interaction"``,
+    ``"linear_trend_interaction"``, ``"average_change_interaction"`` and
+    ``"dose_groups_interaction"``, compare each series after the first with the first
+    over the same doses, with the spline and the line weighted by each dose's samples
+    pooled over the series: an F-test, or a moderated t-test for a test of one contrast
+    and two series, whose ``log2_fold_change`` is the second series' minus the first's.
+    They run where every series of the cell type is tested and the series compare the
+    same doses. Each series' tests and the interaction tests share one variance per
+    gene, so their error rates hold when the series share their spread; with
     ``quality_weights=True``, voom weighs each sample by its own spread
     (https://docs.nygen.io/CytePool/statistics/dose-response#dose-crossed-factors).
     A run with ``by`` takes no curves, benchmark doses, averaging, rule set or
     scores: ``dose_response`` on one series' samples gives them.
 
-    The design is checked first by :func:`~cytepool.check_dose_design`, with
-    ``by``, ``batch``, ``groups``, ``min_cells`` and ``min_counts``, and the check is
-    kept as the result's ``design_report``: cell types that it calls descriptive or refused
-    are listed with its reason and not fitted. A cell type tests the dose groups
-    that keep a sample there and that the design can compare with the vehicle; a
-    test that its dose groups cannot estimate, such as a spline of more columns than
-    its doses support, is not run there, with the reason.
+    The design is checked first by :func:`~cytepool.check_dose_design`, with ``by``,
+    ``batch``, ``groups``, ``min_cells`` and ``min_counts``, and the check is kept as
+    the result's ``design_report``: cell types that it calls descriptive or refused are
+    listed with its reason and not fitted. A cell type tests the dose groups that keep a
+    sample there and that the design can compare with the vehicle; a test that its dose
+    groups cannot estimate, such as a spline of more columns than its doses support, is
+    not run there, with the reason.
 
     Args:
         data: A cube with a ``counts`` layer, as :func:`~cytepool.limma_voom` takes;
@@ -2427,11 +2421,12 @@ def dose_response(
             each of whose values holds a dose series with a vehicle of its own,
             crossed with dose; None (default) for one series. The series are ordered
             as the design orders a factor's levels: by the levels the design was
-            given for the column, such as ``Design(samples, "~ 1",
-            levels={"genotype": ["WT", "KO"]})``, or a pandas categorical's
-            categories, else numbers ascending, False before True and text sorted by
-            Unicode code point. The first is the reference that the interaction
-            tests compare the others with. The design's terms may not use it.
+            given for the column, such as
+            ``Design(samples, "~ 1", levels={"genotype": ["WT", "KO"]})``, or a
+            pandas categorical's categories, else numbers ascending, False before
+            True and text sorted by Unicode code point. The first is the reference
+            that the interaction tests compare the others with. The design's terms
+            may not use it.
         tests: A test name, or a list of them, among ``"spline"``,
             ``"nonlinearity"``, ``"linear_trend"``, ``"average_change"``,
             ``"dose_groups"``, ``"dunnett"``, ``"williams"`` and ``"mcp"``; None runs
@@ -5277,8 +5272,8 @@ def _group_record(fit: _CellTypeFit) -> dict[str, Any]:
 
 
 def _interaction_record(found: _InteractionFit) -> dict[str, Any]:
-    """The record of a cell type's interaction tests: their contrasts,
-    those that did not run with the reason, and the numerator df of each that ran."""
+    """The record of a cell type's interaction tests: their contrasts, those that did
+    not run with the reason, and the numerator df of each that ran."""
     tests = {} if found.interactions is None else found.interactions.tests
     ran = {name: names for name, names in tests.items() if name in found.tables}
     df1 = found.record["fit"]["f_test_df1"] if found.record else {}

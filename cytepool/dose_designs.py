@@ -338,9 +338,9 @@ class DoseDesignReport:
     def settings(self) -> dict[str, Any]:
         """The settings of the check as a new dict, with ``dose``, the axis as
         :meth:`DoseAxis.to_dict` gives it, which ``DoseAxis(**settings["dose"])``
-        rebuilds, ``by``, ``batch``, ``rules``, ``sex``, ``min_cells``,
-        ``min_counts`` and ``groups``, as given, and ``values``, the kind of values of
-        samples checked, None for a cube."""
+        rebuilds, ``by``, ``batch``, ``rules``, ``sex``, ``min_cells``, ``min_counts``
+        and ``groups``, as given, and ``values``, the kind of values of samples checked,
+        None for a cube."""
         settings: dict[str, Any] = json.loads(self._settings)
         return settings
 
@@ -350,9 +350,8 @@ class DoseDesignReport:
 
         Args:
             group: A group id; may be left out when the report checked one group.
-            series: With ``by``, the series, as the report's column ``series``
-                names it or as the value of the sample table's column; refused
-                without ``by``.
+            series: With ``by``, the series, as the report's column ``series`` names it
+                or as the value of the sample table's column; refused without ``by``.
 
         Raises:
             ValueError: If ``group`` is left out and the report checked several,
@@ -591,16 +590,16 @@ def check_dose_design(
             or holds a numpy masked array.
         ValueError: If the design has random effects that are not random
             intercepts, has no ``sample_id`` column, names samples the cube does not
-            have or names a sample twice; if its terms use the dose column, the
-            axis's columns or the ``by`` column; if the dose, ``by``, ``batch`` or
-            ``sex`` column is missing or holds a missing value; if a dose is not
-            finite or is negative, or two doses differ by less than 1e-8 of the dose;
-            if ``by`` is the dose column, holds one series or values that would name
-            the same series, or the design's levels for it leave out a value; if ``rules``
-            names no rule set, is given with ``by``, or ``sex`` is given without
-            ``rules``; or if an option is out of range. For scores, if the activities are of
-            contrasts, no design sample is among the scores' samples, the design has
-            random effects, or ``groups``, ``min_cells`` or ``min_counts`` is given.
+            have or names a sample twice; if its terms use the dose column, the axis's
+            columns or the ``by`` column; if the dose, ``by``, ``batch`` or ``sex``
+            column is missing or holds a missing value; if a dose is not finite or is
+            negative, or two doses differ by less than 1e-8 of the dose; if ``by`` is
+            the dose column, holds one series or values that would name the same series,
+            or the design's levels for it leave out a value; if ``rules`` names no rule
+            set, is given with ``by``, or ``sex`` is given without ``rules``; or if an
+            option is out of range. For scores, if the activities are of contrasts, no
+            design sample is among the scores' samples, the design has random effects,
+            or ``groups``, ``min_cells`` or ``min_counts`` is given.
         KeyError: If a group is not in the cube.
     """
     inputs = _checked_inputs(
