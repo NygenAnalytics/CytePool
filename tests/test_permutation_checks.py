@@ -47,7 +47,8 @@ from cytepool import (
     points_of_departure,
     simulate_dose_series,
 )
-from cytepool.permutation_checks import _PointsStage, _statistics, _units
+from cytepool._point_of_departure_runs import PointsRerun
+from cytepool.permutation_checks import _points_table, _statistics, _units
 
 DATA = Path(__file__).parent / "data" / "dose_gate"
 AXIS = DoseAxis("dose", unit="ug/kg", metric="administered")
@@ -1408,18 +1409,21 @@ def test_runs_that_tie_the_true_point_of_departure_count_against_it() -> None:
     # named without a value in the summary) lies below every value: against a true
     # value of 0.5 the runs -inf and 0.3 count, and a true value in that case ties
     # with the runs in it.
-    def stage_of(etap: float, status: str) -> _PointsStage:
+    def stage_of(etap: float, status: str) -> PointsRerun:
         summary = Table(
             {
                 "group_id": ["liver"] * 2,
                 "rule": ["ntp_2018", "etap_2024"],
                 "point_of_departure": [0.1, etap],
                 "status": ["below a tenth of the lowest dose", status],
+                "reason": ["", ""],
                 "gene_set": ["s1", "s2"],
                 "n_genes_entered": [10.0] * 2,
+                "lowest_dose": [1.0] * 2,
+                "top_dose": [10.0] * 2,
             }
         )
-        return _PointsStage(
+        return PointsRerun(
             points=PointsOfDeparture(summary, {}, {}),
             analysis=None,  # type: ignore[arg-type]
             arguments={},
@@ -1436,13 +1440,13 @@ def test_runs_that_tie_the_true_point_of_departure_count_against_it() -> None:
     )
     stage = stage_of(0.5, "below the lowest dose")
     assert stage.true_values("liver").points.tolist() == [0.1, 0.5]
-    found = stage.table([{"group_id": "liver"}], {"liver": runs})
+    found = _points_table(stage, [{"group_id": "liver"}], {"liver": runs})
     assert found["p_value"].tolist() == [3 / 5, 3 / 5]
     assert found["share_of_runs_with_a_point_of_departure"].tolist() == [0.75, 0.5]
     assert found["n_runs"].tolist() == [4, 4]
     stage = stage_of(np.nan, "no value")
     assert stage.true_values("liver").points.tolist() == [0.1, -np.inf]
-    found = stage.table([{"group_id": "liver"}], {"liver": runs})
+    found = _points_table(stage, [{"group_id": "liver"}], {"liver": runs})
     assert found["p_value"].tolist() == [3 / 5, 2 / 5]
     assert math.isnan(found["point_of_departure"][1])
 

@@ -8,8 +8,10 @@ record, so that each run is the analysis of the result. A result of
 """
 
 import inspect
-from collections.abc import Callable, Collection, Mapping
+from collections.abc import Callable, Collection, Mapping, Sequence
 from typing import Any
+
+import numpy as np
 
 from .benchmark_responses import BenchmarkResponse
 from .design import Design
@@ -19,7 +21,9 @@ from .dose_responses import (
     EACH_DOSE,
     MCP,
     SET_BY_DOSE_RESPONSE,
+    SPLINE,
     DoseResponseResult,
+    dose_response,
 )
 from .table import Table
 
@@ -152,3 +156,55 @@ def design_of(design: Design, samples: Table) -> Design:
         random=[str(effect) for effect in design.random] or None,
         levels={name: list(values) for name, values in design.levels.items()},
     )
+
+
+def run_on_samples(
+    result: DoseResponseResult, rows: Sequence[int], groups: Sequence[str]
+) -> DoseResponseResult:
+    """:func:`~cytepool.dose_response` on some rows of the result's design, in the
+    cell types given, with every setting of the result: its axis, seed and batch, its
+    gate, and its curves and benchmark responses or its rule set."""
+    # A result keeps both or neither, and points_of_departure refuses neither.
+    design, cube = result.design, result.cube
+    assert design is not None and cube is not None
+    return dose_response(
+        cube,
+        design_of(design, design.samples.take(np.asarray(rows, dtype=np.int64))),
+        dose=result.dose,
+        groups=list(groups),
+        rng=result.settings["seed"],
+        batch=result.settings["batch"],
+        **dose_response_arguments(result, potency=True),
+    )
+
+
+def dose_shortfall(result: DoseResponseResult, rows: Sequence[int]) -> str:
+    """Which setting of the result the doses of some rows of its design cannot hold,
+    as a clause for the caller to place, or '': a recorded ``spline_df``, which needs
+    one dose on the axis more than its columns; the gate's spline test, which needs
+    two doses on the axis; and the MCP step as the gate's test, which needs two
+    treated doses. dose_response refuses a design short of them."""
+    assert result.design is not None
+    values = np.asarray(result.design.samples[result.dose.column], dtype=np.float64)
+    kept = values[np.asarray(rows, dtype=np.int64)]
+    # The doses on the axis, without the vehicle when it is a group of its own.
+    positions = result.dose.positions(kept)
+    on_axis = int(np.unique(positions[~np.isnan(positions)]).size)
+    treated = int(np.unique(kept[kept > 0.0]).size)
+    spline_df = result.settings["spline_df"]
+    test = result.gate["test"]
+    needs: list[tuple[str, int, str, int]] = []
+    if spline_df is not None:
+        setting = f"the analysis's spline_df of {spline_df}"
+        needs.append((setting, spline_df + 1, "doses on the axis", on_axis))
+    if test == SPLINE:
+        needs.append(("the gate's test 'spline'", 2, "doses on the axis", on_axis))
+    if test == MCP:
+        needs.append(("the gate's test 'mcp'", 2, "treated doses", treated))
+    for setting, needed, kind, left in needs:
+        if left < needed:
+            return (
+                f"{setting} needs {needed} {kind}, and {left} "
+                f"remain{'s' if left == 1 else ''}"
+            )
+    return ""

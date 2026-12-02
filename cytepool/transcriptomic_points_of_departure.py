@@ -51,7 +51,7 @@ from ._masked_arrays import real_array, reject_masked
 from ._messages import close_matches, fitted_lines, listing, quoted
 from ._options import checked_choice, checked_flag, integral_number, recorded_seed
 from ._ranked_genes import gene_set_collection
-from ._reruns import design_of, dose_response_arguments
+from ._reruns import dose_shortfall, run_on_samples
 from ._sample_scores import value_kind
 from .benchmark_responses import BenchmarkResponse
 from ._run_environment import RunTimes
@@ -61,7 +61,6 @@ from .dose_responses import (
     GATE,
     RULE_SET,
     DoseResponseResult,
-    dose_response,
 )
 from .gene_sets import GeneSets
 from .stats._points_of_departure import (
@@ -1518,8 +1517,8 @@ def _without_top_dose(
     dose_response per distinct top dose, on the design's samples below it, with
     every setting of the result."""
     # A result keeps both or neither, and points_of_departure refuses neither.
-    design, cube = result.design, result.cube
-    assert design is not None and cube is not None
+    design = result.design
+    assert design is not None
     rules = tuple(settings["rules"])
     by_top: dict[float, list[str]] = {}
     reasons: dict[str, str] = {}
@@ -1539,33 +1538,18 @@ def _without_top_dose(
             continue
         by_top.setdefault(treated[-1], []).append(group)
     values = np.asarray(design.samples[result.dose.column], dtype=np.float64)
-    spline_df = result.settings["spline_df"]
     found: dict[str, _CellType] = {}
     runs: list[dict[str, Any]] = []
     left_out: dict[str, float] = {}
     for top, groups in by_top.items():
-        rows = np.flatnonzero(values < top)
-        # The doses on the axis, without the vehicle when it is a group of its own.
-        positions = result.dose.positions(values[rows])
-        distinct = np.unique(positions[~np.isnan(positions)]).size
-        if spline_df is not None and spline_df > distinct - 1:
+        rows = np.flatnonzero(values < top).tolist()
+        shortfall = dose_shortfall(result, rows)
+        if shortfall:
             for group in groups:
-                reasons[group] = (
-                    f"the analysis's spline_df of {spline_df} needs "
-                    f"{spline_df + 1} doses on the axis, and {distinct} remain "
-                    "without the top dose"
-                )
+                reasons[group] = f"{shortfall} without the top dose"
             continue
-        rerun = dose_response(
-            cube,
-            design_of(design, design.samples.take(rows)),
-            dose=result.dose,
-            groups=groups,
-            rng=result.settings["seed"],
-            batch=result.settings["batch"],
-            **dose_response_arguments(result, potency=True),
-        )
-        runs.append({"top_dose": top, "groups": groups, "n_samples": int(rows.size)})
+        rerun = run_on_samples(result, rows, groups)
+        runs.append({"top_dose": top, "groups": groups, "n_samples": len(rows)})
         for group in groups:
             found[group] = _cell_type(rerun, group, rule_set, reading, rules, 0, 0)
             left_out[group] = top

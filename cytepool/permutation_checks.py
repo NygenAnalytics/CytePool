@@ -61,6 +61,7 @@ from ._group_fits import group_positions
 from ._masked_arrays import reject_masked
 from ._messages import close_matches, fitted_lines, listing
 from ._options import positive_integer, recorded_seed
+from ._point_of_departure_runs import ROUNDING, PointsRerun, RunValues
 from ._reruns import design_of, dose_response_arguments
 from ._sample_scores import value_kind
 from .cube import Cube
@@ -72,27 +73,15 @@ from .dose_responses import (
     dose_response,
     gate_text,
 )
-from ._rule_sets import SET_GENES
-from .stats._points_of_departure import (
-    MIN_GENES,
-    NO_VALUE,
-    NOT_ANALYSED,
-    SET_RULES,
-    compared_values,
-    random_summary,
-)
+from .stats._points_of_departure import NO_VALUE, random_summary
 from .table import Table
-from .transcriptomic_points_of_departure import PointsOfDeparture, points_of_departure
+from .transcriptomic_points_of_departure import PointsOfDeparture
 
 __all__ = ["PermutationCheck", "permutation_check"]
 
 # The third word of each cell type's seed sequence, a stream of its own beside those
 # of dose_response's multiple contrast tests (their positions, 0 to 2).
 _STREAM = 1000
-# The relative difference within which two gates' p-values are the same up to
-# rounding: runs of one labelling on other machines, or with other tests beside the
-# gate's, differ by about 1e-13.
-_ROUNDING = 1e-9
 # The statistics of a cell type's runs, NaN for a cell type not checked.
 _STATISTICS = (
     "share_of_runs_with_passing_genes",
@@ -478,7 +467,7 @@ def permutation_check(
     """
     stage = None
     if isinstance(result, PointsOfDeparture):
-        stage = _PointsStage.of(result)
+        stage = PointsRerun.of(result)
         result = stage.analysis
     elif not isinstance(result, DoseResponseResult):
         raise TypeError(
@@ -520,7 +509,7 @@ def permutation_check(
         _summary(records, tables),
         tables,
         provenance,
-        points_of_departure=stage.table(records, tables),
+        points_of_departure=_points_table(stage, records, tables),
     )
 
 
@@ -627,7 +616,7 @@ def _same_gate(theirs: Table, ours: Table) -> bool:
             np.allclose(
                 np.asarray(theirs["p_value"]),
                 np.asarray(ours["p_value"]),
-                rtol=_ROUNDING,
+                rtol=ROUNDING,
                 atol=0.0,
                 equal_nan=True,
             )
@@ -639,148 +628,45 @@ def _same_gate(theirs: Table, ours: Table) -> bool:
 # The points of departure of runs.
 
 
-@dataclass(frozen=True)
-class _PointsStage:
-    """The stage of a check of points of departure: the analysis they read, the
-    arguments that run it again whole, its rules, the fewest genes a rule needs, and
-    whether a rule set chooses the genes."""
+def _points_table(
+    stage: PointsRerun, records: list[dict[str, Any]], tables: Mapping[str, Table]
+) -> Table:
+    """One row per cell type asked for and rule: the true point of departure, the
+    runs, the share of runs with a value and the p-value; NaN where a cell type was
+    not checked."""
+    rows: list[dict[str, Any]] = []
+    for record in records:
+        group = record["group_id"]
+        for i, rule in enumerate(stage.rules):
+            row: dict[str, Any] = {"group_id": group, "rule": rule}
+            found = tables.get(group)
+            if found is not None:
+                true = float(stage.true_values(group).points[i])
+                values = np.asarray(found[f"point_of_departure_{rule}"])
+                _, share, p = random_summary(true, values)
+                row |= {
+                    "point_of_departure": true if math.isfinite(true) else math.nan,
+                    "n_runs": len(found),
+                    "share_of_runs_with_a_point_of_departure": share,
+                    "p_value": p,
+                }
+            rows.append(row)
 
-    points: PointsOfDeparture
-    analysis: DoseResponseResult
-    arguments: dict[str, Any]
-    rules: tuple[str, ...]
-    fewest_genes: int
-    rule_set: bool
+    def numbers(name: str) -> np.ndarray:
+        return np.array([row.get(name, np.nan) for row in rows], dtype=np.float64)
 
-    @classmethod
-    def of(cls, points: PointsOfDeparture) -> "_PointsStage":
-        analysis = points.result
-        if analysis is None:
-            raise ValueError(
-                "the points of departure keep no analysis to run again: they are the "
-                "runs without the top dose, or were rebuilt without it; check the "
-                "PointsOfDeparture that points_of_departure returned"
-            )
-        rules = tuple(points.settings["rules"])
-        return cls(
-            points=points,
-            analysis=analysis,
-            arguments=dose_response_arguments(analysis, potency=True),
-            rules=rules,
-            fewest_genes=min(SET_GENES if r in SET_RULES else MIN_GENES for r in rules),
-            rule_set=analysis.settings["rules"] is not None,
-        )
-
-    def values(self, run: DoseResponseResult, group: str) -> "_Values":
-        """The genes that entered a run's rules, and each rule's value and status."""
-        found = points_of_departure(
-            run,
-            gene_sets=self.points.gene_sets,
-            rules=list(self.rules),
-            id_column=self.points.settings["id_column"],
-            n_random_collections=0,
-            rng=0,
-        )
-        return _values_of(found.summary, group)
-
-    def unchecked(self, group: str) -> str:
-        """Why a cell type's points of departure cannot be checked, or ''."""
-        summary = self.points.summary
-        rows = np.flatnonzero(summary["group_id"] == group)
-        if rows.size and summary["status"][rows[0]] == NOT_ANALYSED:
-            return f"its points of departure were not analysed: {summary['reason'][rows[0]]}"
-        return ""
-
-    def true_values(self, group: str) -> "_Values":
-        return _values_of(self.points.summary, group)
-
-    def record(self) -> dict[str, Any]:
-        """The stage's settings, for the provenance."""
-        settings = self.points.settings
-        return {
-            "rules": list(self.rules),
-            "genes": settings["genes"],
-            "id_column": settings["id_column"],
-            "gene_sets": self.points.provenance["gene_sets"],
+    return Table(
+        {
+            "group_id": text_column([row["group_id"] for row in rows]),
+            "rule": text_column([row["rule"] for row in rows]),
+            "point_of_departure": numbers("point_of_departure"),
+            "n_runs": np.array([row.get("n_runs", 0) for row in rows], np.int64),
+            "share_of_runs_with_a_point_of_departure": numbers(
+                "share_of_runs_with_a_point_of_departure"
+            ),
+            "p_value": numbers("p_value"),
         }
-
-    def table(
-        self, records: list[dict[str, Any]], tables: Mapping[str, Table]
-    ) -> Table:
-        """One row per cell type asked for and rule: the true point of departure, the
-        runs, the share of runs with a value and the p-value; NaN where a cell type
-        was not checked."""
-        rows: list[dict[str, Any]] = []
-        for record in records:
-            group = record["group_id"]
-            for i, rule in enumerate(self.rules):
-                row: dict[str, Any] = {"group_id": group, "rule": rule}
-                found = tables.get(group)
-                if found is not None:
-                    true = float(self.true_values(group).points[i])
-                    values = np.asarray(found[f"point_of_departure_{rule}"])
-                    _, share, p = random_summary(true, values)
-                    row |= {
-                        "point_of_departure": true if math.isfinite(true) else math.nan,
-                        "n_runs": len(found),
-                        "share_of_runs_with_a_point_of_departure": share,
-                        "p_value": p,
-                    }
-                rows.append(row)
-
-        def numbers(name: str) -> np.ndarray:
-            return np.array([row.get(name, np.nan) for row in rows], dtype=np.float64)
-
-        return Table(
-            {
-                "group_id": text_column([row["group_id"] for row in rows]),
-                "rule": text_column([row["rule"] for row in rows]),
-                "point_of_departure": numbers("point_of_departure"),
-                "n_runs": np.array([row.get("n_runs", 0) for row in rows], np.int64),
-                "share_of_runs_with_a_point_of_departure": numbers(
-                    "share_of_runs_with_a_point_of_departure"
-                ),
-                "p_value": numbers("p_value"),
-            }
-        )
-
-
-def _values_of(summary: Table, group: str) -> "_Values":
-    """A cell type's genes, values and statuses in a summary of points of
-    departure."""
-    rows = np.flatnonzero(summary["group_id"] == group)
-    return _Values(
-        float(summary["n_genes_entered"][rows[0]]),
-        compared_values(
-            summary["point_of_departure"][rows],
-            summary["status"][rows],
-            summary["gene_set"][rows],
-        ),
-        tuple(summary["status"][rows].tolist()),
     )
-
-
-@dataclass(frozen=True)
-class _Values:
-    """The genes that entered a run's rules (NaN where the run stopped at the gate),
-    and each rule's point of departure as random collections compare it (NaN without
-    a value, -inf for ETAP's no value more than 3-fold below the lowest dose) and
-    status."""
-
-    n_genes: float
-    points: np.ndarray
-    statuses: tuple[str, ...]
-
-    def same(self, other: "_Values") -> bool:
-        return (
-            self.statuses == other.statuses
-            and bool(
-                np.allclose(
-                    self.points, other.points, rtol=_ROUNDING, atol=0.0, equal_nan=True
-                )
-            )
-            and self.n_genes == other.n_genes
-        )
 
 
 @dataclass(frozen=True)
@@ -789,10 +675,10 @@ class _Found:
     departure, the values of each."""
 
     counts: list[int]
-    values: list[_Values]
+    values: list[RunValues]
 
 
-def _runs_table(found: _Found, stage: _PointsStage | None) -> Table:
+def _runs_table(found: _Found, stage: PointsRerun | None) -> Table:
     """A cell type's runs, with the genes and points of departure of each."""
     columns: dict[str, Any] = {
         "run": np.arange(1, len(found.counts) + 1, dtype=np.int64),
@@ -968,7 +854,7 @@ def _check_cell_type(
     group: str,
     n_permutations: int,
     seed: int,
-    stage: _PointsStage | None,
+    stage: PointsRerun | None,
 ) -> tuple[dict[str, Any], _Found]:
     """Run the gate of a cell type on permuted dose labels, and with points of
     departure the whole analysis and the rules, or say why not: the cell type's
@@ -998,7 +884,7 @@ def _check_cell_type(
     if true is None or not _same_gate(true, ours):
         raise ValueError(
             f"{group!r} run again with its true doses does not give the result's gate, "
-            f"the same genes with p-values equal up to a relative {_ROUNDING:g} and "
+            f"the same genes with p-values equal up to a relative {ROUNDING:g} and "
             "the same calls: the cube's values, the options or CytePool changed since "
             "the analysis; analyse the cube again and check that result"
         )
@@ -1009,7 +895,7 @@ def _check_cell_type(
             raise ValueError(
                 f"{group!r} run again whole with its true doses does not give its "
                 "points of departure, the same genes, values equal up to a relative "
-                f"{_ROUNDING:g} and the same statuses: the cube's values, the options "
+                f"{ROUNDING:g} and the same statuses: the cube's values, the options "
                 "or CytePool changed since the analysis; compute the points of "
                 "departure again and check them"
             )
@@ -1042,7 +928,7 @@ def _runs(
     units: _Units,
     assignments: list[tuple[int, ...]],
     true: Table,
-    stage: _PointsStage | None,
+    stage: PointsRerun | None,
 ) -> tuple[_Found, list[int]]:
     """The genes that the gate passes in each run, and with points of departure each
     run's values; and the runs, numbered from 1, whose gate gives the true doses'
@@ -1079,7 +965,7 @@ def _runs(
         else:
             n_rules = len(stage.rules)
             values.append(
-                _Values(
+                RunValues(
                     0.0 if count == 0 else math.nan,
                     np.full(n_rules, np.nan),
                     (NO_VALUE,) * n_rules,
