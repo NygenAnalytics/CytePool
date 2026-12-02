@@ -69,6 +69,7 @@ Usage:
 """
 
 import argparse
+import gc
 import json
 import os
 import resource
@@ -1289,9 +1290,28 @@ def write_fixtures(screen: Case, single: Case, theirs: dict[str, Any]) -> None:
 
 def benchmark() -> None:
     """One line of sci-Plex's size, 1,536 wells on 16 plates and 188 compounds at 4
-    doses, of 10,000 genes: the check and the tests with the default gate, timed with
-    the peak memory of this process; and the dense per-gene fit's time on 20 genes,
-    which the swept fit replaces."""
+    doses, of 10,000 genes: the check and the tests with the default gate, timed in a
+    second call after a first that compiles, with the peak memory of this process;
+    the dense per-gene fit's time on 20 genes, which the swept fit replaces; and the
+    weighted fit of 20,000 genes x 200 samples that linear_models.py --benchmark
+    times, the baseline of the epic's targets."""
+    rng = np.random.default_rng(1)
+    n_samples = 200
+    groups = np.repeat(np.arange(4), n_samples // 4)
+    x = np.column_stack(
+        [np.ones(n_samples)]
+        + [(groups == g).astype(float) for g in (1, 2, 3)]
+        + [rng.normal(50.0, 10.0, n_samples), rng.normal(0.0, 1.0, n_samples)]
+    )
+    y = rng.normal(6.0, 1.0, (n_samples, 20_000))
+    weights = np.exp(rng.normal(0.0, 0.5, y.shape))
+    fit_linear_model(y, x, weights=weights)
+    start = time.perf_counter()
+    fit_linear_model(y, x, weights=weights)
+    baseline = time.perf_counter() - start
+    print(
+        f"Baseline: weighted fit_linear_model, 20,000 genes x 200 samples, {baseline:.3f} s"
+    )
     draws = _generators(SEED + 9)
     rng = draws["layout"]
     n_genes = 10_000
@@ -1300,15 +1320,25 @@ def benchmark() -> None:
     counts, cells = draw_line(draws, wells, n_genes, {}, None, 0.2, base)
     cube = screen_cube({"A549": wells}, {"A549": (counts, cells)}, n_genes)
     design = Design(cube.samples, "~ plate")
+
+    def run_line() -> Any:
+        return dose_response(
+            cube,
+            design,
+            dose=AXIS,
+            by="compound",
+            shared_vehicle=VEHICLE,
+            min_cells=MIN_CELLS,
+        )
+
     start = time.perf_counter()
-    result = dose_response(
-        cube,
-        design,
-        dose=AXIS,
-        by="compound",
-        shared_vehicle=VEHICLE,
-        min_cells=MIN_CELLS,
-    )
+    run_line()  # compiles, unless numba's cache holds the routines
+    first = time.perf_counter() - start
+    # The first call's result is freed before the second call, so that the peak
+    # memory is that of one call.
+    gc.collect()
+    start = time.perf_counter()
+    result = run_line()
     elapsed = time.perf_counter() - start
     peak = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss / 1e6
     tested = int(np.count_nonzero(result.summary["tested"]))
@@ -1318,7 +1348,10 @@ def benchmark() -> None:
         f"sci-Plex-sized line: {len(wells):,} wells, {tested} compounds tested, {genes:,} genes tested"
     )
     print(
-        f"  dose_response: {elapsed:.1f} s (design check {stages['design_check']:.1f} s); peak memory {peak:.2f} GB"
+        f"  dose_response: {elapsed:.1f} s, {elapsed / baseline:.0f} baselines "
+        f"(design check {stages['design_check']:.1f} s; the first call, which "
+        f"compiles unless numba's cache holds the routines, {first:.1f} s); "
+        f"peak memory {peak:.2f} GB"
     )
     # The dense fit that the swept fit replaces: each gene's weighted fit of the
     # plates and every dose group, on 20 genes with weights like voom's.
