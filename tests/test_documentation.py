@@ -1853,6 +1853,7 @@ def test_every_dataset_records_its_source_licence_citation_and_contents() -> Non
         "kang2018",
         "hallmark_interferon_alpha",
         "nault2022_liver",
+        "srivatsan2020_a549",
         "go_biological_process_mouse",
     }
     for dataset_id, dataset in datasets.DATASETS.items():

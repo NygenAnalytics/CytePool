@@ -4,8 +4,9 @@ Several pages read the same data: a simulated single-cell study (its cells, and 
 cube pooled from them), a simulated bulk RNA-seq experiment, six simulated cohorts of
 one disease, a simulated dose series, the published interferon-beta stimulation of
 Kang et al. (2018), the MSigDB Hallmark gene set of the interferon-alpha response, the
-published livers of mice dosed with TCDD of Nault et al. (2022, 2023), and the Gene
-Ontology's biological processes of mouse genes. This script makes them
+published livers of mice dosed with TCDD of Nault et al. (2022, 2023), the A549 wells of
+the sci-Plex screen of Srivatsan et al. (2020), and the Gene Ontology's biological
+processes of mouse genes. This script makes them
 deterministically into a cache outside the repository and records, for each, where it
 comes from, its licence, how to cite it, the SHA-256 of every file it downloads, and
 what it must contain: the fingerprint of every cube it writes and the digest of every
@@ -30,7 +31,9 @@ in the same directory (``GSE96583_DATA``, else ``cytepool-validation/GSE96583`` 
 the same cache root), so a machine downloads them once; those of Nault et al. are
 ``validation/tcdd_liver_dose_response.py``'s, in ``GSE184506_DATA``, else
 ``cytepool-validation/GSE184506``. Pooling the 131,613 nuclei of ``nault2022_liver``
-holds their counts in memory, 4.5 GB at the peak.
+holds their counts in memory, 4.5 GB at the peak. ``srivatsan2020_a549`` downloads 3.2
+GB and reads a count matrix of 3.1 GB compressed, so prepare it in a container rather
+than on a workstation: its build took 2.7 minutes on 4 cores, and its cube is 33 MB.
 """
 
 import argparse
@@ -969,6 +972,182 @@ def _nault_cube(
     )
 
 
+# Srivatsan et al. (2020): GEO sample GSM4150378 of series GSE139944, the sci-Plex
+# screen of 188 compounds in three cell lines.
+SRIVATSAN_GEO = "https://ftp.ncbi.nlm.nih.gov/geo/samples/GSM4150nnn/GSM4150378/suppl/"
+SRIVATSAN_PREFIX = "GSM4150378_sciPlex3_"
+SRIVATSAN_FILES = {  # sizes and checksums of GEO's files, read 2026-12-02
+    "A549_MCF7_K562_screen_UMI.count.matrix.gz": (
+        3_096_224_606,
+        "7d632716aa6ed0fc1780996003d0abc440ff78340609bceaaa4c8ade9345d00a",
+    ),
+    "A549_MCF7_K562_screen_cell.annotations.txt.gz": (
+        2_770_264,
+        "5db11591747a49f07ceb90a070971d60816591911f1022171adba7d8d032f379",
+    ),
+    "A549_MCF7_K562_screen_gene.annotations.txt.gz": (
+        806_168,
+        "fbe43028cfb75dc5ebf383cbbbb100da6b51e7be8e2e74f6354f7c59b9fda7c2",
+    ),
+    "pData.txt.gz": (
+        84_673_357,
+        "860ba5c21846e2cfe97c39c805895982ef9db4b108cdf8b841a4a91be65024c2",
+    ),
+    "A549_MCF7_K562_hashTable_metadata.txt.gz": (
+        64_715,
+        "98a65191d343d149c5742cf6e7b734d403e853d165da800fa2daea41b978a2ff",
+    ),
+}
+# The wells of A549 at 24 hours: 16 culture plates of 96 wells, two vehicle wells on
+# each, and 188 compounds at 4 doses in a rep1 and a rep2 well.
+SRIVATSAN_WELLS, SRIVATSAN_COMPOUNDS = 1_536, 188
+# The bytes of the count matrix read at a time.
+SRIVATSAN_CHUNK = 1 << 28
+
+
+def srivatsan2020_a549(downloads: Path, output: Path) -> None:
+    """The A549 wells of the sci-Plex screen at 24 hours (Srivatsan et al. 2020).
+
+    A549 cells were treated with 188 compounds at 10 nM to 10 uM, 2 wells each, and
+    the vehicle in 2 wells of each of 16 culture plates, and each nucleus's well read
+    from its hash oligo. The cube pools the nuclei that the authors assigned to a well
+    of A549 at 24 hours (their ``pData``) into the well's profile: 1,536 samples x the
+    genes with a count there, with the cells of each well. Each nucleus is joined to its
+    well by its barcode, never by position.
+    """
+    cube = _srivatsan_cube(downloads)
+    write_cube(cube, output / "srivatsan2020_a549.cube.zarr", overwrite=True)
+
+
+def _srivatsan_cube(downloads: Path) -> Cube:
+    """The cube of the A549 wells at 24 hours, from GEO's files in ``downloads``."""
+    files = {name: downloads / (SRIVATSAN_PREFIX + name) for name in SRIVATSAN_FILES}
+    wells = _srivatsan_wells(files["A549_MCF7_K562_hashTable_metadata.txt.gz"])
+    well_of = {combo: w for w, combo in enumerate(wells["sample_id"])}
+    cells, pathways = _srivatsan_cells(files["pData.txt.gz"], well_of)
+    with gzip.open(files["A549_MCF7_K562_screen_cell.annotations.txt.gz"], "rt") as f:
+        barcodes = [line.split("\t")[0] for line in f]
+    _require(
+        len(set(barcodes)) == len(barcodes), "the matrix's cell barcodes are distinct"
+    )
+    # The well of each column of the count matrix, -1 for nuclei of other wells.
+    column_well = np.array([cells.get(code, -1) for code in barcodes], dtype=np.int64)
+    _require(
+        int(np.count_nonzero(column_well >= 0)) == len(cells),
+        "every nucleus assigned to an A549 well at 24 hours is in the count matrix",
+    )
+    with gzip.open(files["A549_MCF7_K562_screen_gene.annotations.txt.gz"], "rt") as f:
+        header = f.readline().split()
+        _require(
+            header == ["id", "gene_short_name"], "the gene table lists ids and symbols"
+        )
+        genes = [line.split() for line in f]
+    counts = np.zeros((SRIVATSAN_WELLS, len(genes)), dtype=np.int64)
+    entries = 0
+    with gzip.open(files["A549_MCF7_K562_screen_UMI.count.matrix.gz"], "rb") as f:
+        rest = b""
+        while chunk := f.read(SRIVATSAN_CHUNK):
+            # The matrix's lines are "gene cell count", counted from 1; a chunk ends
+            # at its last whole line.
+            chunk = rest + chunk
+            end = chunk.rfind(b"\n") + 1
+            rest = chunk[end:]
+            block = np.fromstring(chunk[:end], dtype=np.int64, sep=" ").reshape(-1, 3)
+            entries += block.shape[0]
+            well = column_well[block[:, 1] - 1]
+            mine = well >= 0
+            np.add.at(counts, (well[mine], block[mine, 0] - 1), block[mine, 2])
+        _require(not rest.strip(), "the count matrix ends with a whole line")
+    _require(entries > 0, "the count matrix holds entries")
+    n_cells = np.bincount(list(cells.values()), minlength=SRIVATSAN_WELLS)
+    kept = np.flatnonzero(counts.sum(axis=0) > 0)
+    _require(
+        bool(np.all(counts[n_cells == 0] == 0)), "a well without nuclei has no counts"
+    )
+    samples = dict(wells)
+    samples["pathway"] = [pathways.get(c, "vehicle") for c in wells["catalog_number"]]
+    return Cube(
+        {"counts": counts[:, kept][np.newaxis].astype(np.int32)},
+        samples=samples,
+        groups={"group_id": ["A549"]},
+        features={
+            "feature_id": [genes[j][0] for j in kept],
+            "symbol": [genes[j][1] for j in kept],
+        },
+        n_cells=n_cells[:, np.newaxis],
+        provenance={
+            "source": {
+                "dataset": "GEO sample GSM4150378 of series GSE139944 (Srivatsan et "
+                "al. 2020)",
+                "doi": "10.1126/science.aax6234",
+                "files": {
+                    SRIVATSAN_PREFIX + name: f"sha256:{checksum}"
+                    for name, (_, checksum) in SRIVATSAN_FILES.items()
+                },
+                "cells": "the nuclei that pData assigns to a well of A549 at 24 "
+                "hours, each joined to its well by its barcode",
+                "samples": "the wells of the hash table, by Combo",
+                "prepared_by": "docs/datasets.py",
+            }
+        },
+    )
+
+
+def _srivatsan_wells(path: Path) -> dict[str, list[Any]]:
+    """The A549 wells at 24 hours of the hash table, with each well's compound, its
+    catalog number, dose in uM, culture plate and replicate."""
+    with gzip.open(path, "rt") as f:
+        rows = [line.rstrip("\n").split("\t") for line in f]
+    header, rows = rows[0], [dict(zip(rows[0], row, strict=True)) for row in rows[1:]]
+    _require("Combo" in header, "the hash table names each well by Combo")
+    mine = [r for r in rows if r["cell_type"] == "A549" and r["time_point"] == "24"]
+    _require(
+        len(mine) == SRIVATSAN_WELLS,
+        f"A549 at 24 hours holds {SRIVATSAN_WELLS:,} wells",
+    )
+    vehicle = [r["vehicle"] == "TRUE" for r in mine]
+    compounds = {
+        r["catalog_number"] for r, v in zip(mine, vehicle, strict=True) if not v
+    }
+    _require(len(compounds) == SRIVATSAN_COMPOUNDS, f"{SRIVATSAN_COMPOUNDS} compounds")
+    return {
+        "sample_id": [r["Combo"] for r in mine],
+        "compound": [
+            "vehicle" if v else r["name"] for r, v in zip(mine, vehicle, strict=True)
+        ],
+        "catalog_number": [r["catalog_number"] for r in mine],
+        # The table gives doses in nM; the vehicle's is 0.
+        "dose": [float(r["dose"]) / 1000.0 for r in mine],
+        "plate": [r["plate_oligo"] for r in mine],
+        "replicate": [r["replicate"] for r in mine],
+    }
+
+
+def _srivatsan_cells(
+    path: Path, well_of: dict[str, int]
+) -> tuple[dict[str, int], dict[str, str]]:
+    """Each nucleus of pData assigned to one of ``well_of``'s wells, by barcode, and
+    each compound's pathway (pData's ``pathway_level_2``) by catalog number."""
+    import csv
+
+    cells: dict[str, int] = {}
+    pathways: dict[str, str] = {}
+    with gzip.open(path, "rt") as f:
+        reader = csv.reader(f, delimiter=" ", quotechar='"')
+        header = next(reader)
+        # R's write.table gives each row its name first, which the header leaves out.
+        column = {name: k + 1 for k, name in enumerate(header)}
+        for row in reader:
+            well = well_of.get(row[column["Combo"]])
+            if well is None or row[column["cell_type"]] != "A549":
+                continue
+            _require(row[0] not in cells, "pData lists each nucleus once")
+            cells[row[0]] = well
+            if row[column["vehicle"]] != "TRUE":
+                pathways[row[column["catalog_number"]]] = row[column["pathway_level_2"]]
+    return cells, pathways
+
+
 # The files of a 10x Genomics matrix in GEO's tar, after the sample's prefix.
 _TENX_FILES = ("barcodes.tsv.gz", "features.tsv.gz", "matrix.mtx.gz")
 
@@ -1321,6 +1500,29 @@ DATASETS = {
             downloads={
                 name: Download(NAULT_GEO + name, size, checksum)
                 for name, (size, checksum) in NAULT_FILES.items()
+            },
+        ),
+        Dataset(
+            id="srivatsan2020_a549",
+            title="A549 wells of the sci-Plex screen (Srivatsan et al. 2020)",
+            description="1,536 wells of A549 cells at 24 hours, 188 compounds at 4 "
+            "doses from 0.01 to 10 uM in 2 wells each and 2 vehicle wells on each of "
+            "16 culture plates, x 57,097 genes, pooled from the nuclei of each well; "
+            "a download of 3.2 GB",
+            source="GEO sample GSM4150378 of series GSE139944, "
+            "https://www.ncbi.nlm.nih.gov/geo/query/acc.cgi?acc=GSM4150378",
+            licence=GEO_TERMS,
+            citation="srivatsan2020",
+            files={
+                "srivatsan2020_a549.cube.zarr": "sha256:"
+                "a3ca03857ea337798f4f96f0409e5dd7a6b6246c1ed2930e22edd7c8eecbe675",
+            },
+            build=srivatsan2020_a549,
+            downloads={
+                SRIVATSAN_PREFIX + name: Download(
+                    SRIVATSAN_GEO + SRIVATSAN_PREFIX + name, size, checksum
+                )
+                for name, (size, checksum) in SRIVATSAN_FILES.items()
             },
         ),
         Dataset(
