@@ -134,6 +134,8 @@ description: The terms the CytePool documentation uses, each in one sentence, wi
 
 **Leading edge.** The genes of a set that drive its GSEA score, from the top of the ranking to the walk's extreme for a positive score, or from the extreme to the bottom for a negative one. [Gene set enrichment analysis](../statistics/over_representation_and_gsea.md#gsea)
 
+**Leave-one-out check.** An analysis run again without each sample in turn, to see how far a result rests on any one sample; {api}`leave_one_out_check` runs each cell type's analysis so and reads its points of departure in each run. It measures each sample's influence, not the spread of repeated studies, so its range is no confidence interval. [Does one sample drive a point of departure?](../statistics/potency.md#leave-one-out-check)
+
 **Leverage.** A sample's diagonal element of the hat matrix of a design, which says how much the fit at that sample rests on the sample itself, so that a leverage of 1 means a sample the model fits exactly. [Design checks](../statistics/linear_models.md#design-checks)
 
 **Library size.** The total count of a cell, or of a sample or profile summed over its genes. [Library sizes and composition](../statistics/normalization_and_filtering.md#library-sizes)

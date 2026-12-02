@@ -47,7 +47,8 @@ from cytepool import (
     points_of_departure,
     simulate_dose_series,
 )
-from cytepool.permutation_checks import _PointsStage, _statistics, _units
+from cytepool._point_of_departure_runs import PointsRerun
+from cytepool.permutation_checks import _points_table, _statistics, _units
 
 DATA = Path(__file__).parent / "data" / "dose_gate"
 AXIS = DoseAxis("dose", unit="ug/kg", metric="administered")
@@ -1348,6 +1349,52 @@ def test_a_run_of_points_of_departure_is_made_again_from_its_record(
             assert stage["p_value"][i] == (1 + below) / 5
 
 
+def test_runs_read_the_gene_sets_by_the_id_column_of_the_points() -> None:
+    # Symbols that two features share, and sets of symbols: the whole run with the
+    # true doses and each run read the genes by the points' id column, so that a run
+    # that read feature ids would find other genes and fail the check of the true
+    # doses. One run against dose_response and points_of_departure on its doses.
+    points = dosed_points()
+    result = points.result
+    assert result is not None and result.cube is not None and result.design is not None
+    ids = result.cube.features["feature_id"].tolist()
+    symbols = [f"G{i % 150}" for i in range(len(ids))]
+    cube = result.cube.with_columns(features={"symbol": symbols})
+    symbol_of = dict(zip(ids, symbols, strict=True))
+    assert points.gene_sets is not None
+    sets = {
+        name: sorted({symbol_of[gene] for gene in genes})
+        for name, genes in points.gene_sets.items()
+    }
+    options = {"models": "epa", "bmr": BenchmarkResponse.sd(1.349), "rng": 1}
+    named = points_of_departure(
+        dose_response(cube, result.design, dose=AXIS, **options),
+        gene_sets=sets,
+        id_column="symbol",
+        n_random_collections=0,
+    )
+    check = permutation_check(named, n_permutations=2, rng=2)
+    entry = check.provenance["groups"][0]
+    table = check.table("cell_type_1")
+    samples = result.design.samples
+    position = {s: i for i, s in enumerate(samples["sample_id"].tolist())}
+    doses = np.asarray(samples["dose"], dtype=np.float64).copy()
+    for sample, label in zip(entry["samples"], entry["assignments"][0], strict=True):
+        doses[position[sample]] = entry["doses"][label]
+    again = dose_response(
+        cube, Design(samples.with_columns({"dose": doses}), "~ 1"), dose=AXIS, **options
+    )
+    found = points_of_departure(
+        again, gene_sets=sets, id_column="symbol", n_random_collections=0
+    ).summary
+    genes = float(table["n_genes_entered"][0])
+    assert math.isnan(genes) or genes == float(found["n_genes_entered"][0])
+    for row, rule in enumerate(found["rule"].tolist()):
+        expected = run_value(found, row)
+        ours = float(table[f"point_of_departure_{rule}"][0])
+        assert (math.isnan(ours) and math.isnan(expected)) or ours == expected, rule
+
+
 def test_runs_that_pass_too_few_genes_stop_at_the_gate(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -1408,19 +1455,23 @@ def test_runs_that_tie_the_true_point_of_departure_count_against_it() -> None:
     # named without a value in the summary) lies below every value: against a true
     # value of 0.5 the runs -inf and 0.3 count, and a true value in that case ties
     # with the runs in it.
-    def stage_of(etap: float, status: str) -> _PointsStage:
+    def stage_of(etap: float, status: str) -> PointsRerun:
         summary = Table(
             {
                 "group_id": ["liver"] * 2,
                 "rule": ["ntp_2018", "etap_2024"],
                 "point_of_departure": [0.1, etap],
                 "status": ["below a tenth of the lowest dose", status],
+                "reason": ["", ""],
                 "gene_set": ["s1", "s2"],
                 "n_genes_entered": [10.0] * 2,
+                "lowest_dose": [1.0] * 2,
+                "top_dose": [10.0] * 2,
             }
         )
-        return _PointsStage(
-            points=PointsOfDeparture(summary, {}, {}),
+        provenance = {"groups": [{"group_id": "liver", "doses": [0.0, 1.0, 10.0]}]}
+        return PointsRerun(
+            points=PointsOfDeparture(summary, {}, provenance),
             analysis=None,  # type: ignore[arg-type]
             arguments={},
             rules=("ntp_2018", "etap_2024"),
@@ -1436,13 +1487,13 @@ def test_runs_that_tie_the_true_point_of_departure_count_against_it() -> None:
     )
     stage = stage_of(0.5, "below the lowest dose")
     assert stage.true_values("liver").points.tolist() == [0.1, 0.5]
-    found = stage.table([{"group_id": "liver"}], {"liver": runs})
+    found = _points_table(stage, [{"group_id": "liver"}], {"liver": runs})
     assert found["p_value"].tolist() == [3 / 5, 3 / 5]
     assert found["share_of_runs_with_a_point_of_departure"].tolist() == [0.75, 0.5]
     assert found["n_runs"].tolist() == [4, 4]
     stage = stage_of(np.nan, "no value")
     assert stage.true_values("liver").points.tolist() == [0.1, -np.inf]
-    found = stage.table([{"group_id": "liver"}], {"liver": runs})
+    found = _points_table(stage, [{"group_id": "liver"}], {"liver": runs})
     assert found["p_value"].tolist() == [3 / 5, 2 / 5]
     assert math.isnan(found["point_of_departure"][1])
 

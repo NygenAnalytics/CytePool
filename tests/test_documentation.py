@@ -733,6 +733,8 @@ NO_PUBLISHED_WORK = {
     "cytepool._masked_arrays": "refuses numpy masked arrays at the public boundary",
     "cytepool._messages": "formats lists of ids and names in error messages",
     "cytepool._options": "checks flags and choices among names",
+    "cytepool._point_of_departure_runs": "reads the points of departure of CytePool's "
+    "own reruns of an analysis, for the checks whose modules cite their sources",
     "cytepool._reruns": "reads back the options that CytePool's own records of an "
     "analysis hold",
     "cytepool._run_environment": "times the stages of an analysis and names the "
