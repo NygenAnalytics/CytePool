@@ -711,6 +711,44 @@ def test_a_compound_that_loses_every_dose_is_refused() -> None:
     assert result.summary.filter(series="C0")["tested"][0]
 
 
+def test_a_compound_refused_in_one_line_is_tested_in_another() -> None:
+    # Two lines of the same wells: C4's wells keep 3 cells in the second, so it is
+    # refused there, with its reason, and tested in the first.
+    cube = screen_cube(seed=29)
+    counts = np.asarray(cube.layer("counts", 0))
+    cells = np.repeat(np.asarray(cube.n_cells), 2, axis=1)
+    c4 = np.array([c == "C4" for c in cube.samples["compound"].tolist()])
+    cells[c4, 1] = 3
+    lines = Cube(
+        {"counts": np.stack([counts, counts])},
+        samples=cube.samples,
+        groups={"group_id": ["A549", "MCF7"]},
+        features=cube.features,
+        n_cells=cells,
+    )
+    result = run(lines)
+    summary = result.summary
+    refused = summary.filter(
+        (summary["group_id"] == "MCF7") & (summary["series"] == "C4")
+    )
+    assert refused["status"][0] == "refused" and not refused["tested"][0]
+    assert (
+        refused["reason"][0] == "no treated sample is left (8 treated samples left out)"
+    )
+    tested = summary.filter(
+        (summary["group_id"] == "A549") & (summary["series"] == "C4")
+    )
+    assert tested["tested"][0]
+    # The second line's fit leaves C4's wells out, and tests the other compounds.
+    others = summary.filter(
+        (summary["group_id"] == "MCF7") & (summary["series"] != "C4")
+    )
+    assert others["tested"].all()
+    assert int(others["n_samples_used"][0]) == int(tested["n_samples_used"][0])
+    compounds = result.compound_summary().filter(group_id="MCF7")
+    assert np.isnan(compounds["p_value"][compounds["series"] == "C4"]).all()
+
+
 def test_numbers_name_the_shared_vehicle_by_label_or_value() -> None:
     rng = np.random.default_rng(29)
     layout = wells_of(rng, 4, ["7", "8"])
