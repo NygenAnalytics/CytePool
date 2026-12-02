@@ -649,7 +649,6 @@ class _Inputs:
     data_rows: IntArray  # its cube position, increasing, or its row of the scores (-1)
     model_rows: IntArray  # the design row of each
     doses: FloatArray  # the dose of each
-    levels: FloatArray  # the distinct doses, ascending
     by: str | None  # the column of the series crossed with dose
     series: tuple[str | None, ...]  # the series in order; (None,) without by
     series_of: IntArray  # the series of each design sample
@@ -738,7 +737,8 @@ def _checked_inputs(
         data_rows, model_rows = cube_samples(cube, design)
         sample_ids = cube.samples["sample_id"][data_rows].tolist()
     doses = column_doses(design.samples, axis.column)[model_rows]
-    levels = distinct_doses(doses, axis.unit)
+    # Refuses two doses that differ by rounding, which would make two dose groups.
+    distinct_doses(doses, axis.unit)
     series: tuple[str | None, ...] = (None,)
     series_of = np.zeros(doses.size, dtype=np.intp)
     if by is not None:
@@ -772,7 +772,6 @@ def _checked_inputs(
         data_rows=data_rows,
         model_rows=model_rows,
         doses=doses,
-        levels=levels,
         by=by,
         series=series,
         series_of=series_of,
