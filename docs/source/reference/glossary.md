@@ -6,7 +6,7 @@ description: The terms the CytePool documentation uses, each in one sentence, wi
 
 **Activity.** How strongly a transcription factor or a pathway acts in a sample or a contrast, read from the signed weights of a network on its targets: high where the genes it raises are high and those it lowers are low. [Networks of regulators and pathways](../statistics/activities.md#regulator-networks)
 
-**Additive effect.** The change in expression per copy of an allele: the slope of the line through the means of 0, 1 and 2 copies, each weighted by its samples, which is the linear trend of a linear dose axis through the copies. [Allele copies and other ordered levels](../statistics/dose_response.md#dose-allele-copies)
+**Additive effect.** The change in expression per copy of an allele: the slope of the line through the means of 0, 1 and 2 copies, each weighted by its samples, which is the linear trend of a linear dose axis through the copies. It equals (mu_2 - mu_0) / 2, the additive effect of genetics, when 0 and 2 copies keep the same number of samples. [Allele copies and other ordered levels](../statistics/dose_response.md#dose-allele-copies)
 
 **Adjusted p-value.** A p-value corrected for the number of tests in its family, by default by the method of Benjamini and Hochberg, which controls the false discovery rate. [Error rates and their methods](../statistics/multiple_testing.md#error-rates)
 
@@ -120,7 +120,7 @@ description: The terms the CytePool documentation uses, each in one sentence, wi
 
 **Independent filtering.** DESeq2's removal of the genes of low mean count before it adjusts the p-values, at the threshold that gives close to the most calls. [DESeq2](../statistics/count_models.md#deseq2)
 
-**Interaction test.** A test of whether the dose responses of series crossed with dose differ, such as those of two genotypes: each series' contrasts minus the first series' over the same doses, with the spline and line weighted by each dose's samples pooled over the series. [Dose crossed with time, genotype or drug](../statistics/dose_response.md#dose-crossed-factors)
+**Interaction test.** A test of whether the dose responses of series crossed with dose differ, such as those of two genotypes: each series' contrasts minus those of the first series, the reference, over the same doses, with the spline and line weighted by each dose's samples pooled over the series. [Dose crossed with time, genotype or drug](../statistics/dose_response.md#dose-crossed-factors)
 
 **Inter-gene correlation.** The correlation between the genes of a set from sample to sample, for which camera inflates the variance of the set's mean statistic. [camera](../statistics/gene_set_tests.md#camera)
 
