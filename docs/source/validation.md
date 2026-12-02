@@ -2286,7 +2286,7 @@ RSCRIPT=$REF/r-dose/bin/Rscript DREAM_RSCRIPT=$REF/r-dream/bin/Rscript \
     python validation/crossed_dose_response.py
 python validation/crossed_dose_response.py --benchmark
 # limma, edgeR, Hmisc, DoseFinding and multcomp in the R environment of the
-# dose-response references; the null screens run in up to 8 processes.
+# dose-response references; the null screens run in up to 16 processes of one thread.
 RSCRIPT=$REF/r-dose/bin/Rscript python validation/compound_screens.py
 # OpenBLAS's Haswell kernels crash on AMD Zen 4 in the benchmark's dense fit.
 OPENBLAS_CORETYPE= python validation/compound_screens.py --benchmark
