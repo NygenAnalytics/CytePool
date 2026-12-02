@@ -883,7 +883,7 @@ def test_the_printout() -> None:
     # range of an end's runs where it moved, and the runs that lose a value by
     # reason; a rule without a value lists no reasons.
     nan, inf = math.nan, math.inf
-    rules = ["ntp_2018", "etap_2024", "25th_gene"]
+    rules = ["ntp_2018", "etap_2024", "25th_gene", "first_mode"]
     runs = Table(
         {
             "sample_id": ["v1", "v2", "a1", "a2", "b1"],
@@ -896,22 +896,23 @@ def test_the_printout() -> None:
             "point_of_departure_ntp_2018": [0.01, nan, 0.1, 0.1, 0.02],
             "point_of_departure_etap_2024": [0.004, nan, -inf, -inf, 0.0081],
             "point_of_departure_25th_gene": [nan, nan, 2.0, nan, nan],
+            "point_of_departure_first_mode": [nan] * 5,
         }
     )
     summary = Table(
         {
-            "group_id": ["liver"] * 3 + ["kidney"] * 3,
+            "group_id": ["liver"] * 4 + ["kidney"] * 4,
             "rule": rules * 2,
-            "checked": [True] * 3 + [False] * 3,
-            "reason": [""] * 3
-            + ["its points of departure were not analysed: refused"] * 3,
-            "point_of_departure": [0.015, 0.005, nan, nan, nan, nan],
-            "n_runs": [5, 5, 5, 0, 0, 0],
-            "share_of_runs_with_a_point_of_departure": [0.8, 0.4, 0.2, nan, nan, nan],
-            "lowest_point_of_departure": [0.01, -inf, 2.0, nan, nan, nan],
-            "highest_point_of_departure": [0.1, 0.0081, 2.0, nan, nan, nan],
-            "samples_left_out_at_lowest": ["v1", "a1; a2", "a1", "", "", ""],
-            "samples_left_out_at_highest": ["a1; a2", "b1", "a1", "", "", ""],
+            "checked": [True] * 4 + [False] * 4,
+            "reason": [""] * 4
+            + ["its points of departure were not analysed: refused"] * 4,
+            "point_of_departure": [0.015, 0.005, nan, 0.3] + [nan] * 4,
+            "n_runs": [5, 5, 5, 5, 0, 0, 0, 0],
+            "share_of_runs_with_a_point_of_departure": [0.8, 0.4, 0.2, 0.0] + [nan] * 4,
+            "lowest_point_of_departure": [0.01, -inf, 2.0] + [nan] * 5,
+            "highest_point_of_departure": [0.1, 0.0081, 2.0] + [nan] * 5,
+            "samples_left_out_at_lowest": ["v1", "a1; a2", "a1"] + [""] * 5,
+            "samples_left_out_at_highest": ["a1; a2", "b1", "a1"] + [""] * 5,
         }
     )
     vehicle = "not modelled: 2 vehicle samples"
@@ -926,11 +927,11 @@ def test_the_printout() -> None:
                 "lowest_dose": 0.1,
                 "top_dose": 10.0,
                 "reasons": [
-                    ["", "", "24 genes entered; the rule needs 25"],
-                    [vehicle] * 3,
-                    ["", "the lowest median BMD lies below", ""],
-                    ["", "the lowest median BMD lies below", "no gene set holds 3"],
-                    ["", "", "24 genes entered; the rule needs 25"],
+                    ["", "", "24 genes entered; the rule needs 25", "20 genes entered"],
+                    [vehicle] * 4,
+                    ["", "the lowest median BMD lies below", "", "20 genes entered"],
+                    ["", "the lowest median BMD", "no gene set", "20 genes entered"],
+                    ["", "", "24 genes entered; the rule needs 25", "20 genes entered"],
                 ],
             },
             {
@@ -957,6 +958,9 @@ def test_the_printout() -> None:
         "    25th_gene: no value; without one sample, lowest 2 without a1 at 0.1 "
         "mg/kg, whose curves' lowest dose is 1 mg/kg, highest 2 without a1 at 0.1 "
         "mg/kg, whose curves' lowest dose is 1 mg/kg; a value in 1 of 5 runs\n"
+        "    first_mode: 0.3; a value in 0 of 5 runs; no value without v1 at 0, a1 at "
+        "0.1, a2 at 0.1 or b1 at 1 mg/kg: 20 genes entered; no value without v2 at 0 "
+        f"mg/kg: {vehicle}\n"
         "  kidney: not checked: its points of departure were not analysed: refused"
     )
     assert " ".join(repr(check).split()) == " ".join(expected.split())
