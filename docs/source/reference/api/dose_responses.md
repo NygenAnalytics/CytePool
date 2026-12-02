@@ -6,7 +6,7 @@ myst:
 
 # Dose responses
 
-Which genes respond to a dose in each cell type, by moderated tests of one model of the dose groups, with the fitted spline and its band, multiple contrast tests of the doses, the gate that decides which genes count as responding and the lowest dose from which each gene responds, also of a cell type's pathway scores or activities; [Which genes respond to dose](../statistics/dose-response/#dose-response-tests) explains the tests, and [Signatures along dose](../statistics/dose-response/#dose-response-signatures) the tests of scores.
+Which genes respond to a dose in each cell type, by moderated tests of one model of the dose groups, with the fitted spline and its band, multiple contrast tests of the doses, the gate that decides which genes count as responding and the lowest dose from which each gene responds, also of a cell type's pathway scores or activities and of dose series crossed with time, genotype or drug; [Which genes respond to dose](../statistics/dose-response/#dose-response-tests) explains the tests, [Signatures along dose](../statistics/dose-response/#dose-response-signatures) the tests of scores, and [Dose crossed with time, genotype or drug](../statistics/dose-response/#dose-crossed-factors) the tests of crossed series.
 
 ```{eval-rst}
 .. automodule:: cytepool.dose_responses

@@ -66,6 +66,8 @@ project:
     children:
     - file: guides/dose_response.ipynb
       title: Dose response per cell type
+    - file: guides/dose_by_genotype.ipynb
+      title: Dose response in two genotypes
   - title: Combine studies
     children:
     - file: guides/combine_studies.ipynb

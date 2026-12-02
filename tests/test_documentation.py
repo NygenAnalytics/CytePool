@@ -725,6 +725,8 @@ NO_PUBLISHED_WORK = {
     "cytepool._analysis_records": "assembles CytePool's records of an analysis",
     "cytepool._columns": "names the columns of result tables",
     "cytepool._doses": "reads the dose columns of sample tables",
+    "cytepool._dose_series": "reads and names the series of a dose design crossed "
+    "with another factor",
     "cytepool._gene_ids": "reads lists of gene ids",
     "cytepool._jit": "compiles and caches routines with numba; THIRD_PARTY_NOTICES.md "
     "records what its cache locator follows of numba",
@@ -1845,6 +1847,7 @@ def test_every_dataset_records_its_source_licence_citation_and_contents() -> Non
         "simulated_bulk",
         "simulated_cohorts",
         "simulated_dose_series",
+        "simulated_genotype_dose_series",
         "kang2018",
         "hallmark_interferon_alpha",
         "nault2022_liver",

@@ -6,6 +6,8 @@ description: The terms the CytePool documentation uses, each in one sentence, wi
 
 **Activity.** How strongly a transcription factor or a pathway acts in a sample or a contrast, read from the signed weights of a network on its targets: high where the genes it raises are high and those it lowers are low. [Networks of regulators and pathways](../statistics/activities.md#regulator-networks)
 
+**Additive effect.** The change in expression per copy of an allele: the slope of the line through the means of 0, 1 and 2 copies, each weighted by its samples, which is the linear trend of a linear dose axis through the copies. [Allele copies and other ordered levels](../statistics/dose_response.md#dose-allele-copies)
+
 **Adjusted p-value.** A p-value corrected for the number of tests in its family, by default by the method of Benjamini and Hochberg, which controls the false discovery rate. [Error rates and their methods](../statistics/multiple_testing.md#error-rates)
 
 **AICc.** Akaike's information criterion corrected for small samples, -2 log-likelihood + 2k + 2k(k + 1) / (n - k - 1) for k parameters and n samples, lower for a better balance of fit and size. [Read the curves table](../statistics/dose_response.md#dose-curve-table)
@@ -68,7 +70,9 @@ description: The terms the CytePool documentation uses, each in one sentence, wi
 
 **Dispersion outlier.** A gene whose own dispersion estimate lies so far above DESeq2's trend that DESeq2 keeps it rather than shrink it towards the trend. [DESeq2](../statistics/count_models.md#deseq2)
 
-**Dose axis.** The axis along which a curve of dose is fitted, usually log10 of the dose, with the unit, what the dose measures (administered, nominal, measured or internal), and where the vehicle goes: in a group of its own, or on the axis at a recorded offset. [Dose axes and the vehicle](../statistics/dose_response.md#dose-axes)
+**Dominance test.** Of 0, 1 and 2 copies of an allele, the test of whether one copy's mean departs from halfway between none and two, mu_1 - (mu_0 + mu_2) / 2, which is the non-linearity test of a linear dose axis through the copies. [Allele copies and other ordered levels](../statistics/dose_response.md#dose-allele-copies)
+
+**Dose axis.** The axis along which a curve of dose is fitted, usually log10 of the dose, with the unit, what the dose measures (administered, nominal, measured, internal or allele copies), and where the vehicle goes: in a group of its own, or on the axis at a recorded offset. [Dose axes and the vehicle](../statistics/dose_response.md#dose-axes)
 
 **Dose group.** The samples given one dose, the vehicle's included; in a cell type, the samples of a dose group that pass the cell type's filter of samples. [What a number of dose groups supports](../statistics/dose_response.md#dose-groups)
 
@@ -115,6 +119,8 @@ description: The terms the CytePool documentation uses, each in one sentence, wi
 **I².** The share of the variation between the studies of a meta-analysis that comes from heterogeneity rather than from sampling error, reported as a proportion. [Tests and heterogeneity](../statistics/meta_analysis.md#heterogeneity)
 
 **Independent filtering.** DESeq2's removal of the genes of low mean count before it adjusts the p-values, at the threshold that gives close to the most calls. [DESeq2](../statistics/count_models.md#deseq2)
+
+**Interaction test.** A test of whether the dose responses of series crossed with dose differ, such as those of two genotypes: each series' contrasts minus the first series' over the same doses, with the spline and line weighted by each dose's samples pooled over the series. [Dose crossed with time, genotype or drug](../statistics/dose_response.md#dose-crossed-factors)
 
 **Inter-gene correlation.** The correlation between the genes of a set from sample to sample, for which camera inflates the variance of the set's mean statistic. [camera](../statistics/gene_set_tests.md#camera)
 
@@ -229,6 +235,8 @@ description: The terms the CytePool documentation uses, each in one sentence, wi
 **Satterthwaite's degrees of freedom.** An approximation of the degrees of freedom of a mixed model's t-test, from how precisely the estimated variance components determine its standard error. [Satterthwaite's degrees of freedom](../statistics/mixed_models.md#satterthwaite)
 
 **Scaled residual.** The difference of a dose group's mean from a fitted curve divided by the mean's standard error; a value above 2 in absolute value warrants a look. [Read the curves table](../statistics/dose_response.md#dose-curve-table)
+
+**Series crossed with dose.** The dose series of each value of another factor, such as a genotype, a time or a drug, each with a vehicle of its own, which `by` names; the series of a cell type share one fit and one moderated variance per gene. [Dose crossed with time, genotype or drug](../statistics/dose_response.md#dose-crossed-factors)
 
 **Shape test (test of parallelism).** The F test of a fit that shares a curve's shape between two cell types, or only its Hill slope, against free shapes; p of 0.1 or more lets the shared fit be read. [Potency compared between cell types](../statistics/potency.md#potency-between-cell-types)
 
