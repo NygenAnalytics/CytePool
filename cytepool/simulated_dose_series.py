@@ -271,8 +271,8 @@ class DoseTruth:
             same order in every table.
         unit: The unit of the doses, as :class:`~cytepool.DoseAxis` takes it.
         metric: What the dose measures, one of ``"administered"``, ``"nominal"``,
-            ``"measured"`` and ``"internal"``, as :class:`~cytepool.DoseAxis` takes
-            it.
+            ``"measured"``, ``"internal"`` and ``"copies"``, as
+            :class:`~cytepool.DoseAxis` takes it.
 
     Raises:
         TypeError: If an argument has the wrong type, or is or holds a numpy masked
@@ -640,7 +640,7 @@ def simulate_dose_series(
         unit: The unit of the doses, recorded in the truth for
             :class:`~cytepool.DoseAxis`.
         metric: What the dose measures, one of ``"administered"`` (default),
-            ``"nominal"``, ``"measured"`` and ``"internal"``, as
+            ``"nominal"``, ``"measured"``, ``"internal"`` and ``"copies"``, as
             :class:`~cytepool.DoseAxis` takes it.
         rng: A ``numpy.random.Generator``, which the call draws the series' seed
             from, so that calling again with it gives another series; an integer

@@ -560,7 +560,7 @@ def test_given_knots_in_any_order_are_sorted() -> None:
         ({"column": 3}, TypeError, "column must be a str, got int"),
         ({"unit": " "}, ValueError, "unit must not be empty"),
         ({"unit": None}, TypeError, "unit must be a str, got NoneType"),
-        ({"metric": "dose"}, ValueError, "metric must be one of 'administered', 'nominal', 'measured', 'internal', got 'dose'"),
+        ({"metric": "dose"}, ValueError, "metric must be one of 'administered', 'nominal', 'measured', 'internal', 'copies', got 'dose'"),
         ({"scale": "log"}, ValueError, "scale must be one of 'log10', 'linear', got 'log'"),
         ({"vehicle": "zero"}, ValueError, "vehicle must be one of 'own_group', 'on_axis'"),
         ({"offset": 0.1}, ValueError, "offset places the vehicle on a log10 axis, and applies only with scale='log10' and vehicle='on_axis'; got scale='log10' and vehicle='own_group'"),

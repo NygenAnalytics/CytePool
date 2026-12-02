@@ -12,7 +12,8 @@ added 0.001 to every dose, a pseudocount chosen from experiments whose data are 
 shown (McFaline-Figueroa et al. 2024); the offset decides where the vehicle sits and
 the slope at the low end, which is why it is recorded rather than built in. The axis
 also records the unit and the metric, what the dose measures (administered, nominal,
-measured or internal), so that knots and curves print in the dose's own terms
+measured, internal or allele copies), so that knots and curves print in the dose's
+own terms
 (https://docs.nygen.io/CytePool/statistics/dose-response#dose-axes).
 
 References:
@@ -51,7 +52,7 @@ __all__ = ["DoseAxis"]
 
 FloatArray = npt.NDArray[np.float64]
 
-METRICS = ("administered", "nominal", "measured", "internal")
+METRICS = ("administered", "nominal", "measured", "internal", "copies")
 SCALES = ("log10", "linear")
 VEHICLES = ("own_group", "on_axis")
 # The rules of NaturalSplineBasis that place knots on a dose ladder.
@@ -81,7 +82,10 @@ class DoseAxis:
         metric: What the dose measures: ``"administered"``, the amount given to the
             animal or person, as mg/kg; ``"nominal"``, the amount added to the
             medium; ``"measured"``, the amount measured in the medium, blood or
-            tissue; or ``"internal"``, the amount at the target estimated by a model.
+            tissue; ``"internal"``, the amount at the target estimated by a model;
+            or ``"copies"``, the copies of an allele, gene or chromosome that a
+            genome carries, such as 0, 1 or 2
+            (https://docs.nygen.io/CytePool/statistics/dose-response#dose-allele-copies).
         scale: ``"log10"`` (default), positions at log10 of the dose, or
             ``"linear"``, at the dose itself.
         vehicle: ``"own_group"`` (default), the vehicle is a group of its own, marked
