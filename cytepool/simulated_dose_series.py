@@ -751,14 +751,6 @@ def _cell_type_series(
     expected_cells = (
         settings.cells[k] * np.asarray(settings.composition[k])[dose_of_sample]
     )
-    rate = expected_cells * np.exp(
-        _CELLS_SD * draws["cells"].standard_normal(n_samples) - _CELLS_SD**2 / 2
-    )
-    _check_means(rate, "cells", "cells or composition")
-    cells_drawn = draws["cells"].poisson(rate)
-    depth = np.exp(
-        _DEPTH_SD * draws["depth"].standard_normal(n_samples) - _DEPTH_SD**2 / 2
-    )
     # Effects or changes too large for float64 give inf or NaN, which _check_means
     # refuses.
     with np.errstate(over="ignore", invalid="ignore"):
@@ -770,16 +762,14 @@ def _cell_type_series(
                 (max(settings.replicates), settings.n_genes)
             )
             effects += settings.donor_sd * donor_effects[replicate_of_sample]
-        means = (
-            (cells_drawn * depth)[:, None]
-            * counts_per_cell
-            * np.exp2(changes[:, dose_of_sample].T + sd_factor * effects)
-        )
-    _check_means(means, "counts", "max_log2_changes, biological_sd, donor_sd or cells")
-    # numpy's negative binomial takes a size, 1 / dispersion, and a probability;
-    # a profile without cells has mean 0, which gives 0.
-    size = (np.maximum(cells_drawn, 1) / _CELL_DISPERSION)[:, None]
-    counts = draws["counts"].negative_binomial(size, size / (size + means))
+        log2_changes = changes[:, dose_of_sample].T + sd_factor * effects
+    counts, cells_drawn = _pseudobulk_counts(
+        draws,
+        expected_cells,
+        counts_per_cell,
+        log2_changes,
+        "max_log2_changes, biological_sd, donor_sd or cells",
+    )
     columns = {
         **curves._asdict(),
         "counts_per_cell": counts_per_cell,
@@ -787,6 +777,40 @@ def _cell_type_series(
         * math.hypot(settings.biological_sd, settings.donor_sd or 0.0),
     }
     return counts, cells_drawn, columns
+
+
+def _pseudobulk_counts(
+    draws: Mapping[str, np.random.Generator],
+    expected_cells: FloatArray,
+    counts_per_cell: FloatArray,
+    log2_changes: FloatArray,
+    remedy: str,
+) -> tuple[npt.NDArray[np.int64], npt.NDArray[np.int64]]:
+    """The counts (samples x genes) and cells of profiles that each sum the counts of
+    a random number of cells, by the count model of simulate_dose_series: the cells
+    of a profile Poisson around ``expected_cells`` times a log-normal factor of mean
+    1, a log-normal depth of mean 1, and negative binomial counts of mean cells x
+    depth x ``counts_per_cell`` x 2^``log2_changes`` and dispersion 0.5 / cells.
+    ``draws`` holds the generators ``"cells"``, ``"depth"`` and ``"counts"``, and
+    ``remedy`` names the arguments to lower when the expected counts are too large.
+    """
+    n_samples = expected_cells.size
+    rate = expected_cells * np.exp(
+        _CELLS_SD * draws["cells"].standard_normal(n_samples) - _CELLS_SD**2 / 2
+    )
+    _check_means(rate, "cells", "cells or composition")
+    cells_drawn = draws["cells"].poisson(rate)
+    depth = np.exp(
+        _DEPTH_SD * draws["depth"].standard_normal(n_samples) - _DEPTH_SD**2 / 2
+    )
+    with np.errstate(over="ignore", invalid="ignore"):
+        means = (cells_drawn * depth)[:, None] * counts_per_cell * np.exp2(log2_changes)
+    _check_means(means, "counts", remedy)
+    # numpy's negative binomial takes a size, 1 / dispersion, and a probability;
+    # a profile without cells has mean 0, which gives 0.
+    size = (np.maximum(cells_drawn, 1) / _CELL_DISPERSION)[:, None]
+    counts = draws["counts"].negative_binomial(size, size / (size + means))
+    return counts, cells_drawn
 
 
 def _check_means(means: FloatArray, what: str, remedy: str) -> None:
