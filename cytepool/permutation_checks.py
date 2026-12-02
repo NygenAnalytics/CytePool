@@ -56,6 +56,7 @@ import numpy as np
 
 from ._analysis_records import absence, only_key, software_versions
 from ._columns import text_column
+from ._dose_series import refuse_series
 from ._group_fits import group_positions
 from ._masked_arrays import reject_masked
 from ._messages import close_matches, fitted_lines, listing
@@ -484,6 +485,7 @@ def permutation_check(
             "result must be a DoseResponseResult, from dose_response, or a "
             f"PointsOfDeparture, from points_of_departure, got {type(result).__name__}"
         )
+    refuse_series(result.settings, "permutation_check")
     reject_masked(n_permutations, "n_permutations")
     runs = positive_integer(n_permutations, "n_permutations")
     rerun = _Rerun.of(result)

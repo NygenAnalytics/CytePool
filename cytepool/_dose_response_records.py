@@ -54,6 +54,7 @@ from typing import Any
 
 import numpy as np
 
+from ._dose_series import refuse_series
 from ._messages import close_matches, listing
 from ._reruns import recorded_arguments
 from ._sample_scores import value_kind
@@ -305,6 +306,7 @@ def checked_extras(
             "result must be a DoseResponseResult, from dose_response, got "
             f"{type(result).__name__}"
         )
+    refuse_series(result.settings, "the dose-response records")
     kind = value_kind(result.provenance["scores"])
     if kind is not None and kind.rows_are_cell_types:
         raise ValueError(

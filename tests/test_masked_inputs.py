@@ -474,6 +474,37 @@ def _dose_curves_result() -> Any:
     )
 
 
+def _crossed_design(context: Context) -> dict[str, Any]:
+    """A bulk cube of COUNTS with two series, each of the vehicle and a dose, and
+    the options of check_dose_design."""
+    samples = {
+        "sample_id": SAMPLE_TABLE["sample_id"],
+        "dose": [0.0, 1.0, 0.0, 1.0],
+        "series": ["a", "a", "b", "b"],
+    }
+    return {
+        "data": from_bulk(COUNTS, samples=samples),
+        "design": Design(samples, "~ 1"),
+        "dose": DOSE_AXIS,
+        "by": "series",
+        "groups": ["bulk"],
+        "min_cells": 10,
+        "min_counts": 1,
+    }
+
+
+@functools.cache
+def _crossed_result() -> Any:
+    """The dose tests of two small simulated series crossed with dose."""
+    cube, _ = simulate_dose_series(
+        [0.0, 0.1, 1.0, 10.0], replicates=4, cell_types=1, n_genes=60, rng=1
+    )
+    samples = cube.samples.with_columns(
+        {"series": ["a", "b"] * (len(cube.samples) // 2)}
+    )
+    return dose_response(cube, Design(samples, "~ 1"), dose=DOSE_AXIS, by="series")
+
+
 @functools.cache
 def _dose_result() -> Any:
     """The dose tests of a small simulated series, whose curves take doses."""
@@ -2412,6 +2443,16 @@ ENTRY_POINTS: dict[str, Entry] = {
         options=("batch", "rules", "sex", "min_counts"),
         objects=("data", "design", "dose"),
     ),
+    # Series crossed with dose, which a rule set's minimums of one series refuse.
+    "cytepool.dose_designs.check_dose_design[by]": Entry(
+        lambda c: {
+            key: value
+            for key, value in _crossed_design(c).items()
+            if key not in ("rules", "sex")
+        },
+        {"groups": None},
+        options=("by",),
+    ),
     # The dose tests of each cell type: the groups, tests and min_cells, as
     # check_dose_design takes them; a curve's genes and doses.
     "cytepool.dose_responses.dose_response": Entry(
@@ -2462,6 +2503,12 @@ ENTRY_POINTS: dict[str, Entry] = {
         ),
         {"groups": None},
         options=("rules",),
+    ),
+    # Series crossed with dose, which take no curves.
+    "cytepool.dose_responses.dose_response[by]": Entry(
+        lambda c: _crossed_design(c) | {"analysis": limma_voom, "rng": 1},
+        {"groups": None},
+        options=("by",),
     ),
     # The permutation check of a gate: the cell types checked.
     "cytepool.permutation_checks.permutation_check": Entry(
@@ -2540,6 +2587,18 @@ ENTRY_POINTS: dict[str, Entry] = {
         {"genes": None, "at": None},
         options=("group", "model"),
         instance=lambda c: _dose_curves_result(),
+    ),
+    # The spline of one series of series crossed with dose.
+    "cytepool.dose_responses.DoseResponseResult.curve[series]": Entry(
+        lambda c: {
+            "group": "cell_type_1",
+            "genes": ["gene_01"],
+            "at": [0.0, 1.0],
+            "series": "b",
+        },
+        {"genes": None, "at": None},
+        options=("series",),
+        instance=lambda c: _crossed_result(),
     ),
     # Curves of named models: one dose per sample and the values, samples x genes;
     # the table's ids.
@@ -3395,6 +3454,18 @@ ENTRY_POINTS: dict[str, Entry] = {
         options=("group", "model"),
         objects=("result", "ax"),
     ),
+    # A figure of one series of series crossed with dose.
+    "cytepool.plotting.plot_dose_response[series]": Entry(
+        lambda c: {
+            "result": _crossed_result(),
+            "group": "cell_type_1",
+            "genes": ["gene_01"],
+            "series": "b",
+            "ax": _axes(),
+        },
+        {"genes": None},
+        options=("series",),
+    ),
     # The accumulation of a cell type's gene BMDs: no array argument.
     "cytepool.plotting.plot_benchmark_doses": Entry(
         lambda c: {
@@ -3763,8 +3834,8 @@ NO_ARRAY_INPUT = {
         "a table name, looked up",
     ),
     "cytepool.dose_responses.DoseResponseResult.table": (
-        ("group", "name"),
-        "a cell type and a table name, looked up",
+        ("group", "name", "series"),
+        "a cell type, a table name and a series, looked up",
     ),
     "cytepool.dose_responses.DoseResponseResult.rules": (
         ("group",),
@@ -3795,12 +3866,12 @@ NO_ARRAY_INPUT = {
         "a cell type, looked up",
     ),
     "cytepool.dose_responses.DoseResponseResult.lowest_effective_doses": (
-        ("group",),
-        "a cell type, looked up",
+        ("group", "series"),
+        "a cell type and a series, looked up",
     ),
     "cytepool.dose_designs.DoseDesignReport.status": (
-        ("group",),
-        "a group id, looked up",
+        ("group", "series"),
+        "a group id and a series, looked up",
     ),
     "cytepool.dose_designs.DoseDesignReport.rules_status": (
         ("group",),

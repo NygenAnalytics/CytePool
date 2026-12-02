@@ -45,6 +45,7 @@ import numpy.typing as npt
 
 from ._analysis_records import absence, only_key, software_versions
 from ._columns import is_data_frame, text_column
+from ._dose_series import refuse_series
 from ._gene_ids import gene_ids, is_missing
 from ._masked_arrays import real_array, reject_masked
 from ._messages import close_matches, fitted_lines, listing, quoted
@@ -1430,6 +1431,7 @@ def _checked_result(result: Any) -> str | None:
             "result must be a DoseResponseResult, from dose_response, got "
             f"{type(result).__name__}"
         )
+    refuse_series(result.settings, "points_of_departure")
     kind = value_kind(result.provenance.get("scores"))
     if kind is not None:
         raise ValueError(
