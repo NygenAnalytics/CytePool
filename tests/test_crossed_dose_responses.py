@@ -816,6 +816,8 @@ def test_a_run_with_by_refuses_what_reads_one_series() -> None:
             bmr=[],
             rules="ntp_2018",
         )
+    with pytest.raises(TypeError, match=r"by must name a column .*\(str\), got int"):
+        dose_response(cube, design, dose=AXIS, by=3)
     with pytest.raises(ValueError, match="does not take variance") as refused:
         dose_response(cube, design, dose=AXIS, by="series", variance="weighted")
     # The message lists what a run with by takes; defaults given again are taken.
@@ -1068,3 +1070,23 @@ def test_a_test_whose_question_another_asks_is_compared_by_that_one() -> None:
     assert "not run: dose_groups_interaction" in text
     with pytest.raises(KeyError, match="'dose_groups_interaction' was not run"):
         result.table(None, "dose_groups_interaction")
+
+
+def test_a_run_with_by_refuses_scores() -> None:
+    from types import MappingProxyType
+
+    from cytepool import GeneSets, PathwayScores
+
+    doses = np.repeat([0.0, 1.0, 10.0], 4)
+    ids = [f"s{i}" for i in range(doses.size)]
+    series = ["a", "b"] * (doses.size // 2)
+    scores = PathwayScores(
+        np.random.default_rng(3).normal(size=(doses.size, 2)),
+        Table({"profile_id": ids, "sample_id": ids, "dose": doses, "series": series}),
+        GeneSets({name: [f"{name}_g{i}" for i in range(10)] for name in ("x", "y")}),
+        "gsva",
+        MappingProxyType({}),
+    )
+    design = Design({"sample_id": ids, "dose": doses, "series": series}, "~ 1")
+    with pytest.raises(ValueError, match="it does not take scores"):
+        dose_response(scores, design, dose=AXIS, by="series")
