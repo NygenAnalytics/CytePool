@@ -1427,6 +1427,41 @@ def test_the_screen_printout_is_compact() -> None:
     )
 
 
+def test_the_printout_lists_the_compounds_with_most_genes_first() -> None:
+    import re
+
+    _, result = small()
+    words = " ".join(repr(result).split())
+    listed = re.findall(r"(C\d) ([\d,]+)", words.split("most: ")[1])
+    counts = [int(count.replace(",", "")) for _, count in listed]
+    passing = np.nan_to_num(np.asarray(result.summary["n_genes_passing_gate"]))
+    assert len(counts) >= 2
+    assert counts == sorted((int(v) for v in passing if v > 0), reverse=True)[:5]
+
+
+def test_the_check_printout_names_five_compounds_of_a_status_and_counts_the_rest() -> (
+    None
+):
+    # Seven compounds of single wells are descriptive: five are named, two counted.
+    rng = np.random.default_rng(5)
+    singles = [f"s{k}" for k in range(7)]
+    layout = wells_of(rng, 6, ["C0"])
+    layout += [(s, dose, k % 6) for s in singles for k, dose in enumerate(DOSES)]
+    cube = screen_cube(wells=layout, compounds=["C0", *singles], responders=())
+    report = check_dose_design(
+        cube,
+        Design(cube.samples, "~ plate"),
+        dose=AXIS,
+        by="compound",
+        shared_vehicle="vehicle",
+    )
+    text = " ".join(repr(report).split())
+    assert "8 series, 1 inferential and 7 descriptive" in text
+    named = text.split("descriptive: ")[1]
+    assert named.count("(no treated dose group") == 5
+    assert named.endswith("; and 2 more")
+
+
 def test_plot_dose_response_draws_a_screen_series() -> None:
     pytest.importorskip("matplotlib")
     from cytepool.plotting import plot_dose_response
