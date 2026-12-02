@@ -1594,19 +1594,21 @@ def _fit_group(
     return fit
 
 
-def _feature_identity(cube: Cube, tested: np.ndarray) -> dict[str, np.ndarray]:
+def _feature_identity(cube: Cube, tested: np.ndarray) -> Table:
     """The columns that name the features tested in a group's tables:
-    ``feature_id``, and ``symbol`` when the cube's feature table has one."""
+    ``feature_id``, and ``symbol`` when the cube's feature table has one. Each test
+    table adds its columns to this one, so that the names are read once for a group,
+    not once for each of a screen's hundreds of tables."""
     features = cube.features
     identity = {"feature_id": features["feature_id"][tested]}
     if "symbol" in features:
         identity["symbol"] = features["symbol"][tested]
-    return identity
+    return Table(identity)
 
 
 def _add_test_tables(
     fit: _GroupFit,
-    identity: Mapping[str, np.ndarray],
+    identity: Table,
     moderated: ModeratedFit,
     f_tests: Mapping[str, Sequence[str]] | None,
 ) -> None:
@@ -1620,9 +1622,8 @@ def _add_test_tables(
     )
     names = contrast_fit.coefficient_names
     for column, name in enumerate(names):
-        fit.tables[name] = Table(
+        fit.tables[name] = identity.with_columns(
             {
-                **identity,
                 "log2_fold_change": contrast_fit.coefficients[:, column],
                 "standard_error": errors[:, column],
                 "average_log2_cpm": contrast_fit.mean_expression,
@@ -1656,12 +1657,13 @@ class ScreenFit:
     group, by position in ``indicators``, the kept indicators, or -1; ``fit`` the
     swept fit and ``unit`` the same with unit weights, whose covariance limma
     reports. ``entry`` is the record of the group's fit that a result keeps, as
-    :func:`limma_voom` records a group.
+    :func:`limma_voom` records a group, and ``identity`` the table of the tested
+    genes' names that each series' tables start from.
     """
 
     record: "_GroupFit"
     entry: dict[str, Any]
-    identity: dict[str, np.ndarray]
+    identity: Table
     values: np.ndarray
     weights: np.ndarray | None
     others: np.ndarray
@@ -1876,14 +1878,10 @@ def _fit_dream_group(
     if keep:
         fit.values, fit.weights = weighted.log2_cpm, weighted.weights
         fit.voom, fit.moderated = weighted, moderated
-    features = cube.features
-    identity = {"feature_id": features["feature_id"][fit.tested]}
-    if "symbol" in features:
-        identity["symbol"] = features["symbol"][fit.tested]
+    identity = _feature_identity(cube, fit.tested)
     for column, name in enumerate(names):
-        fit.tables[name] = Table(
+        fit.tables[name] = identity.with_columns(
             {
-                **identity,
                 "log2_fold_change": tests.estimate[:, column],
                 "average_log2_cpm": model.mean_expression,
                 "t": moderated.t[:, column],
@@ -2007,7 +2005,7 @@ def _add_f_tests(
     fit: _GroupFit,
     f_tests: Mapping[str, Sequence[str]] | None,
     names: Sequence[str],
-    identity: Mapping[str, np.ndarray],
+    identity: Table,
     estimates: np.ndarray,
     mean_expression: np.ndarray,
     f_test: Callable[[list[int]], _FTest],
@@ -2030,9 +2028,8 @@ def _add_f_tests(
         columns = [names.index(member) for member in members]
         test = f_test(columns)
         fit.f_test_df1[name] = test.df1
-        fit.tables[name] = Table(
+        fit.tables[name] = identity.with_columns(
             {
-                **identity,
                 **{
                     f"log2_fold_change_{member}": estimates[:, column]
                     for member, column in zip(members, columns, strict=True)

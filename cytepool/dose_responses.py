@@ -1880,7 +1880,7 @@ class DoseResponseResult:
                 f"records {kept['n_features_tested']}): the cube's values changed "
                 "since the analysis, as a lazy cube's source can"
             )
-        return Table(screen.identity), screen_series_fit(screen, contrasts)[0]
+        return screen.identity, screen_series_fit(screen, contrasts)[0]
 
     def _change(self) -> str:
         """The column of a change from the vehicle: the log2 fold change of a gene,
@@ -5103,7 +5103,7 @@ def _screen_series(
     }
     stage = None
     if comparison.contrast_tests:
-        stage = _FirstStage(Table(screen.identity), doses, screen.values, moderated)
+        stage = _FirstStage(screen.identity, doses, screen.values, moderated)
     fit = _CellTypeFit(
         group, INFERENTIAL, "", comparison, moderated, found, None, record, label
     )
