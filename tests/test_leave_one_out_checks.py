@@ -938,6 +938,7 @@ def test_samples_and_groups() -> None:
         ([], ValueError, "samples is empty"),
         (["d0_r1", "d0_r1"], ValueError, "samples names d0_r1 more than once"),
         ((None,), TypeError, "samples must name each as text, got NoneType"),
+        (3, TypeError, "samples must be a sample id or a list of them, got int"),
     ):
         with pytest.raises(error, match=message):
             leave_one_out_check(points, samples=samples)
