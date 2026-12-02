@@ -35,7 +35,12 @@ import numpy.typing as npt
 from numba import prange
 
 from cytepool._jit import by_chunks, jit, thread_limit
-from cytepool._linear_algebra import RANK_TOLERANCE, householder_qr
+from cytepool._linear_algebra import (
+    RANK_TOLERANCE,
+    householder_qr,
+    solve_kept,
+    symmetric,
+)
 
 FloatArray = npt.NDArray[np.float64]
 IntArray = npt.NDArray[np.int64]
@@ -178,8 +183,7 @@ def group_covariance(
     )
     covariance[rows, columns, :] = np.nan
     covariance[rows, :, columns] = np.nan
-    result: FloatArray = (covariance + covariance.transpose(0, 2, 1)) / 2.0
-    return result
+    return symmetric(covariance)
 
 
 @jit(parallel=True)
@@ -332,45 +336,21 @@ def _fit_genes(
             for i in range(rank, n_samples):
                 total += work[i, q] * work[i, q]
             sigma[g] = math.sqrt(total / df)
-        # The triangular factor of the kept columns is R[s, t] = work[s, kept[t]].
-        for t in range(rank - 1, -1, -1):
-            total = work[t, q]
-            for u in range(t + 1, rank):
-                total -= work[t, kept[u]] * solution[u]
-            solution[t] = total / work[t, kept[t]]
-        for c in range(rank):
-            inverse[c, c] = 1.0 / work[c, kept[c]]
-            for t in range(c - 1, -1, -1):
-                total = 0.0
-                for u in range(t + 1, c + 1):
-                    total += work[t, kept[u]] * inverse[u, c]
-                inverse[t, c] = -total / work[t, kept[t]]
-        # A kept column with a non-negligible share in an aliased one is not
-        # estimable, as in the dense per-gene fit.
-        for j in range(q):
-            estimable[j] = not aliased[j]
-        for j in range(q):
-            if not aliased[j]:
-                continue
-            for t in range(rank):
-                total = 0.0
-                for u in range(t, rank):
-                    total += inverse[t, u] * work[u, j]
-                if abs(total) * norms[kept[t]] > tolerance * norms[j]:
-                    estimable[kept[t]] = False
-        for t in range(rank):
-            jt = kept[t]
-            if not estimable[jt]:
-                continue
-            coefficients[g, jt] = solution[t]
-            for s in range(rank):
-                js = kept[s]
-                if not estimable[js]:
-                    continue
-                total = 0.0
-                for u in range(max(s, t), rank):
-                    total += inverse[s, u] * inverse[t, u]
-                covariances[g, js, jt] = total
+        # beta and V of the estimable columns, as the dense per-gene fit gives them.
+        solve_kept(
+            work,
+            rank,
+            q,
+            kept,
+            aliased,
+            norms,
+            tolerance,
+            solution,
+            inverse,
+            estimable,
+            coefficients[g],
+            covariances[g],
+        )
         # theta_c = ybar_c - zbar_c' beta, NaN where it weighs a coefficient the
         # gene cannot estimate.
         for c in range(n_groups):

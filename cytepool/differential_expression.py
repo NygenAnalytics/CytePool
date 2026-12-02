@@ -181,6 +181,8 @@ from ._counts import effective_library_sizes
 from ._group_fits import (
     COUNTS_LAYER,
     FITTED,
+    SAMPLE_GROUPS,
+    GroupData,
     GroupInputs,
     GroupRecord,
     check_sample_groups,
@@ -1091,13 +1093,28 @@ def analysis_settings(method: str, options: Mapping[str, Any]) -> dict[str, Any]
         if parameter.kind is inspect.Parameter.KEYWORD_ONLY
         and name not in ("groups", "contrasts")
     } | dict(options)
+    settings = {
+        "min_cells": min_cells_setting(given["min_cells"]),
+        "min_counts": min_counts_setting(given["min_counts"]),
+        "expression_filter": filter_setting(given["expression_filter"]),
+        "normalization": normalization_setting(given["normalization"]),
+        **_sample_weight_settings(
+            given["prior_weights"], given["quality_weights"], method
+        ),
+        "f_tests": _f_test_setting(given["f_tests"]),
+        "robust": checked_flag(given["robust"], "robust"),
+        "adjust_across_groups": checked_flag(
+            given["adjust_across_groups"], "adjust_across_groups"
+        ),
+    }
     if method == "limma_voom":
-        standard_errors = checked_choice(
+        settings["span"] = span_setting(given["span"])
+        settings["contrast_standard_errors"] = checked_choice(
             given["contrast_standard_errors"],
             "contrast_standard_errors",
             ("exact", "limma"),
         )
-        values = {"span": span_setting(given["span"])}
+        settings["n_threads"] = threads_setting(given["n_threads"])
     else:
         count = real_number(given["prior_count"], "prior_count", finite=True)
         if not count > 0.0:
@@ -1105,26 +1122,7 @@ def analysis_settings(method: str, options: Mapping[str, Any]) -> dict[str, Any]
                 "prior_count must be positive, so that zero counts have finite logs; "
                 f"got {count}"
             )
-        values = {"prior_count": count}
-    settings = {
-        "min_cells": min_cells_setting(given["min_cells"]),
-        "min_counts": min_counts_setting(given["min_counts"]),
-        "expression_filter": filter_setting(given["expression_filter"]),
-        "normalization": normalization_setting(given["normalization"]),
-        **values,
-        **_sample_weight_settings(
-            given["prior_weights"], given["quality_weights"], method
-        ),
-        "f_tests": _f_test_setting(given["f_tests"]),
-        "robust": checked_flag(given["robust"], "robust"),
-    }
-    if method == "limma_voom":
-        settings["contrast_standard_errors"] = standard_errors
-    settings["adjust_across_groups"] = checked_flag(
-        given["adjust_across_groups"], "adjust_across_groups"
-    )
-    if method == "limma_voom":
-        settings["n_threads"] = threads_setting(given["n_threads"])
+        settings["prior_count"] = count
     return {**settings, **_FIXED_SETTINGS}
 
 
@@ -1497,59 +1495,28 @@ def _fit_group(
     if data is None:
         return fit
     x_kept, columns, kept, estimable = data.x, data.columns, data.kept, data.estimable
-    y, sizes, factors, prior = data.counts, data.sizes, data.factors, data.prior
-    n_used, n_tested = y.shape
+    sizes, factors, prior = data.sizes, data.factors, data.prior
     # Differential expression always has contrasts to test.
     contrasts = cast(Contrasts, inputs.contrasts)
-    quality_settings = settings["quality_weights"]
-
-    if inputs.method == "limma_voom":
-        with_counts = int(np.count_nonzero(y.any(axis=0)))
-        if with_counts < 2:
-            return fit.stop(
-                "too_few_features",
-                "voom fits its mean-variance trend to at least two features with "
-                f"counts, and {with_counts} of the {n_tested} features tested "
-                f"{'has' if with_counts == 1 else 'have'} counts",
-            )
-        step = "voom" if quality_settings is None else "voom with quality weights"
-        try:
-            weighted = _voom_weights(y, x_kept, factors, prior, settings, fit.warnings)
-        except _SingularInformation:
-            return fit.stop("failed", f"{step}: {_singular(quality_settings)}")
-        except ValueError as error:  # the trend cannot give weights for these data
-            return fit.stop("failed", f"{step}: {error}")
-        fit.voom_span = weighted.span
-        quality = weighted.sample_weights
-        model = fit_linear_model(
-            weighted.log2_cpm,
-            x_kept,
-            weights=weighted.weights,
-            coefficient_names=columns,
-            n_threads=settings["n_threads"],
-        )
-        method = settings["contrast_standard_errors"]
-    else:
-        values = log2_cpm(y, norm_factors=factors, prior_count=settings["prior_count"])
-        quality = None
-        if quality_settings is not None:
-            try:
-                quality = _sample_quality(
-                    values, x_kept, quality_settings, fit.warnings
-                )
-            except _SingularInformation:
-                reason = _singular(quality_settings)
-                return fit.stop("failed", f"sample quality weights: {reason}")
-        # Sample weights, when given, are shared by every feature: one weighted fit
-        # serves them all, and the standard errors of contrasts are exact, as
-        # limma's are then.
-        model = fit_linear_model(
-            values,
-            x_kept,
-            weights=quality if prior is None else prior,
-            coefficient_names=columns,
-        )
-        method = "exact"
+    found = _log_values(fit, data, inputs)
+    if found is None:
+        return fit
+    values, weights, weighted, quality = found
+    model = fit_linear_model(
+        values,
+        x_kept,
+        weights=weights,
+        coefficient_names=columns,
+        n_threads=settings.get("n_threads"),
+    )
+    # limma-trend's sample weights, when given, are shared by every feature: one
+    # weighted fit serves them all, and the standard errors of contrasts are exact,
+    # as limma's are then.
+    method: Literal["exact", "limma"] = (
+        settings["contrast_standard_errors"]
+        if inputs.method == "limma_voom"
+        else "exact"
+    )
     # An estimable contrast is its kept part applied to the fit on the kept columns.
     contrast_fit = contrasts_fit(
         model,
@@ -1572,26 +1539,65 @@ def _fit_group(
     fit.df_residual = float(model.df_residual[0])
     fit.df_prior = float(np.median(moderated.df_prior))
     fit.library_sizes = sizes
-    fit.norm_factors = np.ones(n_used) if factors is None else factors
+    fit.norm_factors = np.ones(sizes.size) if factors is None else factors
     fit.prior_weights = prior
     fit.quality_weights = quality
     if keep:
-        if inputs.method == "limma_voom":
-            fit.values, fit.weights, fit.voom = (
-                weighted.log2_cpm,
-                weighted.weights,
-                weighted,
-            )
+        if weighted is not None:
+            fit.values, fit.weights, fit.voom = values, weights, weighted
         else:
-            sample_weights = quality if prior is None else prior
             fit.values = read_only(values)
-            if sample_weights is not None:
-                fit.weights = read_only(np.array(sample_weights, dtype=np.float64))
+            if weights is not None:
+                fit.weights = read_only(np.array(weights, dtype=np.float64))
         fit.moderated = moderated
     _add_test_tables(
         fit, _feature_identity(cube, fit.tested), moderated, settings.get("f_tests")
     )
     return fit
+
+
+def _log_values(
+    fit: _GroupFit, data: GroupData, inputs: GroupInputs
+) -> tuple[np.ndarray, np.ndarray | None, VoomResult | None, np.ndarray | None] | None:
+    """A group's log-CPM and the weights to fit them with: under limma-voom, voom's
+    weights, times the prior weights or with the quality weights; under
+    limma-trend, the quality or prior weights of the samples, or None. Returns them
+    with voom's result (None under limma-trend) and the quality weights, or None
+    once ``fit`` records why they cannot be computed."""
+    settings = inputs.settings
+    y, factors, prior = data.counts, data.factors, data.prior
+    quality_settings = settings["quality_weights"]
+    if inputs.method == "limma_voom":
+        with_counts = int(np.count_nonzero(y.any(axis=0)))
+        if with_counts < 2:
+            fit.stop(
+                "too_few_features",
+                "voom fits its mean-variance trend to at least two features with "
+                f"counts, and {with_counts} of the {y.shape[1]} features tested "
+                f"{'has' if with_counts == 1 else 'have'} counts",
+            )
+            return None
+        step = "voom" if quality_settings is None else "voom with quality weights"
+        try:
+            weighted = _voom_weights(y, data.x, factors, prior, settings, fit.warnings)
+        except _SingularInformation:
+            fit.stop("failed", f"{step}: {_singular(quality_settings)}")
+            return None
+        except ValueError as error:  # the trend cannot give weights for these data
+            fit.stop("failed", f"{step}: {error}")
+            return None
+        fit.voom_span = weighted.span
+        return weighted.log2_cpm, weighted.weights, weighted, weighted.sample_weights
+    values = log2_cpm(y, norm_factors=factors, prior_count=settings["prior_count"])
+    quality = None
+    if quality_settings is not None:
+        try:
+            quality = _sample_quality(values, data.x, quality_settings, fit.warnings)
+        except _SingularInformation:
+            reason = _singular(quality_settings)
+            fit.stop("failed", f"sample quality weights: {reason}")
+            return None
+    return values, quality if prior is None else prior, None, quality
 
 
 def _feature_identity(cube: Cube, tested: np.ndarray) -> Table:
@@ -1686,8 +1692,9 @@ def fit_screen_group(
     why it cannot be fitted: the samples, filter and normalization of
     :func:`limma_voom`, voom's weights from the ordinary least-squares fit of the
     whole design, then each gene's weighted fit with the dose groups' indicators
-    among ``indicators`` swept out (``cytepool.stats._swept_least_squares``), which is
-    the dense fit to rounding at O(n q^2) per gene for q other columns. ``inputs``
+    among ``indicators`` swept out (``cytepool.stats._swept_least_squares``), which
+    gives the estimates of fitting the full design gene by gene, to rounding, at
+    O(n q^2) per gene for q other columns. ``inputs``
     carry the contrasts of every series, so that a dose group that keeps no sample
     leaves its indicator out of the fit, as limma's ``lmFit`` drops it, without
     stopping the group."""
@@ -1695,28 +1702,18 @@ def fit_screen_group(
     if data is None:
         return fit, None
     settings = inputs.settings
-    y, factors, prior = data.counts, data.factors, data.prior
-    weights: np.ndarray | None
-    if inputs.method == "limma_voom":
-        with_counts = int(np.count_nonzero(y.any(axis=0)))
-        if with_counts < 2:
-            return fit.stop(
-                "too_few_features",
-                "voom fits its mean-variance trend to at least two features with "
-                f"counts, and {with_counts} of the {y.shape[1]} features tested "
-                f"{'has' if with_counts == 1 else 'have'} counts",
-            ), None
-        try:
-            weighted = _voom_weights(y, data.x, factors, prior, settings, fit.warnings)
-        except ValueError as error:  # the trend cannot give weights for these data
-            return fit.stop("failed", f"voom: {error}"), None
-        fit.voom_span = weighted.span
-        values, weights = np.asarray(weighted.log2_cpm), np.asarray(weighted.weights)
-    else:
-        values = np.asarray(
-            log2_cpm(y, norm_factors=factors, prior_count=settings["prior_count"])
-        )
-        weights = prior
+    logged = _log_values(fit, data, inputs)
+    if logged is None:
+        kept = settings["expression_filter"]
+        if fit.status == "failed" and kept is not None and SAMPLE_GROUPS not in kept:
+            fit.reason += (
+                "; in a screen, the design's filter takes its smallest group from a "
+                "dose group of a few wells and keeps genes seen in that many: filter "
+                "the genes within groups of wells that hold every dose, such as the "
+                "plates, expression_filter={'sample_groups': 'plate'}"
+            )
+        return fit, None
+    values, weights = np.asarray(logged[0]), logged[1]
     marked = set(indicators)
     swept = [j for j, name in enumerate(data.columns) if name in marked]
     other = [j for j, name in enumerate(data.columns) if name not in marked]
@@ -1728,8 +1725,10 @@ def fit_screen_group(
     )
     unit = swept_fit(np.zeros((values.shape[0], 1)), None, others, groups, len(swept))
     fit.library_sizes = data.sizes
-    fit.norm_factors = np.ones(y.shape[0]) if factors is None else factors
-    fit.prior_weights = prior
+    fit.norm_factors = (
+        np.ones(data.sizes.size) if data.factors is None else data.factors
+    )
+    fit.prior_weights = data.prior
     sample_ids = inputs.cube.samples["sample_id"][inputs.cube_rows]
     screen = ScreenFit(
         record=fit,
@@ -1759,55 +1758,49 @@ def screen_series_fit(
 ) -> tuple[ModeratedFit, dict[str, Table], dict[str, int]]:
     """The moderated tests of some contrasts of a screen's dose groups, such as one
     series' doses against the shared vehicle, as limma's ``contrasts.fit`` and
-    ``eBayes`` give them on the fit of the whole design: each gene's estimates L'theta
-    and their covariance from the swept fit, and the moderation of the group's
-    residual variances, which every series' contrasts share. Returns the moderated
-    fit, the table of each contrast and of each of ``f_tests``, as
+    ``eBayes`` give them on the fit of the whole design: the chosen dose groups'
+    effects and each gene's covariance of them from the swept fit, contrasted by
+    :func:`~cytepool.stats.linear_models.contrasts_fit`, and the moderation of the
+    group's residual variances, which every series' contrasts share. Returns the
+    moderated fit, the table of each contrast and of each of ``f_tests``, as
     :func:`limma_voom` gives a group's, and the numerator df of each F-test.
 
-    ``contrasts`` weigh the model's columns; their part on the kept columns is
-    tested, and it may weigh only the dose groups' indicators.
+    ``contrasts`` weigh the model's columns: of the kept ones, only the dose groups'
+    indicators.
 
     Raises:
-        ValueError: If a contrast weighs a kept column that does not indicate a
-            dose group, or the moderation fails.
+        ValueError: If the moderation fails.
     """
     position = {name: j for j, name in enumerate(screen.columns)}
     kept = contrasts.matrix[screen.kept]
-    of_group = [position[name] for name in screen.indicators]
-    others = np.delete(kept, of_group, axis=0)
-    if np.any(others != 0.0):
-        raise ValueError(
-            "a screen's contrasts weigh only the indicators of its dose groups"
-        )
+    of_group = np.array([position[name] for name in screen.indicators], dtype=np.intp)
+    # A series' contrasts weigh its own dose groups, where _contrasts places them.
+    assert not np.delete(kept, of_group, axis=0).any()
     weights = kept[of_group]
     chosen = np.flatnonzero(np.any(weights != 0.0, axis=1))
-    weights = weights[chosen]
-    fit, unit = screen.fit, screen.unit
-    effects = fit.group_effects[:, chosen]
+    names = tuple(screen.indicators[c] for c in chosen)
+    fit = screen.fit
     covariance = group_covariance(
         fit, screen.weights, screen.others, screen.groups, chosen
     )
-    shared = group_covariance(unit, None, screen.others, screen.groups, chosen)[0]
-    with np.errstate(invalid="ignore"):
-        estimates = effects @ weights
-    per_feature = np.einsum("ak,gab,bl->gkl", weights, covariance, weights)
-    per_feature = (per_feature + per_feature.transpose(0, 2, 1)) / 2.0
-    variances = np.diagonal(per_feature, axis1=1, axis2=2)
-    contrast_fit = LinearModelFit(
-        coefficients=estimates,
-        stdev_unscaled=np.sqrt(np.maximum(variances, 0.0)),
+    selection = np.zeros((len(screen.columns), chosen.size))
+    selection[of_group[chosen], np.arange(chosen.size)] = 1.0
+    groups_fit = LinearModelFit(
+        coefficients=fit.group_effects[:, chosen],
+        stdev_unscaled=np.sqrt(np.diagonal(covariance, axis1=1, axis2=2)),
         sigma=fit.sigma,
         df_residual=fit.df_residual,
-        cov_coefficients=(
-            weights.T @ shared @ weights + (weights.T @ shared @ weights).T
-        )
-        / 2.0,
+        cov_coefficients=group_covariance(
+            screen.unit, None, screen.others, screen.groups, chosen
+        )[0],
         mean_expression=screen.mean_expression,
-        coefficient_names=contrasts.names,
+        coefficient_names=names,
         design=screen.design,
-        cov_coefficients_per_feature=per_feature,
-        contrasts=kept,
+        cov_coefficients_per_feature=covariance,
+        contrasts=selection,
+    )
+    contrast_fit = contrasts_fit(
+        groups_fit, Contrasts(weights[chosen], contrasts.names, names)
     )
     moderated = moderated_statistics(
         contrast_fit, trend=screen.trend, robust=screen.robust

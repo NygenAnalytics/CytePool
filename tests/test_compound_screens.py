@@ -182,6 +182,23 @@ def relative(ours: Any, reference: Any) -> float:
     return float(np.max(np.abs(a[keep] - b[keep]) / np.maximum(1.0, np.abs(b[keep]))))
 
 
+def p_relative(ours: Any, reference: Any) -> float:
+    """The largest difference of p-values relative to p x max(1, |log p|), so that
+    p-values far below 1e-10 are compared too."""
+    a = np.asarray(ours, dtype=np.float64)
+    b = np.asarray(reference, dtype=np.float64)
+    assert a.shape == b.shape
+    assert np.array_equal(np.isnan(a), np.isnan(b))
+    keep = ~np.isnan(b) & (a != b)
+    if not keep.any():
+        return 0.0
+    a, b = a[keep], b[keep]
+    scale = np.where(
+        b > 0, b * np.maximum(1.0, np.abs(np.log(np.maximum(b, 1e-300)))), 1.0
+    )
+    return float(np.max(np.abs(a - b) / scale))
+
+
 def assert_tables_match(
     result: DoseResponseResult, reference: Any, compounds: list[str]
 ) -> None:
@@ -279,8 +296,8 @@ def test_screen_matches_limma_on_the_dense_design(route: str) -> None:
             else:
                 assert relative(table["f_statistic"], values["F"]) < EXACT
                 assert relative(table["df"], values["df2"]) < EXACT
-            assert relative(table["p_value"], values["p"]) < EXACT
-            assert relative(table["adjusted_p_value"], values["adj"]) < EXACT
+            assert p_relative(table["p_value"], values["p"]) < EXACT
+            assert p_relative(table["adjusted_p_value"], values["adj"]) < EXACT
         each = result.table("A", "each_dose", series=compound)
         k = len(compared) - 1
         for column, key in (
@@ -290,19 +307,21 @@ def test_screen_matches_limma_on_the_dense_design(route: str) -> None:
             ("adjusted_p_value", "adj"),
         ):
             ours = np.asarray(each[column]).reshape(k, -1).T[:n]
+            compare = p_relative if column.endswith("p_value") else relative
             assert (
-                relative(ours, np.asarray(entry["each_dose"][key]).reshape(n, k))
-                < EXACT
+                compare(ours, np.asarray(entry["each_dose"][key]).reshape(n, k)) < EXACT
             )
+        # The screen's gate, each dose beyond 1.5-fold by limma's treat.
         gate = first_genes(result.table("A", "gate", series=compound), n)
+        assert p_relative(gate["p_value"], entry["gate"]["p"]) < EXACT
         assert gate["passes_gate"].tolist() == entry["gate"]["calls"]
-    # Every compound's Simes p-value, and the active calls across the line's.
+    # Every compound's p-value of two genes, and the active calls across the line's.
     summary = result.compound_summary().filter(group_id="A")
-    simes = reference["simes"]
+    two = reference["conjunction"]
     found = dict(
         zip(summary["series"].tolist(), summary["p_value"].tolist(), strict=True)
     )
-    assert relative([found[c] for c in simes], list(simes.values())) < EXACT
+    assert p_relative([found[c] for c in two], list(two.values())) < EXACT
     active = reference["active"]
     adjusted = dict(
         zip(
@@ -312,7 +331,8 @@ def test_screen_matches_limma_on_the_dense_design(route: str) -> None:
         )
     )
     assert (
-        relative([adjusted[c] for c in active["compounds"]], active["adjusted"]) < EXACT
+        p_relative([adjusted[c] for c in active["compounds"]], active["adjusted"])
+        < EXACT
     )
     calls = dict(
         zip(summary["series"].tolist(), summary["active"].tolist(), strict=True)
@@ -327,7 +347,15 @@ def test_the_check_with_a_shared_vehicle_matches_r(name: str) -> None:
     # R keeps the wells of 10 cells or more and some counts, and reads each dose
     # group's estimability with limma's nonEstimable, the indicator placed last.
     reference = fixture()["check"][name]
-    report = fixture_screen("voom", name).design_report
+    cube = fixture_cube(name)
+    report = check_dose_design(
+        cube,
+        Design(cube.samples, "~ plate"),
+        dose=AXIS,
+        by="compound",
+        shared_vehicle="vehicle",
+        min_cells=10,
+    )
     for line, entry in reference.items():
         rows = report.samples.filter(group_id=line)
         used = rows["sample_id"][np.asarray(rows["used"], dtype=bool)].tolist()
@@ -370,9 +398,12 @@ def test_screen_mcp_matches_dosefinding() -> None:
     assert relative(ours, reference["contrasts"]) < EXACT
     table = result.table("A", "mcp", series=compound)
     t = np.asarray(reference["t"])
+    n = t.shape[0]
     names = list(weights)
-    chosen = [names.index(c) for c in table["contrast"].tolist()[: t.shape[0]]]
-    assert relative(table["t"][: t.shape[0]], t[np.arange(t.shape[0]), chosen]) < EXACT
+    # Each gene's contrast is R's of the largest |t|, and its t is R's there.
+    largest = np.argmax(np.abs(t), axis=1)
+    assert [names.index(c) for c in table["contrast"].tolist()[:n]] == largest.tolist()
+    assert relative(table["t"][:n], t[np.arange(n), largest]) < EXACT
     # The p-values lie within glht's at the integer df around the gene's own; glht
     # computes one minus a probability, so that a p-value below 1e-14 reads as 0.
     for g, (p, error) in enumerate(reference["bracket"]):
@@ -397,11 +428,45 @@ def test_a_screen_by_limma_trend_matches_limma_trend_on_the_dense_design() -> No
     assert_tables_match(result, reference, compounds)
 
 
+@pytest.mark.parametrize("analysis", [limma_voom, limma_trend], ids=["voom", "trend"])
+@pytest.mark.parametrize(
+    "option", [{"robust": True}, {"prior_weights": "n_cells"}], ids=["robust", "prior"]
+)
+def test_screen_options_match_the_dense_fit(
+    analysis: Any, option: dict[str, Any]
+) -> None:
+    # robust moderation and prior weights reach the swept fit and the moderation as
+    # they reach limma's dense fit.
+    cube = screen_cube()
+    result = run(
+        cube, analysis=analysis, tests=[*F_TESTS, "linear_trend"], rng=3, **option
+    )
+    compounds = [f"C{c}" for c in range(5)]
+    reference = dense_reference(result, cube, compounds, analysis, **option)
+    assert_tables_match(result, reference, compounds)
+
+
+def test_single_well_dose_groups_match_the_dense_fit() -> None:
+    # Tahoe's layout: each dose of a compound in one well on a plate of its own, the
+    # top dose in two, so that most dose groups are single wells.
+    rng = np.random.default_rng(3)
+    names = [f"T{c}" for c in range(6)]
+    wells = [("vehicle", 0.0, p) for p in range(8) for _ in range(2)]
+    for name in names:
+        start = int(rng.integers(0, 4))
+        wells += [(name, dose, start + k) for k, dose in enumerate(DOSES)]
+        wells.append((name, DOSES[-1], (start + 5) % 8))
+    cube = screen_cube(wells=wells, compounds=names, responders=(0, 2))
+    result = run(cube, tests=[*F_TESTS, "linear_trend"], rng=3)
+    assert result.summary["tested"].all()
+    assert_tables_match(result, dense_reference(result, cube, names), names)
+
+
 def test_one_compound_screen_is_one_series() -> None:
     # A screen of one compound is dose_response on its samples and the vehicle's,
     # whose path fits the dense model gene by gene.
     cube = screen_cube(compounds=["solo"], responders=(0,))
-    screen = run(cube, rng=1)
+    screen = run(cube, gate={"test": "spline"}, rng=1)
     alone = dose_response(cube, Design(cube.samples, "~ plate"), dose=AXIS, rng=1)
     for test in (*alone.tests, "each_dose", "gate"):
         ours = screen.table("A549", test, series="solo")
@@ -444,6 +509,34 @@ def test_one_compound_screen_reads_fold_changes_and_curves_as_one_series() -> No
     expected = alone.curve("A549", genes)
     for column in ("log2_fold_change", "standard_error", "ci_lower", "ci_upper"):
         assert relative(curve[column], expected[column]) < EXACT
+
+
+def test_a_later_compound_refitted_under_the_gate_matches_dense_treat() -> None:
+    # C1 responds and is not the first series: its lowest effective doses come from
+    # the cell type's fit computed again, kept from C0's, against TREAT on the dense
+    # fit at the screen's default 1.5-fold gate.
+    from cytepool.stats.empirical_bayes import treat
+    from cytepool.stats.multiple_contrasts import stage_wise_adjusted_p_values
+
+    cube, result = small()
+    compounds = [f"C{c}" for c in range(5)]
+    fit = dense_reference(result, cube, compounds).fit("A549").moderated.fit
+    result.lowest_effective_doses("A549", "C0")
+    entry = entry_of(result, "A549", "C1")
+    doses = np.array(entry["doses"][1:])
+    names = [
+        quote_name(dose_group_column("dose", d) + "_compound_C1").strip("`")
+        for d in doses
+    ]
+    columns = [list(fit.coefficient_names).index(n) for n in names]
+    per_dose = np.asarray(treat(fit, fc=1.5).p_value)[:, columns]
+    gate = np.asarray(result.table("A549", "gate", series="C1")["p_value"])
+    assert relative(gate, np.minimum(1.0, doses.size * per_dose.min(axis=1))) < EXACT
+    called = stage_wise_adjusted_p_values(gate, per_dose, alpha=0.05) <= 0.05
+    expected = np.where(called.any(axis=1), doses[np.argmax(called, axis=1)], np.nan)
+    assert np.isfinite(expected).sum() > 0
+    found = result.lowest_effective_doses("A549", "C1")["lowest_effective_dose"]
+    assert np.array_equal(np.asarray(found), expected, equal_nan=True)
 
 
 def test_compounds_are_independent_of_row_order_and_names() -> None:
@@ -624,6 +717,87 @@ def test_a_compound_tested_at_fewer_doses_does_not_set_every_spline() -> None:
     assert entry_of(result, "A549", "C0")["f_test_df1"]["spline"] == 3
 
 
+def test_a_tie_of_dose_counts_sets_the_spline_by_the_fewer() -> None:
+    # Two compounds at four doses and two at three: the smaller of the tie, three
+    # doses, gives the default spline one column.
+    rng = np.random.default_rng(41)
+    layout = wells_of(rng, 6, ["C0", "C1", "s2", "s3"])
+    layout = [w for w in layout if not (w[0] in ("s2", "s3") and w[1] == 10.0)]
+    cube = screen_cube(wells=layout, compounds=["C0", "C1", "s2", "s3"], responders=())
+    result = run(cube, rng=1)
+    assert result.spline_basis is not None and result.spline_basis.df == 1
+
+
+def test_a_batch_with_a_shared_vehicle_reads_each_compound_with_the_vehicle() -> None:
+    # Plate P05 holds only the wells of "lonely": with batch="plate", its doses span
+    # one batch that the vehicle does not, so it is descriptive with the reason, and
+    # each dose group's confounding follows R's rule with the plates as columns.
+    rng = np.random.default_rng(17)
+    layout = [w for w in wells_of(rng, 6, ["C0", "C1", "C2"]) if w[2] != 5]
+    layout += [("lonely", dose, 5) for dose in DOSES for _ in range(2)]
+    cube = screen_cube(
+        wells=layout, compounds=["C0", "C1", "C2", "lonely"], responders=(0,)
+    )
+    report = check_dose_design(
+        cube,
+        Design(cube.samples, "~ 1"),
+        dose=AXIS,
+        by="compound",
+        shared_vehicle="vehicle",
+        batch="plate",
+    )
+    statuses = dict(
+        zip(
+            report.summary["series"].tolist(),
+            report.summary["status"].tolist(),
+            strict=True,
+        )
+    )
+    assert statuses == {
+        "C0": "inferential",
+        "C1": "inferential",
+        "C2": "inferential",
+        "lonely": "descriptive",
+    }
+    reason = report.summary.filter(series="lonely")["reason"][0]
+    assert "is also a difference between values of plate" in reason
+    plates = np.array(cube.samples["plate"].tolist())
+    compound = np.array(cube.samples["compound"].tolist())
+    dose = np.asarray(cube.samples["dose"])
+    cells = sorted({(c, d) for c, d in zip(compound, dose, strict=True) if d > 0})
+    indicators = np.array(
+        [
+            [float((c, d) == cell) for cell in cells]
+            for c, d in zip(compound, dose, strict=True)
+        ]
+    )
+    levels = sorted(set(plates))
+    base = np.column_stack(
+        [np.ones(len(plates))] + [(plates == p).astype(float) for p in levels[1:]]
+    )
+    estimable = placed_last_rule(
+        np.column_stack([np.ones((len(plates), 1)), indicators]), 1
+    )
+    outside = placed_last_rule(np.column_stack([base, indicators]), base.shape[1])
+    expected = {
+        cell: (bool(e), bool(e and not o))
+        for cell, e, o in zip(cells, estimable, outside, strict=True)
+    }
+    found = {
+        (s, d): (bool(e), bool(c))
+        for s, d, e, c in zip(
+            report.doses["series"].tolist(),
+            report.doses["dose"].tolist(),
+            report.doses["estimable"].tolist(),
+            report.doses["confounded_with_batch"].tolist(),
+            strict=True,
+        )
+        if d > 0
+    }
+    assert found == expected
+    assert sum(c for _, c in expected.values()) == 4  # lonely's four doses
+
+
 def test_the_swept_rule_keeps_the_tolerance_of_r_for_nearly_aliased_columns() -> None:
     # A covariate that departs from a dose group's indicator by delta times a noise
     # vector: R's rule calls the group aliased when its column's part outside the
@@ -769,6 +943,12 @@ def test_numbers_name_the_shared_vehicle_by_label_or_value() -> None:
         numbered, design, dose=AXIS, by="compound", shared_vehicle="0"
     )
     assert by_value.summary["series"].tolist() == ["7", "8"]
+    # A float names the vehicle 0 of an integer column as 0 does.
+    report = check_dose_design(
+        numbered, design, dose=AXIS, by="compound", shared_vehicle=0.0
+    )
+    assert report.settings["shared_vehicle"] == "0"
+    assert report.summary["series"].tolist() == ["7", "8"]
     assert (
         relative(
             by_value.table("A549", "spline", series=7)["p_value"],
@@ -864,16 +1044,80 @@ def test_the_check_refuses_doses_that_contradict_the_shared_vehicle(
 
 def test_steps_that_read_one_series_refuse_a_screen() -> None:
     cube, result = small()
+    # Each refusal says how one compound runs on its own: its wells and the shared
+    # vehicle's, with the plates and weighted variance for curves.
+    alone = (
+        "a compound of a screen runs on its samples and the shared vehicle's, such as "
+        "Design(samples.filter((samples['compound'] == series) | (samples['compound'] "
+        "== 'vehicle')), '~ plate'), with variance='weighted' for curves"
+    )
     with pytest.raises(ValueError, match="fit\\(\\) computes a cell type's fit again"):
         result.fit("A549")
-    with pytest.raises(KeyError, match="no curves were fitted"):
-        result.curve_fits("A549")
-    with pytest.raises(ValueError, match="reads the result of one dose series"):
-        permutation_check(result, n_permutations=2, rng=1)
-    with pytest.raises(ValueError, match="reads the result of one dose series"):
-        points_of_departure(result)
+    for step in (
+        lambda: result.curve_fits("A549"),
+        lambda: result.benchmark_doses("A549"),
+        lambda: permutation_check(result, n_permutations=2, rng=1),
+        lambda: points_of_departure(result),
+    ):
+        with pytest.raises((KeyError, ValueError)) as caught:
+            step()
+        assert alone in str(caught.value)
+    with pytest.raises(ValueError) as caught:
+        run(cube, models="ll4")
+    message = str(caught.value)
+    assert alone in message and "interaction tests" not in message
     with pytest.raises(KeyError, match="the series share one vehicle"):
         result.table("A549", "spline_interaction")
+    # The tables a screen lists hold no interaction tests.
+    with pytest.raises(KeyError) as caught:
+        result.table("A549", "spline_tests", series="C0")
+    assert "interaction" not in str(caught.value)
+
+
+def test_a_value_of_only_dose_0_samples_is_offered_as_the_shared_vehicle() -> None:
+    cube = screen_cube(seed=1, genes=60)
+    design = Design(cube.samples, "~ plate")
+    report = check_dose_design(cube, design, dose=AXIS, by="compound")
+    reason = report.summary.filter(series="C0")["reason"][0]
+    assert reason.endswith(
+        "; if the samples of compound 'vehicle' are the vehicle of every series, "
+        "pass shared_vehicle='vehicle'"
+    )
+    with pytest.raises(ValueError) as caught:
+        check_dose_design(cube, design, dose=AXIS, by="compound", shared_vehicle=True)
+    assert str(caught.value) == (
+        "shared_vehicle is 'True', and no sample has that value of 'compound'; "
+        "shared_vehicle takes the value of 'compound' that marks the vehicle "
+        "samples, one of 'C0', 'C1', 'C2', 'C3', 'C4' and 'vehicle'; the samples of "
+        "compound 'vehicle' all have dose 0, so shared_vehicle='vehicle' may be meant"
+    )
+
+
+def test_a_screen_keeps_the_cell_type_it_fitted_again_last() -> None:
+    # Two lines of different counts: a series' curve in one, then in the other,
+    # equals the curve of a result that fitted only the second, so the fit kept
+    # from the first line serves no other.
+    cube = screen_cube(seed=29)
+    counts = np.asarray(cube.layer("counts", 0))
+    other = screen_cube(seed=30)
+    lines = Cube(
+        {"counts": np.stack([counts, np.asarray(other.layer("counts", 0))])},
+        samples=cube.samples,
+        groups={"group_id": ["A549", "MCF7"]},
+        features=cube.features,
+        n_cells=np.repeat(np.asarray(cube.n_cells), 2, axis=1),
+    )
+    result = run(lines, rng=3)
+    genes = ["g000", "g001"]
+    first = result.curve("A549", genes, series="C1")
+    second = result.curve("MCF7", genes, series="C1")
+    again = run(lines, rng=3).curve("MCF7", genes, series="C1")
+    assert relative(second["log2_fold_change"], again["log2_fold_change"]) == 0
+    assert relative(first["log2_fold_change"], second["log2_fold_change"]) > 0.01
+    # The second series of a line reads the kept fit, as a fresh result fits it.
+    third = result.curve("MCF7", genes, series="C2")
+    fresh = run(lines, rng=3).curve("MCF7", genes, series="C2")
+    assert relative(third["standard_error"], fresh["standard_error"]) == 0
 
 
 def test_a_line_whose_genes_fail_the_filter_is_not_fitted() -> None:
@@ -933,44 +1177,30 @@ def test_voom_whose_trend_gives_no_weights_stops_the_line() -> None:
     assert result.summary["reason"][0].startswith(
         "voom: the mean-variance trend falls to -1.04"
     )
-
-
-def test_screen_series_fit_reads_only_the_dose_groups() -> None:
-    from cytepool._analysis_records import cube_samples
-    from cytepool._group_fits import GroupInputs, group_positions
-    from cytepool.design import Contrasts
-    from cytepool.differential_expression import (
-        analysis_settings,
-        fit_screen_group,
-        screen_series_fit,
+    assert "plate" not in result.summary["reason"][0]
+    # Under the design's filter, the default, the reason names the filter within
+    # plates; under a filter of named groups it does not.
+    design = Design(cube.samples, "~ 1")
+    arguments: dict[str, Any] = {
+        "dose": AXIS,
+        "by": "compound",
+        "shared_vehicle": "vehicle",
+        "normalization": None,
+    }
+    default = dose_response(cube, design, **arguments)
+    assert default.summary["reason"][0].startswith(
+        "voom: the mean-variance trend falls to -1.04"
     )
-
-    cube, result = small()
-    design = result.design
-    assert design is not None
-    model = _dose_group_model(
-        design,
-        AXIS,
-        np.unique(result.design_report.doses["dose"]),
-        "compound",
-        "vehicle",
+    assert default.summary["reason"][0].endswith(
+        "; in a screen, the design's filter takes its smallest group from a dose "
+        "group of a few wells and keeps genes seen in that many: filter the genes "
+        "within groups of wells that hold every dose, such as the plates, "
+        "expression_filter={'sample_groups': 'plate'}"
     )
-    columns = list(model.columns)
-    plate = np.zeros(len(columns))
-    plate[columns.index("plateP01")] = 1.0
-    contrasts = Contrasts(plate[:, None], ("plate",), tuple(columns))
-    cube_rows, order = cube_samples(cube, model)
-    settings = analysis_settings("limma_voom", {})
-    inputs = GroupInputs("limma_voom", cube, order, cube_rows, contrasts, settings)
-    indicators = [c for c in columns if "_compound_" in c]
-    _, screen = fit_screen_group(
-        inputs, model, group_positions(cube, "A549")[0], indicators
+    grouped = dose_response(
+        cube, design, expression_filter={"sample_groups": "compound"}, **arguments
     )
-    assert screen is not None
-    with pytest.raises(
-        ValueError, match="weigh only the indicators of its dose groups"
-    ):
-        screen_series_fit(screen, contrasts)
+    assert "plate" not in grouped.summary["reason"][0]
 
 
 def test_a_series_is_fitted_again_only_from_the_cube_it_was_run_on() -> None:
@@ -1006,9 +1236,13 @@ def test_compound_summary_refuses_a_run_without_a_shared_vehicle() -> None:
 # Active compounds.
 
 
-def simes(p: np.ndarray) -> float:
+def two_genes(p: np.ndarray) -> float:
+    """The p-value that at least two genes pass, by hand: Simes's combination of all
+    but the smallest p-value, min over j >= 2 of (m - 1) p_(j) / (j - 1)."""
     found = np.sort(p[~np.isnan(p)])
-    return float(np.min(found.size * found / np.arange(1, found.size + 1)))
+    if found.size < 2:
+        return float("nan")
+    return float(np.min((found.size - 1) * found[1:] / np.arange(1, found.size)))
 
 
 def benjamini_hochberg(p: np.ndarray) -> np.ndarray:
@@ -1023,22 +1257,48 @@ def benjamini_hochberg(p: np.ndarray) -> np.ndarray:
 def test_active_compounds_by_hand() -> None:
     cube, result = small()
     summary = result.compound_summary()
-    p = np.array(
-        [
-            simes(np.asarray(result.table("A549", "gate", series=s)["p_value"]))
-            for s in summary["series"].tolist()
-        ]
-    )
+    gates = [
+        np.asarray(result.table("A549", "gate", series=s)["p_value"])
+        for s in summary["series"].tolist()
+    ]
+    p = np.array([two_genes(gate) for gate in gates])
     assert relative(summary["p_value"], p) < EXACT
     assert relative(summary["adjusted_p_value"], benjamini_hochberg(p)) < EXACT
     assert summary["active"].tolist() == (benjamini_hochberg(p) <= 0.05).tolist()
-    # The Simes p-value is the smallest Benjamini-Hochberg adjusted gate p-value.
+    # Two genes ask more than one: the p-value is at least the compound's Simes
+    # p-value, its smallest Benjamini-Hochberg adjusted gate p-value.
     smallest = [
         float(np.min(result.table("A549", "gate", series=s)["adjusted_p_value"]))
         for s in summary["series"].tolist()
     ]
-    assert relative(summary["p_value"], smallest) < EXACT
-    assert summary["active"].tolist()[:2] == [True, True]
+    assert np.all(np.asarray(summary["p_value"]) >= np.array(smallest))
+    assert summary["active"].tolist() == [True, True, False, False, False]
+
+
+def test_a_screen_gates_each_dose_beyond_a_fold_change_by_default() -> None:
+    cube, result = small()
+    assert result.gate == {"test": "each_dose", "fdr": 0.05, "fold_change": 1.5}
+    words = " ".join(repr(result).split())
+    assert "gate: TREAT beyond 1.5-fold at each dose" in words
+    # A gate given is kept, and a direction keeps the one-sided default.
+    assert run(cube, gate={"test": "spline"}, rng=3).gate["test"] == "spline"
+    assert run(cube, direction="up", tests=["linear_trend"], rng=3).gate["test"] == (
+        "williams"
+    )
+
+
+def test_active_calls_read_the_gate_fdr_at_most_it() -> None:
+    # Every compound's two gate p-values at 0.25: its p-value of two genes and its
+    # Benjamini-Hochberg adjusted p-value are 0.25 exactly, at the gate's FDR.
+    compounds = [f"C{c}" for c in range(5)]
+    result = run(screen_cube(), tests=["spline"], gate={"fdr": 0.25}, rng=3)
+    tied = with_gate_p_values(result, dict.fromkeys(compounds, [0.25, 0.25]))
+    summary = tied.compound_summary()
+    assert summary["adjusted_p_value"].tolist() == [0.25] * 5
+    assert summary["active"].tolist() == [True] * 5
+    real = result.compound_summary()
+    adjusted = np.asarray(real["adjusted_p_value"])
+    assert real["active"].tolist() == (adjusted <= 0.25).tolist()
 
 
 def with_gate_p_values(
@@ -1062,25 +1322,25 @@ def with_gate_p_values(
     )
 
 
-def test_simes_with_ties_zeros_ones_and_missing_genes() -> None:
+def test_two_genes_with_ties_zeros_ones_and_missing_genes() -> None:
     _, result = small()
     found = with_gate_p_values(
         result,
         {
-            "C0": [0.01, 0.01, 0.01, 0.9],  # ties: min(4 x 0.01 / 3, ...) = 0.0133
-            "C1": [0.0, 0.5, 1.0],  # a p-value of 0 gives 0
-            "C2": [1.0, 1.0],  # every p-value 1 gives 1
+            "C0": [0.01, 0.01, 0.01, 0.9],  # ties: min(3 x 0.01 / 2, ...) = 0.015
+            "C1": [0.0, 0.0, 0.5],  # two p-values of 0 give 0
+            "C2": [0.0, 1.0, 1.0],  # one p-value of 0 alone gives 1
             "C3": [np.nan, 0.02, np.nan, 0.5],  # missing genes leave the count
-            "C4": [np.nan, np.nan],  # a gate without p-values has none
+            "C4": [0.001],  # one gene tested has none
         },
     ).compound_summary()
     p = found["p_value"]
-    assert p[0] == pytest.approx(4 * 0.01 / 3, rel=1e-15)
+    assert p[0] == pytest.approx(3 * 0.01 / 2, rel=1e-15)
     assert p[1] == 0.0 and p[2] == 1.0
-    assert p[3] == pytest.approx(0.04, rel=1e-15)
+    assert p[3] == pytest.approx(0.5, rel=1e-15)
     assert np.isnan(p[4])
     # Benjamini-Hochberg over the four compounds with a p-value.
-    expected = benjamini_hochberg(np.array([4 * 0.01 / 3, 0.0, 1.0, 0.04]))
+    expected = benjamini_hochberg(np.array([3 * 0.01 / 2, 0.0, 1.0, 0.5]))
     assert relative(found["adjusted_p_value"][:4], expected) < EXACT
     assert np.isnan(found["adjusted_p_value"][4]) and not found["active"][4]
 
@@ -1093,12 +1353,13 @@ def test_the_compound_summary_keeps_the_summary_columns() -> None:
         "series",
         "status",
         "tested",
+        "reason",
         "n_genes_passing_gate",
         "p_value",
         "adjusted_p_value",
         "active",
     )
-    for column in ("group_id", "series", "status", "tested", "n_genes_passing_gate"):
+    for column in summary.columns[:6]:
         assert summary[column].tolist() == result.summary[column].tolist()
 
 
@@ -1113,16 +1374,39 @@ def test_a_lazy_cube_gives_the_same_screen(tmp_path: Path) -> None:
     for key, table in result.tables.items():
         assert relative(again.tables[key]["p_value"], table["p_value"]) == 0
     # The series' fit computed again reads the file.
-    curve = again.curve("A549", ["g000"], series="C0", at=[0.01, 1.0])
+    curve = again.curve("A549", ["g000"], series="C1", at=[0.01, 1.0])
     assert (
         relative(
             curve["log2_fold_change"],
-            result.curve("A549", ["g000"], series="C0", at=[0.01, 1.0])[
+            result.curve("A549", ["g000"], series="C1", at=[0.01, 1.0])[
                 "log2_fold_change"
             ],
         )
         == 0
     )
+
+
+def test_the_chapter_example_of_screens_runs() -> None:
+    # The example of "Compound screens with a shared vehicle" prints the text the
+    # chapter shows: compounds A to D active and inert not.
+    import contextlib
+    import io
+    import re
+
+    import cytepool
+
+    chapter = Path(__file__).parents[1] / "docs/source/statistics/dose_response.md"
+    section = chapter.read_text().split("(dose-compound-screens)=")[1].split("\n(")[0]
+    (block,) = re.findall(r"```python\n(.*?)```", section, re.S)
+    (shown,) = re.findall(r"```text\n(.*?)```", section, re.S)
+    namespace: dict[str, Any] = {"cp": cytepool}
+    printed = io.StringIO()
+    with contextlib.redirect_stdout(printed):
+        exec(block, namespace)  # noqa: S102
+    assert printed.getvalue() == shown
+    summary = namespace["summary"]
+    assert summary["series"].tolist() == ["A", "B", "C", "D", "inert"]
+    assert summary["active"].tolist() == [True, True, True, True, False]
 
 
 def test_the_screen_printout_is_compact() -> None:
@@ -1148,5 +1432,5 @@ def test_plot_dose_response_draws_a_screen_series() -> None:
     from cytepool.plotting import plot_dose_response
 
     _, result = small()
-    axes = plot_dose_response(result, "A549", genes=["g000", "g001"], series="C0")
+    axes = plot_dose_response(result, "A549", genes=["g000", "g001"], series="C1")
     assert {line.get_gid() for line in axes.get_lines()} >= {"curve"}

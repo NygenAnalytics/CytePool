@@ -44,6 +44,7 @@ from cytepool._linear_algebra import (
     RANK_TOLERANCE,
     correlation_matrix,
     householder_qr,
+    solve_kept,
     symmetric,
 )
 from cytepool._masked_arrays import (
@@ -798,50 +799,24 @@ def _fit_features(
             sigma[g] = math.sqrt(total / df)
         if rank == 0:
             continue
-
-        # The triangular factor of the kept columns is R[s, t] = work[s, kept[t]].
-        for t in range(rank - 1, -1, -1):
-            total = work[t, last]
-            for u in range(t + 1, rank):
-                total -= work[t, kept[u]] * solution[u]
-            solution[t] = total / work[t, kept[t]]
-        for c in range(rank):
-            inverse[c, c] = 1.0 / work[c, kept[c]]
-            for t in range(c - 1, -1, -1):
-                total = 0.0
-                for u in range(t + 1, c + 1):
-                    total += work[t, kept[u]] * inverse[u, c]
-                inverse[t, c] = -total / work[t, kept[t]]
-
-        # An aliased column is the kept columns times inverse @ R[:, column],
-        # which includes any share of a later kept column; every kept column
-        # with a non-negligible share in it is not estimable.
-        for j in range(n_coefficients):
-            estimable[j] = not aliased[j]
-        for j in range(n_coefficients):
-            if not aliased[j]:
-                continue
-            for t in range(rank):
-                total = 0.0
-                for u in range(t, rank):
-                    total += inverse[t, u] * work[u, j]
-                if abs(total) * norms[kept[t]] > tolerance * norms[j]:
-                    estimable[kept[t]] = False
-
+        solve_kept(
+            work,
+            rank,
+            last,
+            kept,
+            aliased,
+            norms,
+            tolerance,
+            solution,
+            inverse,
+            estimable,
+            coefficients[g],
+            covariances[g],
+        )
         for t in range(rank):
             jt = kept[t]
-            if not estimable[jt]:
-                continue
-            coefficients[g, jt] = solution[t]
-            for s in range(rank):
-                js = kept[s]
-                if not estimable[js]:
-                    continue
-                total = 0.0
-                for u in range(max(s, t), rank):
-                    total += inverse[s, u] * inverse[t, u]
-                covariances[g, js, jt] = total
-            stdev_unscaled[g, jt] = math.sqrt(covariances[g, jt, jt])
+            if estimable[jt]:
+                stdev_unscaled[g, jt] = math.sqrt(covariances[g, jt, jt])
 
 
 @jit

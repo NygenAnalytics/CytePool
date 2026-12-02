@@ -188,6 +188,13 @@ def test_a_column_that_others_make_up_leaves_their_coefficients_unestimated() ->
     )
     assert relative(fit.sigma, reference.sigma) < EXACT
     assert np.array_equal(fit.df_residual, reference.df_residual)
+    # The covariance of a group on plate 2 is NaN in its row and column, and the
+    # other groups' covariances are those of the fit without the copy.
+    chosen = np.array([on_two[0], *elsewhere[:3]])
+    found = group_covariance(fit, weights, doubled, groups, chosen)
+    assert np.isnan(found[:, 0, :]).all() and np.isnan(found[:, :, 0]).all()
+    expected = group_covariance(reference, weights, others, groups, chosen[1:])
+    assert relative(found[:, 1:, 1:], expected) < EXACT
 
 
 def test_a_group_without_samples_has_no_effect_and_no_df() -> None:
@@ -229,10 +236,13 @@ def test_group_sums_are_the_weights_and_weighted_mean_rows() -> None:
         ({"weights": 0.0}, "weights must be positive and finite"),
         ({"weights": -1.0}, "weights must be positive and finite"),
         ({"groups": 99}, "groups must give each of the"),
+        # The first code out of range, n_groups itself.
+        ({"groups": "n_groups"}, "groups must give each of the"),
+        ({"groups": -2}, "groups must give each of the"),
     ],
 )
 def test_swept_fit_refuses_what_it_cannot_fit(
-    change: dict[str, float], message: str
+    change: dict[str, float | str], message: str
 ) -> None:
     others, groups, values, weights, n = screen(6)
     values, weights, groups = values.copy(), weights.copy(), groups.copy()
@@ -241,7 +251,8 @@ def test_swept_fit_refuses_what_it_cannot_fit(
     if "weights" in change:
         weights[3, 2] = change["weights"]
     if "groups" in change:
-        groups[-1] = int(change["groups"])
+        code = change["groups"]
+        groups[-1] = int(n) if code == "n_groups" else int(code)
     with pytest.raises(ValueError, match=message):
         swept_fit(values, weights, others, groups, int(n))
 

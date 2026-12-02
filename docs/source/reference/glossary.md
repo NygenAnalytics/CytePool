@@ -4,7 +4,7 @@ description: The terms the CytePool documentation uses, each in one sentence, wi
 
 # Glossary
 
-**Active compound.** A compound of a screen that changes expression in a cell type: the hypothesis that none of its genes responds is rejected at a stated false discovery rate among the cell type's compounds, by the Simes combination of its gate's p-values and Benjamini-Hochberg across the compounds. [Compound screens with a shared vehicle](../statistics/dose_response.md#dose-compound-screens)
+**Active compound.** A compound of a screen that changes expression in a cell type: the hypothesis that fewer than two of its genes pass the gate's test, by default a change beyond 1.5-fold at a dose, is rejected at a stated false discovery rate among the cell type's compounds, by the partial conjunction p-value of its gate's p-values and Benjamini-Hochberg across the compounds. [Compound screens with a shared vehicle](../statistics/dose_response.md#dose-compound-screens)
 
 **Activity.** How strongly a transcription factor or a pathway acts in a sample or a contrast, read from the signed weights of a network on its targets: high where the genes it raises are high and those it lowers are low. [Networks of regulators and pathways](../statistics/activities.md#regulator-networks)
 

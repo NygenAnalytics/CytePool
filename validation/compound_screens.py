@@ -25,33 +25,40 @@ means weighted by their wells, the shared vehicle's included. edgeR's
 gene's ``lm.wfit`` (limma-voom, with the exact standard errors and F-statistics that
 CytePool's default computes) or ``cpm(log = TRUE, prior.count = 3)`` and ``lmFit``
 (limma-trend); ``contrasts.fit``, ``eBayes``, ``topTable`` and ``classifyTestsF``;
-``p.adjust`` within each compound and line; each compound's Simes p-value from its
-gate's p-values by hand and ``p.adjust`` across a line's compounds; and DoseFinding's
+``p.adjust`` within each compound and line; the gate of a screen, ``treat(fc = 1.5)``
+of each dose on the exact standard errors, the smallest p-value of a gene's doses
+times the doses and ``p.adjust`` within the compound; each compound's p-value that at
+least two genes pass, Simes's combination of all but its smallest gate p-value, by
+hand, and ``p.adjust`` across a line's compounds; and DoseFinding's
 ``optContr(w = n)`` and ``glht(parm())`` for the MCP step on three compounds. The swept
 fit itself, given R's voom values and weights, is checked against each gene's
 ``lm.wfit`` on the dense design.
 
-Calibration on simulated screens, CytePool alone: 8 plates of 2 vehicle wells, 30
-compounds x 4 doses x 2 wells, 300 genes, plate effects of SD 0.2 log2, under
-``~ plate``, each with the default gate and with a 1.5-fold gate. In 1,300 screens of no
-response, (a) the share of compounds with a gene through the gate, the rate at which a
-compound's Simes p-value falls at or below 5%, with its one-sided 95% bound over
-screens, since a screen's compounds share a vehicle, and (b) the share of screens with
-an active compound, which under the null is the false discovery rate of the active
-calls; in 400 screens in which 6 of the 30 compounds respond, (c) the share of active
-calls that are null compounds, the power, and the share of false genes among the gate
-calls of the compounds called active. Rows (a) to (c) of the 1.5-fold gate are judged
-as the dose-response chapter judges a default, a one-sided 95% bound at most 6%; the
-default gate's are information, since its far tail of null p-values, which the Simes
-call reads, is too heavy in these screens. (d) The mixed screens without the plate
-term (``~ 1``), and (e) 400 null screens in which a third of the compounds have wells
-of extra spread (SD 0.3 log2 per well and gene), which the one residual variance per
-gene that the compounds share does not hold, as information. The null p-values of
-the spline test: Kolmogorov-Smirnov distance from uniform and the shares below 0.05
-and 0.01 (information).
+Calibration on simulated screens at sci-Plex's size, CytePool alone: 16 plates of 2
+vehicle wells, 188 compounds x 4 doses x 2 wells, 300 genes, plate effects of SD 0.2
+log2, under ``~ plate``, the genes filtered within plates
+(``expression_filter={"sample_groups": "plate"}``) and the default gate of a screen, a
+1.5-fold change. In 1,300 screens of no response, (a) the share of compounds whose
+p-value of two genes is at most 5%, with its one-sided 95% bound over screens, since a
+screen's compounds share a vehicle, and (b) the share of screens with an active
+compound, which under the null is the false discovery rate of the active calls; in
+400 screens in which 30 of the 188 compounds respond, (c) the share of active calls
+that are null compounds, the power, and the share of false genes among the gate calls
+of the compounds called active. Rows (a) to (c) are judged as the dose-response
+chapter judges a default, a one-sided 95% bound at most 6%. Information: the same
+null screens called active for one gene, by each compound's Simes p-value, which reads
+the far tail of one gene's p-values; 300 null screens gated by the spline test, and
+300 filtered by the design's filter; 120 null screens of 2,000 genes; the mixed
+screens without the plate term (``~ 1``); 300 null screens in which a third of the
+compounds have wells of extra spread (SD 0.3 log2 per well and gene), which the one
+residual variance per gene that the compounds share does not hold; and the null
+p-values of the spline test, pooled on a fixed grid: their Kolmogorov-Smirnov distance
+from uniform at the grid's edges, the shares at or below 0.05 and 0.01, and the
+shares at or below 1e-3 and 1e-4 against their nominal rates.
 
-Tiers: exact (1e-10) for limma, lm.wfit and the Simes p-values; identical for wells,
-estimable groups, degrees of freedom, statuses, gate calls and active calls;
+Tiers: exact (1e-10) for limma, lm.wfit, the gate's TREAT p-values and the p-values of
+two genes; identical for wells, estimable groups, degrees of freedom, statuses, gate
+calls and active calls;
 calibrated for the MCP step's p-values, within the integer-df bracket of glht's and its
 Monte Carlo error; the null rows as stated. Statistics are compared as their difference
 over max(|reference|, 1), p-values as their difference over p max(1, |log p|).
@@ -105,12 +112,20 @@ TAHOE_DOSES = (0.05, 0.5, 5.0)
 TESTS = ("spline", "nonlinearity", "linear_trend", "average_change", "dose_groups")
 ONE_CONTRAST = ("linear_trend", "average_change")
 VEHICLE = "vehicle"
-# The null study: screens, compounds, genes, plates.
-NULL_SCREENS = 1300
-MIXED_SCREENS = 400
-SPREAD_SCREENS = 400
-NULL_COMPOUNDS, NULL_GENES, NULL_PLATES = 30, 300, 8
+# The default gate of a screen, a fold change that each dose's TREAT tests.
+SCREEN_FOLD_CHANGE = 1.5
+# The null study, at sci-Plex's size: screens, plates, compounds, genes.
+NULL_SCREENS, MIXED_SCREENS, OTHER_SCREENS = 1300, 400, 300
+NULL_PLATES, NULL_COMPOUNDS, NULL_GENES = 16, 188, 300
+WIDE_GENES, WIDE_SCREENS = 2000, 120
+RESPONDING, SPREAD = 30, 60
+# The filter within plates, which runs on sci-Plex's A549 wells.
+PLATE_FILTER = {"sample_groups": "plate"}
 RULE_RATE, RULE_BOUND = 0.05, 0.06
+# The edges at which each screen's null p-values are counted, finer below 0.01.
+P_EDGES = np.unique(
+    np.concatenate([[0.0], np.geomspace(1e-6, 1e-2, 101), np.linspace(1e-2, 1.0, 991)])
+)
 SPLINE_DF = 2
 # The smallest p-value glht resolves: it computes one minus a probability.
 GLHT_FLOOR = 1e-14
@@ -293,6 +308,8 @@ for (name in names(input$jobs)) {
     exact_se <- function(Lt) do.call(rbind, lapply(seq_along(exact_fits), function(g) {
       e <- exact_fits[[g]]; sqrt(diag(crossprod(Lt, e$V %*% Lt)) * s2[g])
     }))
+    exact_unscaled <- function(Lt) do.call(rbind, lapply(exact_fits, function(e)
+      sqrt(diag(crossprod(Lt, e$V %*% Lt)))))
     one_test <- function(eb, cols, Lt, single) {
       if (single) {
         top <- topTable(eb, coef = cols, sort.by = "none", number = Inf)
@@ -330,14 +347,22 @@ for (name in names(input$jobs)) {
         e$each_dose$t <- tt; e$each_dose$p <- pe
         e$each_dose$adj <- matrix(apply(pe, 2, p.adjust, method = "BH"), nrow = nrow(pe))
       }
-      # The gate: the spline test at 5% FDR; the compound's Simes p-value.
-      gp <- e$tests$spline$p; ga <- p.adjust(gp, "BH")
-      ok <- !is.na(gp); o <- sort(gp[ok]); k <- length(o)
-      e$gate <- list(calls = ga <= input$fdr, simes = min(k * o / seq_len(k)))
+      # The gate of a screen: each dose's TREAT beyond the fold change, on the exact
+      # standard errors under voom, the smallest p-value of a gene's doses times
+      # the doses, and BH within the compound at the FDR. The compound's p-value
+      # that at least two genes pass: Simes's of all but the smallest.
+      Le <- L[, mine[cols], drop = FALSE]
+      cf <- contrasts.fit(fit, Le)
+      if (voomed) cf$stdev.unscaled <- exact_unscaled(Le)
+      tr <- treat(cf, fc = input$fold_change, trend = !voomed)
+      gp <- pmin(1, ncol(Le) * apply(tr$p.value, 1, min)); ga <- p.adjust(gp, "BH")
+      o <- sort(gp[!is.na(gp)]); k <- length(o)
+      two <- if (k >= 2) min((k - 1) * o[-1] / seq_len(k - 1)) else NA
+      e$gate <- list(p = gp, calls = ga <= input$fdr, conjunction = two)
       res$compounds[[s]] <- e
     }
-    simes <- sapply(res$compounds, function(e) e$gate$simes)
-    res$active <- list(compounds = names(simes), adjusted = p.adjust(simes, "BH"))
+    two <- sapply(res$compounds, function(e) e$gate$conjunction)
+    res$active <- list(compounds = names(two), adjusted = p.adjust(two, "BH"))
     if (voomed) {
       # The swept fit's reference, each gene's lm.wfit on the dense design.
       first <- names(series)[1]; cols <- series[[first]]$cols
@@ -745,6 +770,7 @@ def compare_tests(
 ) -> None:
     reference = LIMMA_REFERENCE if analysis == "voom" else TREND_REFERENCE
     worst = {"estimate": 0.0, "statistic": 0.0, "p": 0.0, "adjusted": 0.0}
+    worst_gate = 0.0
     calls_same = True
     for line, found in theirs["cell_types"].items():
         for compound, entry in found.get("compounds", {}).items():
@@ -784,6 +810,7 @@ def compare_tests(
                 ),
             )
             gate = result.table(line, "gate", series=compound)
+            worst_gate = max(worst_gate, p_scaled(gate["p_value"], entry["gate"]["p"]))
             calls_same &= bool(
                 np.array_equal(
                     np.asarray(gate["passes_gate"]),
@@ -798,8 +825,19 @@ def compare_tests(
             value,
             EXACT,
         )
+    gate_reference = f"{reference}, treat(fc = {SCREEN_FOLD_CHANGE:g})"
+    checks.add(
+        f"{case.name}, {analysis}: gate p-values, each dose beyond "
+        f"{SCREEN_FOLD_CHANGE:g}-fold",
+        gate_reference,
+        "exact",
+        worst_gate,
+        EXACT,
+    )
     checks.same(
-        f"{case.name}, {analysis}: gate calls of every compound", reference, calls_same
+        f"{case.name}, {analysis}: gate calls of every compound",
+        gate_reference,
+        calls_same,
     )
 
 
@@ -807,28 +845,28 @@ def compare_active(
     checks: Checks, case: Case, result: Any, theirs: dict[str, Any], analysis: str
 ) -> None:
     summary = result.compound_summary()
-    worst_simes, worst_adjusted, same = 0.0, 0.0, True
+    worst_two, worst_adjusted, same = 0.0, 0.0, True
     for line, found in theirs["cell_types"].items():
         if "active" not in found:
             continue
         mine = summary.filter(group_id=line)
         rows = {s: i for i, s in enumerate(mine["series"].tolist())}
         names = vector_strings(found["active"]["compounds"])
-        simes = [found["compounds"][s]["gate"]["simes"] for s in names]
-        ours_simes = [mine["p_value"][rows[s]] for s in names]
-        worst_simes = max(worst_simes, p_scaled(ours_simes, simes))
+        two = [found["compounds"][s]["gate"]["conjunction"] for s in names]
+        ours_two = [mine["p_value"][rows[s]] for s in names]
+        worst_two = max(worst_two, p_scaled(ours_two, two))
         adjusted = vector(found["active"]["adjusted"])
         worst_adjusted = max(
             worst_adjusted,
             p_scaled([mine["adjusted_p_value"][rows[s]] for s in names], adjusted),
         )
         same &= [bool(mine["active"][rows[s]]) for s in names] == list(adjusted <= FDR)
-    reference = "Simes by hand, p.adjust(BH) in R"
+    reference = "Simes of all but the smallest by hand, p.adjust(BH) in R"
     checks.add(
-        f"{case.name}, {analysis}: Simes p-value of each compound",
+        f"{case.name}, {analysis}: each compound's p-value of two genes",
         reference,
         "exact",
-        worst_simes,
+        worst_two,
         EXACT,
     )
     checks.add(
@@ -941,30 +979,48 @@ def compare_mcp(checks: Checks, result: Any, theirs: dict[str, Any]) -> None:
 
 # The null study.
 
-# Each kind of screen: its formula, the gate's fold change, the responding compounds
-# and the compounds of extra spread; kinds of the same layout share their seeds.
-KINDS = {
-    "null": ("~ plate", None, 0, 0),
-    "null_fold_change": ("~ plate", 1.5, 0, 0),
-    "mixed": ("~ plate", None, 6, 0),
-    "mixed_fold_change": ("~ plate", 1.5, 6, 0),
-    "mixed_no_plate_term": ("~ 1", 1.5, 6, 0),
-    "spread_fold_change": ("~ plate", 1.5, 0, 10),
+# Each kind of screen: its formula, its gate (None for a screen's default), the
+# responding compounds, the compounds of extra spread, the expression filter and the
+# genes; kinds of the same layout share their seeds.
+KINDS: dict[str, tuple[str, dict[str, Any] | None, int, int, Any, int]] = {
+    "null": ("~ plate", None, 0, 0, PLATE_FILTER, NULL_GENES),
+    "null_spline_gate": ("~ plate", {"test": "spline"}, 0, 0, PLATE_FILTER, NULL_GENES),
+    "null_design_filter": ("~ plate", None, 0, 0, True, NULL_GENES),
+    "null_wide": ("~ plate", None, 0, 0, PLATE_FILTER, WIDE_GENES),
+    "mixed": ("~ plate", None, RESPONDING, 0, PLATE_FILTER, NULL_GENES),
+    "mixed_no_plate_term": ("~ 1", None, RESPONDING, 0, PLATE_FILTER, NULL_GENES),
+    "spread": ("~ plate", None, 0, SPREAD, PLATE_FILTER, NULL_GENES),
 }
-STREAMS = {"null": 1, "mixed": 2, "mixed_no_plate_term": 2, "spread": 3}
+STREAMS = {"null": 1, "mixed": 2, "spread": 3}
+
+
+def one_gene_calls(p_values: list[float]) -> list[bool]:
+    """The active calls of one gene per compound, by hand: each compound's Simes
+    p-value, then Benjamini-Hochberg across the compounds at the FDR."""
+    p = np.array(p_values, dtype=np.float64)
+    calls = np.zeros(p.size, dtype=bool)
+    present = np.flatnonzero(~np.isnan(p))
+    if present.size:
+        order = present[np.argsort(p[present])]
+        k = np.arange(1, order.size + 1)
+        passed = np.flatnonzero(p[order] <= FDR * k / order.size)
+        if passed.size:
+            calls[order[: passed[-1] + 1]] = True
+    return calls.tolist()
 
 
 def null_screen(seed: int, kind: str) -> dict[str, Any]:
-    """One screen of the null study, run in this process: its compounds' calls, as
-    compound_summary gives them, and its null compounds' spline p-values' summary."""
-    formula, fold_change, n_responding, n_spread = KINDS[kind]
+    """One screen of the null study, run in this process: its compounds' active calls,
+    as compound_summary gives them and of one gene each, and the counts of its null
+    compounds' spline p-values on the grid ``P_EDGES``."""
+    formula, gate, n_responding, n_spread, expression_filter, n_genes = KINDS[kind]
     draws = _generators(seed)
     rng = draws["layout"]
-    base = np.exp(rng.normal(-1.0, 1.5, size=NULL_GENES))
+    base = np.exp(rng.normal(-1.0, 1.5, size=n_genes))
     wells = sciplex_layout(rng, NULL_PLATES, NULL_COMPOUNDS)
     responders = {
         f"C{c:02d}": (
-            rng.choice(NULL_GENES, 30, replace=False),
+            rng.choice(n_genes, 30, replace=False),
             float(10 ** rng.uniform(-1.5, 0.5)),
             float(rng.choice([-1.5, 1.5])),
         )
@@ -972,31 +1028,40 @@ def null_screen(seed: int, kind: str) -> dict[str, Any]:
     }
     well_sd = {f"C{c:02d}": 0.3 for c in range(n_spread)}
     counts, cells = draw_line(
-        draws, wells, NULL_GENES, responders, None, 0.2, base, well_sd
+        draws, wells, n_genes, responders, None, 0.2, base, well_sd
     )
-    cube = screen_cube({"L": wells}, {"L": (counts, cells)}, NULL_GENES)
-    gate = None if fold_change is None else {"fold_change": fold_change}
+    cube = screen_cube({"L": wells}, {"L": (counts, cells)}, n_genes)
     result = dose_response(
         cube,
         Design(cube.samples, formula),
         dose=AXIS,
         by="compound",
         shared_vehicle=VEHICLE,
+        tests="spline",
         gate=gate,
+        expression_filter=expression_filter,
         min_cells=MIN_CELLS,
     )
     summary = result.compound_summary()
     series = summary["series"].tolist()
-    spline_p = []
+    p_counts = np.zeros(P_EDGES.size - 1, dtype=np.int64)
+    simes = []
     false_genes, called_genes = 0, 0
     for row, compound in enumerate(series):
         if not summary["tested"][row]:
+            simes.append(float("nan"))
             continue
-        if compound not in responders and "spline" in result.tests:
-            table = result.table("L", "spline", series=compound)
-            spline_p.append(np.asarray(table["p_value"], dtype=np.float64))
+        gate_table = result.table("L", "gate", series=compound)
+        gate_p = np.sort(np.asarray(gate_table["p_value"], dtype=np.float64))
+        gate_p = gate_p[~np.isnan(gate_p)]
+        k = np.arange(1, gate_p.size + 1)
+        simes.append(float(np.min(gate_p.size * gate_p / k)) if gate_p.size else np.nan)
+        if compound not in responders:
+            spline = result.table("L", "spline", series=compound)
+            p_counts += np.histogram(
+                np.asarray(spline["p_value"], dtype=np.float64), bins=P_EDGES
+            )[0]
         if summary["active"][row]:
-            gate_table = result.table("L", "gate", series=compound)
             calls = np.asarray(gate_table["passes_gate"], dtype=bool)
             ids = np.asarray(gate_table["feature_id"]).tolist()
             truth = (
@@ -1008,34 +1073,42 @@ def null_screen(seed: int, kind: str) -> dict[str, Any]:
             false_genes += int(
                 sum(bool(c) and i not in truth for i, c in zip(ids, calls, strict=True))
             )
-    p = np.concatenate(spline_p) if spline_p else np.empty(0)
     passing = np.asarray(summary["n_genes_passing_gate"], dtype=np.float64)
     return {
         "compounds": series,
         "responding": sorted(responders),
         "spread": sorted(well_sd),
         "gene_through_gate": (np.nan_to_num(passing) > 0).tolist(),
+        "two_genes_at_5": (
+            np.nan_to_num(np.asarray(summary["p_value"]), nan=1.0) <= FDR
+        ).tolist(),
         "active": [bool(v) for v in summary["active"]],
-        "spline_p_below": [int(np.sum(p <= 0.05)), int(np.sum(p <= 0.01)), int(p.size)],
-        "spline_p_sample": np.sort(p)[:: max(1, p.size // 200)].tolist(),
+        "one_gene_active": one_gene_calls(simes),
+        "p_counts": p_counts.tolist(),
         "false_genes": false_genes,
         "called_genes": called_genes,
     }
 
 
 def run_null_chunk(kind: str, start: int, stop: int) -> list[dict[str, Any]]:
-    stream = STREAMS[kind.removesuffix("_fold_change")]
+    stream = STREAMS[kind.split("_")[0]]
     return [null_screen(SEED + 100_000 * stream + i, kind) for i in range(start, stop)]
 
 
 def null_study(kind: str, n_screens: int) -> list[dict[str, Any]]:
     """The screens of one kind, in parallel processes, each running this script."""
-    workers = max(1, min(os.cpu_count() or 1, 8))
+    workers = max(1, min(os.cpu_count() or 1, 16))
     bounds = np.linspace(0, n_screens, workers + 1).astype(int)
     one_thread = {
         "NUMBA_NUM_THREADS": "1",
         "OMP_NUM_THREADS": "1",
         "OPENBLAS_NUM_THREADS": "1",
+    }
+    # OpenBLAS 0.3.34's dgemm crashes on AMD Zen 4 hosts with the AVX2 kernels that
+    # OPENBLAS_CORETYPE=Haswell forces, on the products of voom's fit of a design of
+    # sci-Plex's size; the null screens' counts do not need those kernels' digits.
+    environment = {
+        name: value for name, value in os.environ.items() if name != "OPENBLAS_CORETYPE"
     }
     with tempfile.TemporaryDirectory() as temporary:
         jobs = []
@@ -1051,7 +1124,7 @@ def null_study(kind: str, n_screens: int) -> list[dict[str, Any]]:
                 str(target),
             ]
             jobs.append(
-                (target, subprocess.Popen(command, env={**os.environ, **one_thread}))
+                (target, subprocess.Popen(command, env={**environment, **one_thread}))
             )
         found: list[dict[str, Any]] = []
         for target, job in jobs:
@@ -1063,16 +1136,20 @@ def null_study(kind: str, n_screens: int) -> list[dict[str, Any]]:
 
 def bounded(values: np.ndarray) -> tuple[float, float]:
     """The mean of per-screen values and its one-sided 95% upper bound over
-    screens, whose compounds share a vehicle."""
-    mean = float(values.mean())
-    return mean, mean + 1.6449 * float(values.std(ddof=1) / np.sqrt(values.size))
+    screens, whose compounds share a vehicle; with no event in any screen, the
+    one-sided 95% Wilson bound of none in n screens, which bounds the share of
+    screens with an event and so every per-screen share."""
+    mean, z, n = float(values.mean()), 1.6449, values.size
+    if mean == 0.0:
+        return 0.0, (z * z / n) / (1.0 + z * z / n)
+    return mean, mean + z * float(values.std(ddof=1) / np.sqrt(n))
 
 
 def per_screen(
     screens: list[dict[str, Any]], key: str, which: str = "null"
 ) -> np.ndarray:
-    """Each screen's share of its null (or responding, or spread) compounds whose
-    ``key`` holds."""
+    """Each screen's share of its null (or responding, or spread, or quiet)
+    compounds whose ``key`` holds."""
     shares = []
     for s in screens:
         chosen = [
@@ -1084,6 +1161,12 @@ def per_screen(
         ]
         shares.append(np.mean(chosen) if chosen else 0.0)
     return np.array(shares, dtype=np.float64)
+
+
+def any_call(screens: list[dict[str, Any]], key: str) -> np.ndarray:
+    """Whether each screen has a call of ``key``: under the null, the false discovery
+    proportion of its calls."""
+    return np.array([any(s[key]) for s in screens], dtype=np.float64)
 
 
 def false_active_share(screens: list[dict[str, Any]]) -> np.ndarray:
@@ -1101,89 +1184,112 @@ def false_active_share(screens: list[dict[str, Any]]) -> np.ndarray:
     )
 
 
+def tail_text(screens: list[dict[str, Any]]) -> str:
+    """The null spline p-values pooled over screens: the KS distance from uniform
+    read at the grid's edges, the shares at or below 0.05 and 0.01, and the shares at
+    or below 1e-3 and 1e-4 against their nominal rates."""
+    counts = np.sum([s["p_counts"] for s in screens], axis=0)
+    ecdf = np.cumsum(counts) / counts.sum()
+    edges = P_EDGES[1:]
+    ks = float(np.max(np.abs(ecdf - edges)))
+
+    def share(level: float) -> float:
+        return float(ecdf[np.argmin(np.abs(edges - level))])
+
+    return (
+        f"KS {ks:.4f}; {share(0.05):.2%} <= 0.05, {share(0.01):.2%} <= 0.01; "
+        f"<= 1e-3 at {share(1e-3) / 1e-3:.1f} and <= 1e-4 at {share(1e-4) / 1e-4:.1f} "
+        "times the nominal rate"
+    )
+
+
 def null_rows(checks: Checks) -> None:
     rule = f"calibrated: bound <= {RULE_BOUND:.0%}"
-    for kind, label in (
-        ("null", "default gate"),
-        ("null_fold_change", "1.5-fold gate"),
-    ):
-        screens = null_study(kind, NULL_SCREENS)
-        mean, bound = bounded(per_screen(screens, "gene_through_gate"))
-        text = f"null screens, {label}: compounds with a gene through the gate, {mean:.2%} (bound {bound:.2%}, {len(screens):,} screens)"
-        any_active = np.array([any(s["active"]) for s in screens], dtype=np.float64)
-        mean_b, bound_b = bounded(any_active)
-        text_b = f"null screens, {label}: screens with an active compound, {mean_b:.2%} (bound {bound_b:.2%})"
-        if kind == "null":
-            checks.information(
-                text,
-                "the truth",
-                "misses the rule" if bound > RULE_BOUND else "meets the rule",
-            )
-            checks.information(
-                text_b,
-                "the truth",
-                "misses the rule" if bound_b > RULE_BOUND else "meets the rule",
-            )
-            below = np.sum([s["spline_p_below"] for s in screens], axis=0)
-            sample = np.sort(np.concatenate([s["spline_p_sample"] for s in screens]))
-            ks = float(
-                np.max(
-                    np.abs(sample - (np.arange(1, sample.size + 1) - 0.5) / sample.size)
-                )
-            )
-            checks.information(
-                "null screens: spline p-values of the compounds",
-                "uniform",
-                f"KS {ks:.3f}; {below[0] / below[2]:.2%} <= 0.05, {below[1] / below[2]:.2%} <= 0.01",
-            )
-        else:
-            checks.add(text, "the truth", rule, bound, RULE_BOUND)
-            checks.add(text_b, "the truth", rule, bound_b, RULE_BOUND)
-    powers = {}
-    for kind, label in (
-        ("mixed", "default gate"),
-        ("mixed_fold_change", "1.5-fold gate"),
-        ("mixed_no_plate_term", "1.5-fold gate, ~ 1"),
-    ):
-        screens = null_study(kind, MIXED_SCREENS)
-        mean_c, bound_c = bounded(false_active_share(screens))
-        power = float(per_screen(screens, "active", "responding").mean())
-        powers[kind] = (power, mean_c)
-        text = (
-            f"6 of 30 compounds respond, {label}: null compounds among active calls, "
-            f"{mean_c:.2%} (bound {bound_c:.2%}); {power:.0%} of responding compounds active"
-        )
-        if kind == "mixed":
-            checks.information(
-                text,
-                "the truth",
-                "misses the rule" if bound_c > RULE_BOUND else "meets the rule",
-            )
-        elif kind == "mixed_no_plate_term":
-            checks.information(
-                "6 of 30 compounds respond, plates left out of the model (~ 1)",
-                "the truth",
-                f"{power:.0%} of responding compounds active against "
-                f"{powers['mixed_fold_change'][0]:.0%} under ~ plate; null among active "
-                f"calls {mean_c:.2%}",
-            )
-        else:
-            checks.add(text, "the truth", rule, bound_c, RULE_BOUND)
-            false_genes = sum(s["false_genes"] for s in screens) / max(
-                1, sum(s["called_genes"] for s in screens)
-            )
-            checks.information(
-                f"6 of 30 compounds respond, {label}: false genes among the active compounds' gate calls",
-                "the truth",
-                f"{false_genes:.2%}",
-            )
-    spread = null_study("spread_fold_change", SPREAD_SCREENS)
-    noisy = float(per_screen(spread, "gene_through_gate", "spread").mean())
-    quiet = float(per_screen(spread, "gene_through_gate", "quiet").mean())
-    checks.information(
-        "a third of the compounds' wells spread more, 1.5-fold gate: compounds with a gene through the gate",
+    size = f"{NULL_COMPOUNDS} compounds on {NULL_PLATES} plates"
+    gate = f"{SCREEN_FOLD_CHANGE:g}-fold gate"
+    screens = null_study("null", NULL_SCREENS)
+    mean, bound = bounded(per_screen(screens, "two_genes_at_5"))
+    checks.add(
+        f"null screens, {size}, {gate}: null compounds whose p-value of two genes "
+        f"is at most 5%, {mean:.2%} (bound {bound:.2%}, {len(screens):,} screens)",
         "the truth",
-        f"spread {noisy:.2%}, others {quiet:.2%}",
+        rule,
+        bound,
+        RULE_BOUND,
+    )
+    mean, bound = bounded(any_call(screens, "active"))
+    checks.add(
+        f"null screens, {size}, {gate}: screens with an active compound, "
+        f"{mean:.2%} (bound {bound:.2%})",
+        "the truth",
+        rule,
+        bound,
+        RULE_BOUND,
+    )
+    one_gene, one_bound = bounded(any_call(screens, "one_gene_active"))
+    through = float(per_screen(screens, "gene_through_gate").mean())
+    checks.information(
+        f"null screens, {gate}: active for one gene, the Simes p-value",
+        "the truth",
+        f"{one_gene:.2%} of screens (bound {one_bound:.2%}); "
+        f"{through:.2%} of compounds with a gene through the gate",
+    )
+    checks.information(
+        "null screens: spline p-values of the compounds", "uniform", tail_text(screens)
+    )
+    for kind, label in (
+        ("null_spline_gate", "spline gate"),
+        ("null_design_filter", f"{gate}, the design's filter"),
+        ("null_wide", f"{gate}, {WIDE_GENES:,} genes"),
+    ):
+        found = null_study(kind, WIDE_SCREENS if kind == "null_wide" else OTHER_SCREENS)
+        two, two_bound = bounded(any_call(found, "active"))
+        one, _ = bounded(any_call(found, "one_gene_active"))
+        through = float(per_screen(found, "gene_through_gate").mean())
+        value = (
+            f"screens with an active compound: {two:.2%} for two genes (bound "
+            f"{two_bound:.2%}), {one:.2%} for one; {through:.2%} of compounds with a "
+            f"gene through the gate; {len(found):,} screens"
+        )
+        if kind == "null_design_filter":
+            value += "; spline p-values " + tail_text(found).split("; ", 2)[2]
+        checks.information(f"null screens, {label}", "the truth", value)
+    mixed = null_study("mixed", MIXED_SCREENS)
+    mean, bound = bounded(false_active_share(mixed))
+    power = float(per_screen(mixed, "active", "responding").mean())
+    responding = f"{RESPONDING} of {NULL_COMPOUNDS} compounds respond"
+    checks.add(
+        f"{responding}, {gate}: null compounds among active calls, {mean:.2%} "
+        f"(bound {bound:.2%}); {power:.0%} of responding compounds active",
+        "the truth",
+        rule,
+        bound,
+        RULE_BOUND,
+    )
+    false_genes = sum(s["false_genes"] for s in mixed) / max(
+        1, sum(s["called_genes"] for s in mixed)
+    )
+    checks.information(
+        f"{responding}, {gate}: false genes among the active compounds' gate calls",
+        "the truth",
+        f"{false_genes:.2%}",
+    )
+    no_plates = null_study("mixed_no_plate_term", OTHER_SCREENS)
+    checks.information(
+        f"{responding}, plates left out of the model (~ 1)",
+        "the truth",
+        f"{float(per_screen(no_plates, 'active', 'responding').mean()):.0%} of "
+        f"responding compounds active against {power:.0%} under ~ plate; null among "
+        f"active calls {float(false_active_share(no_plates).mean()):.2%}",
+    )
+    spread = null_study("spread", OTHER_SCREENS)
+    checks.information(
+        f"a third of the compounds' wells spread more, {gate}: compounds with a gene "
+        "through the gate",
+        "the truth",
+        f"spread {float(per_screen(spread, 'gene_through_gate', 'spread').mean()):.2%},"
+        f" others {float(per_screen(spread, 'gene_through_gate', 'quiet').mean()):.2%};"
+        f" screens with an active compound {float(any_call(spread, 'active').mean()):.2%}",
     )
 
 
@@ -1218,8 +1324,9 @@ def trimmed(values: Any) -> Any:
 
 
 def fixture_job(found: dict[str, Any], line: str) -> dict[str, Any]:
-    """One line of a job of R's output: the check, every compound's Simes p-value
-    and the active calls, and the fixture's compounds' tests of the first genes."""
+    """One line of a job of R's output: the check, every compound's p-value of two
+    genes and the active calls, and the fixture's compounds' tests and gate of the
+    first genes."""
     entry = found["cell_types"][line]
     compounds = {}
     for name in FIXTURE_COMPOUNDS:
@@ -1236,13 +1343,18 @@ def fixture_job(found: dict[str, Any], line: str) -> dict[str, Any]:
             "each_dose": {
                 key: trimmed(value) for key, value in compound["each_dose"].items()
             },
-            "gate": {"calls": trimmed(compound["gate"]["calls"])},
+            "gate": {
+                "p": trimmed(compound["gate"]["p"]),
+                "calls": trimmed(compound["gate"]["calls"]),
+            },
         }
     return {
         "knots": found["knots"],
         "genes": trimmed(entry["genes"]),
         "compounds": compounds,
-        "simes": {name: c["gate"]["simes"] for name, c in entry["compounds"].items()},
+        "conjunction": {
+            name: c["gate"]["conjunction"] for name, c in entry["compounds"].items()
+        },
         "active": entry["active"],
     }
 
@@ -1400,6 +1512,7 @@ def main() -> int:
     payload = {
         "min_cells": MIN_CELLS,
         "fdr": FDR,
+        "fold_change": SCREEN_FOLD_CHANGE,
         "cases": {
             "screen": r_case(screen, results[("screen", "voom")]),
             "single_wells": r_case(single, results[("single_wells", "voom")]),

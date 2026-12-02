@@ -194,8 +194,8 @@ class DoseDesignReport:
     one per cell type, series and dose of that series, the series in order. With a
     shared vehicle, the value of ``by`` that marks it is no series: its label marks
     the vehicle's samples in ``samples``, its row starts each series' rows of
-    ``doses``, and each series counts its samples in ``n_samples_used`` beside its
-    own:
+    ``doses``, and each series' ``n_samples_used`` counts the shared vehicle's samples
+    with its own:
 
     - ``summary``: ``group_id``; ``status``, ``"inferential"``, ``"descriptive"`` or
       ``"refused"``; ``reason``, why the cell type is not inferential, empty when it
@@ -832,7 +832,9 @@ def _checked_inputs(
     if by is not None:
         labels, series = series_labels(design, by)
         if shared_vehicle is not None:
-            vehicle = shared_vehicle_label(shared_vehicle, series, by)
+            treated = {labels[row] for row, d in zip(model_rows, doses) if d != 0.0}
+            untreated = [label for label in series if label not in treated]
+            vehicle = shared_vehicle_label(shared_vehicle, series, by, untreated)
             series = tuple(label for label in series if label != vehicle)
         position = {label: s for s, label in enumerate(series)}
         if vehicle is not None:
@@ -1258,11 +1260,22 @@ def _status(inputs: _Inputs, model: _Model, s: int, found: _Samples) -> tuple[st
         return REFUSED, found.none_used(int(np.count_nonzero(of_series)))
     if doses[0] != 0.0:
         if inputs.by is not None:
+            # A value of by whose samples all have dose 0 may be the vehicle of all.
+            treated = np.bincount(
+                inputs.series_of[inputs.doses != 0.0], minlength=len(inputs.series)
+            )
+            untreated = [inputs.series[t] for t in np.flatnonzero(treated == 0)]
+            hint = (
+                f"; if the samples of {inputs.by} {untreated[0]!r} are the vehicle of "
+                f"every series, pass shared_vehicle={untreated[0]!r}"
+                if untreated
+                else ""
+            )
             return REFUSED, (
                 f"series {inputs.series[s]} of {inputs.by} has no sample of dose 0, "
                 "a vehicle of its own, which each series' doses are compared with; "
                 "add its vehicle samples, or compare its doses with each other with "
-                "limma_voom on its samples"
+                f"limma_voom on its samples{hint}"
             )
         return REFUSED, (
             "the design has no sample of dose 0, the vehicle, which every dose "
