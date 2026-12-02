@@ -205,6 +205,7 @@ from typing import TYPE_CHECKING, Any, Literal, cast
 import numpy as np
 import numpy.typing as npt
 
+from ._dose_series import series_label
 from ._masked_arrays import real_array, reject_masked, unmasked_array
 from ._messages import listing, quoted
 from ._options import (
@@ -2271,6 +2272,7 @@ def plot_dose_response(
     *,
     genes: str | Sequence[str],
     model: str | None = None,
+    series: Any = None,
     ax: "Axes | None" = None,
 ) -> "Axes":
     """Plot how genes respond to dose in a cell type: each dose group's estimate, the
@@ -2319,6 +2321,11 @@ def plot_dose_response(
             ``"hill"``; ``"best"`` for each gene's best model; or ``"average"`` for
             its curve averaged over the models by their Akaike weights, for a set
             of several models, named ``average`` in the legend.
+        series: With a result of series crossed with dose (``by``), the series to
+            draw, as :meth:`~cytepool.DoseResponseResult.table` takes it; refused
+            without ``by``. Draw two series into one Axes to compare them: the
+            legend names each series, and a series drawn into an Axes that already
+            has a legend takes the hues after its entries.
         ax: The Axes to draw into, or None for a new figure.
 
     Returns:
@@ -2343,6 +2350,7 @@ def plot_dose_response(
     reject_masked(group, "group")
     reject_masked(genes, "genes")
     reject_masked(model, "model")
+    reject_masked(series, "series")
     if isinstance(genes, str):
         names = [genes]
     elif isinstance(genes, Sequence | np.ndarray):
@@ -2362,13 +2370,19 @@ def plot_dose_response(
     if model is None:
         # The table of each dose, which raises for a cell type not checked or not
         # tested; the curve on its default doses, the genes in the order given.
-        each = result.table(group, "each_dose")
-        curve = result.curve(group, names)
+        each = result.table(group, "each_dose", series=series)
+        curve = result.curve(group, names, series=series)
         treated = np.unique(np.asarray(each["dose"], dtype=np.float64))
         # The column that names the genes, or the gene sets or sources of scores.
         column = each.columns[0]
         labels = each["symbol"] if "symbol" in each else each[column]
         label_of = dict(zip(each[column].tolist(), labels.tolist(), strict=True))
+        if series is not None:
+            # Two series drawn into one Axes are told apart in the legend.
+            named = f"{result.settings['by']} {series_label(series)}"
+            label_of = {
+                feature: f"{label}, {named}" for feature, label in label_of.items()
+            }
 
         def points(feature: str) -> tuple[np.ndarray, np.ndarray]:
             mine = each[column] == feature
@@ -2378,7 +2392,7 @@ def plot_dose_response(
             )
 
     else:
-        curve = result.curve(group, names, model=model)
+        curve = result.curve(group, names, model=model, series=series)
         fits = result.curve_fits(group)
         table = result.table(group, "curves")
         # The curves table holds each gene's models together, genes in the order of
@@ -2419,11 +2433,19 @@ def plot_dose_response(
     linestyle = "--" if model == AVERAGE else "-"
     ax = _axes(ax, (6.5, 4.0))
     ax.axhline(0.0, color=_GREY, linewidth=0.8, zorder=1)
-    # The entries of a legend the Axes already has, which keep their labels.
+    # The entries of a legend the Axes already has, which keep their labels; a series
+    # drawn beside them takes the hues after them, so that two series differ.
     earlier = ax.get_legend()
     handles = [] if earlier is None else list(earlier.legend_handles)
+    hues = _CATEGORICAL[len(handles) :] if series is not None else _CATEGORICAL
+    if len(names) > len(hues):
+        raise ValueError(
+            f"the Axes already has {len(handles)} curves in its legend, and genes "
+            f"names {len(names)} more, beyond the {len(_CATEGORICAL)} colours that "
+            "stay distinguishable; draw this series into another Axes"
+        )
     for i, (gene, feature, color) in enumerate(
-        zip(names, features, _CATEGORICAL, strict=False)
+        zip(names, features, hues, strict=False)
     ):
         rows = slice(i * n, (i + 1) * n)
         if model is None:

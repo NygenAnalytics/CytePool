@@ -205,7 +205,7 @@ DEALINGS IN THE SOFTWARE.
 
 The files under `tests/data/` are written by the scripts in `validation/`. Except for the four GEO series below whose files they hold, GSE96583, GSE208161, GSE147072 and GSE184506, their inputs are generated with fixed random seeds. Reference values in those files come from the packages each script names.
 
-The pages of the documentation (`docs/source/`) read the datasets that `docs/datasets.py` prepares in a cache outside the repository: four simulated with fixed random seeds by that script, and the four below, GEO series GSE96583 and GSE184506, the MSigDB Hallmark interferon-alpha response set and the Gene Ontology's biological processes of mouse genes. No file of these datasets is in the repository; the script records the source, licence, citation and checksum of each. Two guides also download the networks CollecTRI and PROGENy, as their sections below say.
+The pages of the documentation (`docs/source/`) read the datasets that `docs/datasets.py` prepares in a cache outside the repository: five simulated with fixed random seeds by that script, and the four below, GEO series GSE96583 and GSE184506, the MSigDB Hallmark interferon-alpha response set and the Gene Ontology's biological processes of mouse genes. No file of these datasets is in the repository; the script records the source, licence, citation and checksum of each. Two guides also download the networks CollecTRI and PROGENy, as their sections below say.
 
 ### GEO series GSE96583 (Kang et al. 2018)
 

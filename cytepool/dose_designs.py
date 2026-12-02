@@ -38,6 +38,17 @@ supports, and returns a :class:`~cytepool.DoseDesignReport`
    (Lun and Marioni 2017). The rule finds exact confounding only: a batch that is
    unbalanced across the doses without confounding them belongs in the design too.
 
+Series crossed with dose:
+    With ``by``, a column of the sample table such as the time, genotype or drug,
+    each of its values holds a dose series of its own, with its own vehicle. The
+    dose groups are then each series' doses, and the model of a cell type is one
+    model of all its samples: the design's terms, an intercept, an indicator of each
+    series after the first, and an indicator of each treated dose group of each
+    series that keeps a sample. Estimable dose groups, replicates, the batch and
+    random intercepts are checked on that one model, so that an animal sampled in two
+    series replicates its doses jointly, and each series gets its own status by the
+    rules below, read on its own dose groups.
+
 Statuses:
     - ``"refused"``: no dose analysis. Every sample was left out; the design, or the
       cell type, has no vehicle sample; no treated sample is left; no treated dose
@@ -89,7 +100,7 @@ References:
 import json
 import numbers
 from collections import Counter
-from collections.abc import Hashable, Mapping, Sequence
+from collections.abc import Callable, Hashable, Mapping, Sequence
 from dataclasses import dataclass, replace
 from typing import Any, NamedTuple
 
@@ -98,6 +109,7 @@ import numpy.typing as npt
 
 from ._analysis_records import cube_samples, only_key
 from ._columns import missing_mask, text_column
+from ._dose_series import series_key, series_labels
 from ._doses import column_doses, distinct_doses, dose_text, is_axis_column
 from ._expression_values import MIN_CELLS
 from ._group_fits import (
@@ -159,7 +171,11 @@ class DoseDesignReport:
     """What each cell type of a dose series supports, from :func:`check_dose_design`.
 
     Tables, one row per cell type checked, or per cell type and dose group or sample,
-    in the order of the cube's groups (or of ``groups``), doses ascending:
+    in the order of the cube's groups (or of ``groups``), doses ascending. With
+    ``by``, the column ``series`` holds each row's series, the value of ``by`` as a
+    label, after ``group_id`` in ``summary`` and ``doses`` and after ``sample_id`` in
+    ``samples``, and ``summary`` has one row per cell type and series and ``doses``
+    one per cell type, series and dose of that series, the series in order:
 
     - ``summary``: ``group_id``; ``status``, ``"inferential"``, ``"descriptive"`` or
       ``"refused"``; ``reason``, why the cell type is not inferential, empty when it
@@ -169,7 +185,8 @@ class DoseDesignReport:
       compare with the vehicle, which with the vehicle are the dose groups a curve
       can use; ``n_samples_used`` and ``n_samples_left_out``; ``df_residual``, the
       residual degrees of freedom of the dose-group model, NaN when no sample is
-      used; and, with a rule set, ``rules_status``, ``"met"`` or ``"deviation"``.
+      used, with ``by`` the cell type's one model, repeated for each series; and,
+      with a rule set, ``rules_status``, ``"met"`` or ``"deviation"``.
     - ``doses``: ``group_id``; ``dose``, in the axis's unit; ``n_samples_used`` and
       ``n_samples_left_out``; ``n_cells_min``, when the cube records cells, and
       ``total_counts_min``, over the samples used (NaN for a group that keeps no
@@ -200,7 +217,9 @@ class DoseDesignReport:
     kind of values of samples checked, as a result's ``provenance["scores"]["type"]``
     names it, or None for a cube.
     https://docs.nygen.io/CytePool/statistics/dose-response#dose-design-check
-    explains how to read the report.
+    explains how to read the report, and
+    https://docs.nygen.io/CytePool/statistics/dose-response#dose-crossed-factors
+    a report of series crossed with dose.
 
     Built by :func:`check_dose_design`. Immutable.
 
@@ -319,24 +338,28 @@ class DoseDesignReport:
     def settings(self) -> dict[str, Any]:
         """The settings of the check as a new dict, with ``dose``, the axis as
         :meth:`DoseAxis.to_dict` gives it, which ``DoseAxis(**settings["dose"])``
-        rebuilds, ``batch``, ``rules``, ``sex``, ``min_cells``, ``min_counts`` and
-        ``groups``, as given, and ``values``, the kind of values of samples checked,
+        rebuilds, ``by``, ``batch``, ``rules``, ``sex``, ``min_cells``, ``min_counts``
+        and ``groups``, as given, and ``values``, the kind of values of samples checked,
         None for a cube."""
         settings: dict[str, Any] = json.loads(self._settings)
         return settings
 
-    def status(self, group: str | None = None) -> str:
+    def status(self, group: str | None = None, series: Any = None) -> str:
         """The status of a cell type: ``"inferential"``, ``"descriptive"`` or
-        ``"refused"``.
+        ``"refused"``; of a series in it with ``by``.
 
         Args:
             group: A group id; may be left out when the report checked one group.
+            series: With ``by``, the series, as the report's column ``series`` names it
+                or as the value of the sample table's column; refused without ``by``.
 
         Raises:
-            ValueError: If ``group`` is left out and the report checked several.
-            KeyError: If the report did not check ``group``.
+            ValueError: If ``group`` is left out and the report checked several,
+                ``series`` is left out with ``by`` or given without it.
+            KeyError: If the report did not check ``group`` or ``series``.
         """
-        return str(self._summary["status"][self._row(group)])
+        reject_masked(series, "series")
+        return str(self._summary["status"][self._row(group, series)])
 
     def rules_status(self, group: str | None = None) -> str:
         """Whether a cell type meets the minimums of the rule set checked:
@@ -361,37 +384,54 @@ class DoseDesignReport:
             )
         return str(self._summary["rules_status"][self._row(group)])
 
-    def _row(self, group: str | None) -> int:
-        ids = self._summary["group_id"].tolist()
+    def _row(self, group: str | None, series: Any = None) -> int:
+        ids = list(dict.fromkeys(self._summary["group_id"].tolist()))
         key = only_key(group, ids, "group", "groups")
         if key not in ids:
             raise KeyError(
                 f"the report did not check {key!r}; it checked {quoted(ids)}"
             )
-        return int(ids.index(key))
+        rows = np.flatnonzero(self._summary["group_id"] == key)
+        by = self.settings["by"]
+        if by is None:
+            if series is not None:
+                raise ValueError(
+                    "series names a series of a check with by, and this one ran "
+                    "without; leave series out"
+                )
+            return int(rows[0])
+        labels = self._summary["series"][rows].tolist()
+        return int(rows[labels.index(series_key(series, labels, by))])
 
     def __repr__(self) -> str:
         settings = self.settings
         unit = settings["dose"]["unit"]
         doses = np.unique(self._doses["dose"])
+        by = settings["by"]
         # The one group of a composition is its cell types, not a cell type.
         kind = None if settings["values"] is None else VALUE_KINDS[settings["values"]]
+        n_groups = len(dict.fromkeys(self._summary["group_id"].tolist()))
         checked = (
             kind.description
             if kind is not None and kind.rows_are_cell_types
-            else _count(len(self._summary), "cell type")
+            else _count(n_groups, "cell type")
         )
+        # With by, the dose groups are each series' doses.
+        noun = "dose group" if by is None else "dose"
         header = (
-            f"DoseDesignReport: {checked}, {_count(doses.size, 'dose group')} from "
+            f"DoseDesignReport: {checked}, {_count(doses.size, noun)} from "
             f"{doses[0]:g} to {doses[-1]:g} {unit}"
         )
+        if by is not None:
+            series = list(dict.fromkeys(self._summary["series"].tolist()))
+            header += f", {len(series)} series of {by} ({listing(series)})"
         if settings["batch"] is not None:
             header += f", batch {settings['batch']!r}"
         if settings["rules"] is not None:
             header += f", rules {settings['rules']}"
         lines = [header]
         for row in range(len(self._summary)):
-            lines.append(self._cell_type_line(row, unit, settings["batch"]))
+            lines.append(self._cell_type_line(row, unit, settings["batch"], by))
         check = self._design_check
         if check.errors or check.warnings:
             found = [
@@ -408,10 +448,18 @@ class DoseDesignReport:
             )
         return fitted_lines("\n".join(lines))
 
-    def _cell_type_line(self, row: int, unit: str, batch: str | None) -> str:
+    def _cell_type_line(
+        self, row: int, unit: str, batch: str | None, by: str | None
+    ) -> str:
         summary = self._summary
         group = summary["group_id"][row]
-        doses = self._doses.filter(group_id=group)
+        mine = self._doses["group_id"] == group
+        name = group
+        if by is not None:
+            label = summary["series"][row]
+            mine &= self._doses["series"] == label
+            name = f"{group}, {by} {label}"
+        doses = self._doses.filter(mine)
         parts = [str(summary["status"][row])]
         samples = doses["n_samples_used"]
         kept = samples[samples > 0]
@@ -452,7 +500,7 @@ class DoseDesignReport:
             if excluded:
                 text += f", ETAP excludes {excluded}"
             parts.append(text)
-        return f"  {group}: " + "; ".join(parts)
+        return f"  {name}: " + "; ".join(parts)
 
 
 def check_dose_design(
@@ -460,6 +508,7 @@ def check_dose_design(
     design: Design,
     *,
     dose: DoseAxis,
+    by: str | None = None,
     batch: str | None = None,
     rules: str | None = None,
     sex: str | None = None,
@@ -501,11 +550,21 @@ def check_dose_design(
         dose: The :class:`~cytepool.DoseAxis` whose ``column`` holds each sample's
             dose, 0 for the vehicle. The dose groups are the distinct doses of the
             design's samples.
+        by: A column of the design's samples, such as the time, genotype or drug,
+            each of whose values holds a dose series with a vehicle of its own,
+            crossed with dose; None (default) for one series. It holds numbers, True
+            and False, or text, with two values or more, ordered as the design orders
+            a factor's levels: by the levels the design was given for it or a pandas
+            categorical's categories, else numbers ascending, False before True and
+            text sorted by Unicode code point. The design's terms may not use it,
+            since the check adds an indicator of each series itself
+            (https://docs.nygen.io/CytePool/statistics/dose-response#dose-crossed-factors).
         batch: A column of the design's samples that names each sample's processing
             batch, such as a lane, plate or run, read as labels whatever their type;
             None for none.
         rules: ``"etap_2024"`` to list the design minimums of EPA's Transcriptomic
-            Assessment Products, each met or not, or None.
+            Assessment Products, each met or not, or None; refused with ``by``,
+            since ETAP's minimums are those of one series.
         sex: With ``rules``, and only then: the column of the design's samples that
             holds each sample's sex, to check the minimums of each sex and the sexes
             of a study; a study of one sex has a single value there. Without it, the
@@ -531,18 +590,20 @@ def check_dose_design(
             or holds a numpy masked array.
         ValueError: If the design has random effects that are not random
             intercepts, has no ``sample_id`` column, names samples the cube does not
-            have or names a sample twice; if its terms use the dose column or the
-            axis's columns; if the dose, ``batch`` or ``sex``
+            have or names a sample twice; if its terms use the dose column, the axis's
+            columns or the ``by`` column; if the dose, ``by``, ``batch`` or ``sex``
             column is missing or holds a missing value; if a dose is not finite or is
-            negative, or two doses differ by less than 1e-8 of the dose; if
-            ``rules`` names no rule set or ``sex`` is given without ``rules``; or if
-            an option is out of range. For scores, if the activities are of
-            contrasts, no design sample is among the scores' samples, the design has
-            random effects, or ``groups``, ``min_cells`` or ``min_counts`` is given.
+            negative, or two doses differ by less than 1e-8 of the dose; if ``by`` is
+            the dose column, holds one series or values that would name the same series,
+            or the design's levels for it leave out a value; if ``rules`` names no rule
+            set, is given with ``by``, or ``sex`` is given without ``rules``; or if an
+            option is out of range. For scores, if the activities are of contrasts, no
+            design sample is among the scores' samples, the design has random effects,
+            or ``groups``, ``min_cells`` or ``min_counts`` is given.
         KeyError: If a group is not in the cube.
     """
     inputs = _checked_inputs(
-        data, design, dose, batch, rules, sex, min_cells, min_counts, groups
+        data, design, dose, by, batch, rules, sex, min_cells, min_counts, groups
     )
     checks = [_check_cell_type(inputs, k) for k in range(len(inputs.group_ids))]
     minimums = None
@@ -551,6 +612,7 @@ def check_dose_design(
         minimums = _etap_2024_minimums(inputs.doses, inputs.sexes, used, dose.unit)
     settings = {
         "dose": dose.to_dict(),
+        "by": by,
         "batch": batch,
         "rules": rules,
         "sex": sex,
@@ -560,7 +622,7 @@ def check_dose_design(
         "values": None if inputs.scores is None else inputs.scores.record["type"],
     }
     return DoseDesignReport(
-        _summary_table(checks, minimums),
+        _summary_table(inputs, checks, minimums),
         _dose_table(inputs, checks),
         _sample_table(inputs, checks),
         minimums,
@@ -587,8 +649,14 @@ class _Inputs:
     data_rows: IntArray  # its cube position, increasing, or its row of the scores (-1)
     model_rows: IntArray  # the design row of each
     doses: FloatArray  # the dose of each
-    levels: FloatArray  # the distinct doses, ascending
-    level_of: IntArray  # the dose group of each design sample
+    by: str | None  # the column of the series crossed with dose
+    series: tuple[str | None, ...]  # the series in order; (None,) without by
+    series_of: IntArray  # the series of each design sample
+    # The cells, a series and a dose in it: the cells of a series together, in the
+    # order of the series, doses ascending; without by, the distinct doses.
+    cell_series: IntArray
+    cell_doses: FloatArray
+    cell_of: IntArray  # the cell of each design sample
     batch: str | None  # the batch column
     batches: list[str] | None  # the batch of each, as a label
     batch_modelled: bool  # a random intercept groups the samples as the batch does
@@ -601,6 +669,7 @@ def _checked_inputs(
     data: Any,
     design: Any,
     axis: Any,
+    by: Any,
     batch: Any,
     rules: Any,
     sex: Any,
@@ -631,12 +700,18 @@ def _checked_inputs(
         random_intercepts(design)
     if rules is not None:
         checked_choice(rules, "rules", RULE_SETS)
+        if by is not None:
+            raise ValueError(
+                "rules lists ETAP's design minimums, which are those of one dose "
+                "series; check each series alone, with a design of its samples, or "
+                "leave rules out"
+            )
     elif sex is not None:
         raise ValueError(
             "sex is read by a rule set's minimums; give rules='etap_2024' with it, or "
             "leave sex out"
         )
-    _refuse_dose_terms(design, axis)
+    _refuse_dose_terms(design, axis, by)
     cube: Cube | None
     scores: SampleScores | None
     if scored:
@@ -660,7 +735,18 @@ def _checked_inputs(
         data_rows, model_rows = cube_samples(cube, design)
         sample_ids = cube.samples["sample_id"][data_rows].tolist()
     doses = column_doses(design.samples, axis.column)[model_rows]
-    levels = distinct_doses(doses, axis.unit)
+    # Refuses two doses that differ by rounding, which would make two dose groups.
+    distinct_doses(doses, axis.unit)
+    series: tuple[str | None, ...] = (None,)
+    series_of = np.zeros(doses.size, dtype=np.intp)
+    if by is not None:
+        labels, series = series_labels(design, by)
+        position = {label: s for s, label in enumerate(series)}
+        series_of = np.array(
+            [position[labels[row]] for row in model_rows], dtype=np.intp
+        )
+    pairs = sorted(set(zip(series_of.tolist(), doses.tolist())))
+    cell_index = {pair: c for c, pair in enumerate(pairs)}
     batches = None
     if batch is not None:
         labels = _labels(design.samples, batch, "batch")
@@ -684,8 +770,15 @@ def _checked_inputs(
         data_rows=data_rows,
         model_rows=model_rows,
         doses=doses,
-        levels=levels,
-        level_of=np.searchsorted(levels, doses),
+        by=by,
+        series=series,
+        series_of=series_of,
+        cell_series=np.array([s for s, _ in pairs], dtype=np.intp),
+        cell_doses=np.array([dose for _, dose in pairs], dtype=np.float64),
+        cell_of=np.array(
+            [cell_index[pair] for pair in zip(series_of.tolist(), doses.tolist())],
+            dtype=np.intp,
+        ),
         batch=batch,
         batches=batches,
         batch_modelled=batch_modelled,
@@ -719,9 +812,11 @@ def _refuse_cube_options(groups: Any, min_cells: Any, min_counts: Any) -> None:
             )
 
 
-def _refuse_dose_terms(design: Design, axis: DoseAxis) -> None:
+def _refuse_dose_terms(design: Design, axis: DoseAxis, by: Any) -> None:
     """Refuse a design whose fixed or random terms use the dose column or the
-    columns of the axis, since the check adds the dose groups itself."""
+    columns of the axis, since the check adds the dose groups itself, and with
+    ``by``, a column of series that is the dose column or that the terms use, since
+    the check adds an indicator of each series itself."""
     names = list(design.model_matrix.variables)
     for effect in design.random:
         names += [*effect.effects.variables, *effect.grouping]
@@ -731,6 +826,20 @@ def _refuse_dose_terms(design: Design, axis: DoseAxis) -> None:
             f"the design uses {quoted(used)}, but the dose groups are added from the "
             "dose axis; give the design of the other terms, such as "
             "Design(cube.samples, '~ 1'), or '~ sex' for a study of both sexes"
+        )
+    if by is None:
+        return
+    checked_sample_column(design.samples, by, "by")
+    if by == axis.column:
+        raise ValueError(
+            f"by names the dose column, {by!r}; name the column that holds each "
+            "sample's series, such as the time, genotype or drug"
+        )
+    if by in names:
+        raise ValueError(
+            f"the design uses {by!r}, the column of the series, and the check adds "
+            "an indicator of each series itself, beside each series' vehicle; give "
+            "the design of the other terms, such as Design(cube.samples, '~ 1')"
         )
 
 
@@ -764,23 +873,27 @@ def _codes(values: Sequence[Hashable]) -> IntArray:
 
 @dataclass(frozen=True)
 class _Model:
-    """The facts of a cell type's dose-group model, from which its status follows."""
+    """The facts of a cell type's dose-group model, from which the status of each of
+    its series follows. Arrays of cells hold one value per cell, a series and a dose
+    in it, as ``_Inputs`` orders them; arrays of series one per series."""
 
-    kept: IntArray  # the samples each dose group keeps
+    kept: IntArray  # the samples each cell keeps
     replicates: IntArray  # those samples, or the fewest levels of a grouping
-    batch_spread: bool  # the vehicle and each confounded group span two batches
+    batch_spread: np.ndarray  # bool, per series: its vehicle and confounded cells span
+    # two batches
     rank: int
     df_residual: float  # NaN without samples
-    estimable: np.ndarray  # bool, per dose group
-    confounded: np.ndarray  # bool, per dose group
-    relations: str  # the dose columns' relations, when no group is estimable
+    estimable: np.ndarray  # bool, per cell
+    confounded: np.ndarray  # bool, per cell
+    relations: list[str]  # per series, its dose columns' relations when none is
+    # estimable
     random_error: str  # why the random intercepts cannot be estimated, or ""
     unit: str | None  # a random intercept's grouping nested in the dose groups
 
 
 @dataclass(frozen=True)
 class _CellType:
-    """What one cell type keeps and supports."""
+    """What one cell type keeps and supports, with the status of each series."""
 
     group_id: str
     used: np.ndarray  # bool, per design sample in the order of the check
@@ -788,25 +901,30 @@ class _CellType:
     cells: np.ndarray | None  # cells of each design sample, when the cube records them
     totals: FloatArray | None  # each design sample's counts over all features; a cube's
     model: _Model
-    status: str
-    reason: str
+    statuses: list[str]  # per series
+    why: list[str]  # per series, why it is not inferential; "" when it is
 
 
 class _Samples(NamedTuple):
     """The design samples a cell type uses, why the others are left out, their cells
-    and total counts when the data are a cube, and why none is used when none is."""
+    and total counts when the data are a cube, and why none of n samples is used when
+    none is."""
 
     used: np.ndarray
     reasons: list[str]
     cells: np.ndarray | None
     totals: FloatArray | None
-    none_used: str
+    none_used: Callable[[int], str]
 
 
 def _check_cell_type(inputs: _Inputs, k: int) -> _CellType:
     found = _samples_of(inputs, k)
     model = _dose_group_model(inputs, found.used)
-    status, reason = _status(inputs, model, found.none_used)
+    statuses, why = [], []
+    for s in range(len(inputs.series)):
+        status, reason = _status(inputs, model, s, found)
+        statuses.append(status)
+        why.append(reason)
     return _CellType(
         inputs.group_ids[k],
         found.used,
@@ -814,8 +932,8 @@ def _check_cell_type(inputs: _Inputs, k: int) -> _CellType:
         found.cells,
         found.totals,
         model,
-        status,
-        reason,
+        statuses,
+        why,
     )
 
 
@@ -835,10 +953,14 @@ def _samples_of(inputs: _Inputs, k: int) -> _Samples:
             inputs.min_counts,
         )
         totals = library_sizes(counts) if counts.size else np.zeros(used.size)
-        none_used = no_samples_reason(
-            used.size, inputs.min_cells, inputs.min_counts, cells is not None
+        min_cells, min_counts = inputs.min_cells, inputs.min_counts
+        return _Samples(
+            used,
+            reasons,
+            cells,
+            totals,
+            lambda n: no_samples_reason(n, min_cells, min_counts, cells is not None),
         )
-        return _Samples(used, reasons, cells, totals, none_used)
     rows = inputs.data_rows
     held = rows >= 0
     used = np.zeros(rows.size, dtype=bool)
@@ -851,68 +973,98 @@ def _samples_of(inputs: _Inputs, k: int) -> _Samples:
         else "the scores do not hold this sample"
         for kept, seen in zip(held.tolist(), used.tolist(), strict=True)
     ]
-    none_used = (
-        f"every one of the {rows.size} samples was left out: every score of each "
-        "sample the scores hold is missing"
+    return _Samples(
+        used,
+        reasons,
+        None,
+        None,
+        lambda n: (
+            f"every one of the {n} samples was left out: every score of each sample "
+            "the scores hold is missing"
+        ),
     )
-    return _Samples(used, reasons, None, None, none_used)
 
 
 def _dose_group_model(inputs: _Inputs, used: np.ndarray) -> _Model:
     """The dose-group model of the samples a cell type uses: the design's terms, an
-    intercept, and an indicator of each treated dose group that keeps a sample."""
-    design, levels = inputs.design, inputs.levels
-    rows, groups = inputs.model_rows[used], inputs.level_of[used]
-    kept = np.bincount(groups, minlength=levels.size)
+    intercept, an indicator of each series after the first, with ``by``, and an
+    indicator of each treated cell that keeps a sample."""
+    design, cell_doses = inputs.design, inputs.cell_doses
+    rows, cells = inputs.model_rows[used], inputs.cell_of[used]
+    kept = np.bincount(cells, minlength=cell_doses.size)
     replicates = kept.copy()
     for effect in design.random:
         replicates = np.minimum(
-            replicates, _levels_per_group(_levels(design, effect, rows), groups, kept)
+            replicates, _levels_per_group(_levels(design, effect, rows), cells, kept)
         )
-    estimable = np.zeros(levels.size, dtype=bool)
-    confounded = np.zeros(levels.size, dtype=bool)
+    n_series = len(inputs.series)
+    estimable = np.zeros(cell_doses.size, dtype=bool)
+    confounded = np.zeros(cell_doses.size, dtype=bool)
+    spread = np.zeros(n_series, dtype=bool)
+    relations = [""] * n_series
     if not rows.size:
         return _Model(
             kept,
             replicates,
-            False,
+            spread,
             0,
             float("nan"),
             estimable,
             confounded,
-            relations="",
+            relations=relations,
             random_error="",
             unit=None,
         )
-    treated = np.flatnonzero((levels > 0.0) & (kept > 0))
-    others = np.column_stack([design.matrix[rows], np.ones(rows.size)])
-    indicators = (groups[:, None] == treated).astype(np.float64)
+    treated = np.flatnonzero((cell_doses > 0.0) & (kept > 0))
+    series_of = inputs.series_of[used]
+    others = np.column_stack(
+        [
+            design.matrix[rows],
+            np.ones(rows.size),
+            (series_of[:, None] == np.arange(1, n_series)).astype(np.float64),
+        ]
+    )
+    indicators = (cells[:, None] == treated).astype(np.float64)
     x = np.column_stack([others, indicators])
     kept_columns = list(column_space(x).kept)
-    compared = levels[0] == 0.0 and kept[0] > 0 and treated.size > 0
-    if compared:
-        estimable[treated] = _outside_span(others, indicators)
-    relations = ""
-    if compared and not estimable.any():
-        relations = _relations(inputs, x, others.shape[1], treated)
-    spread = False
+    # A series compares its doses when it keeps a vehicle sample and a treated one.
+    compared = np.array([_compared(inputs, kept, s) for s in range(n_series)])
+    of_treated = inputs.cell_series[treated]
+    if compared.any():
+        estimable[treated] = _outside_span(others, indicators) & compared[of_treated]
+    for s in np.flatnonzero(compared).tolist():
+        mine = of_treated == s
+        if not estimable[treated[mine]].any():
+            relations[s] = _relations(inputs, x, others.shape[1], treated, mine)
     if estimable.any() and inputs.batches is not None:
         labels = [inputs.batches[i] for i in np.flatnonzero(used)]
         with_batch = np.column_stack([others, _batch_columns(labels)])
         outside = _outside_span(with_batch, indicators)
         confounded[treated] = estimable[treated] & ~outside
-        batches = _levels_per_group(labels, groups, kept)
-        spread = batches[0] >= 2 and bool(np.all(batches[confounded] >= 2))
+        batches = _levels_per_group(labels, cells, kept)
+        for s in range(n_series):
+            vehicle = _vehicle_cell(inputs, s)
+            mine = confounded & (inputs.cell_series == s)
+            spread[s] = (
+                vehicle is not None
+                and batches[vehicle] >= 2
+                and bool(np.all(batches[mine] >= 2))
+            )
     random_error, unit = "", None
     if estimable.any() and design.random:
-        names = (*design.columns, "(Intercept)", *_group_names(inputs, treated))
+        names = (
+            *design.columns,
+            "(Intercept)",
+            *_series_names(inputs),
+            *_cell_names(inputs, treated),
+        )
         try:
             mixed_design_of_samples(
                 design, rows, x[:, kept_columns], tuple(names[j] for j in kept_columns)
             )
         except ValueError as error:
             random_error = str(error)
-            unit = _unit_per_dose_group(design, rows, groups)
+            unit = _unit_per_dose_group(design, rows, cells)
     rank = len(kept_columns)
     return _Model(
         kept,
@@ -928,38 +1080,66 @@ def _dose_group_model(inputs: _Inputs, used: np.ndarray) -> _Model:
     )
 
 
-def _status(inputs: _Inputs, model: _Model, none_used: str) -> tuple[str, str]:
-    """The status of a cell type and the reason, from the facts of its dose-group
-    model, by the rules of the module documentation in order; ``none_used`` is the
-    reason when no sample is used."""
-    levels, level_of = inputs.levels, inputs.level_of
-    n_used = int(model.kept.sum())
+def _vehicle_cell(inputs: _Inputs, s: int) -> int | None:
+    """The cell of a series' vehicle, or None when the design has no vehicle sample
+    in the series."""
+    found = np.flatnonzero((inputs.cell_series == s) & (inputs.cell_doses == 0.0))
+    return int(found[0]) if found.size else None
+
+
+def _compared(inputs: _Inputs, kept: IntArray, s: int) -> bool:
+    """Whether series s keeps a vehicle sample and a treated sample."""
+    vehicle = _vehicle_cell(inputs, s)
+    treated = (inputs.cell_series == s) & (inputs.cell_doses > 0.0)
+    return vehicle is not None and bool(kept[vehicle]) and bool(kept[treated].any())
+
+
+def _status(inputs: _Inputs, model: _Model, s: int, found: _Samples) -> tuple[str, str]:
+    """The status of a cell type's series s and the reason, from the facts of its
+    dose-group model, by the rules of the module documentation in order."""
+    mine = inputs.cell_series == s
+    doses, kept = inputs.cell_doses[mine], model.kept[mine]
+    estimable, replicates = model.estimable[mine], model.replicates[mine]
+    of_series = inputs.series_of == s
+    n_used = int(kept.sum())
     if not n_used:
-        return REFUSED, none_used
-    if levels[0] != 0.0:
+        return REFUSED, found.none_used(int(np.count_nonzero(of_series)))
+    if doses[0] != 0.0:
+        if inputs.by is not None:
+            return REFUSED, (
+                f"series {inputs.series[s]} of {inputs.by} has no sample of dose 0, "
+                "a vehicle of its own, which each series' doses are compared with; "
+                "add its vehicle samples, or compare its doses with each other with "
+                "limma_voom on its samples"
+            )
         return REFUSED, (
             "the design has no sample of dose 0, the vehicle, which every dose "
             "analysis compares the doses with; compare the doses with each other "
             "with limma_voom"
         )
-    if not model.kept[0]:
-        n_vehicle = int(np.count_nonzero(level_of == 0))
+    if not kept[0]:
+        n_vehicle = int(np.count_nonzero(of_series & (inputs.doses == 0.0)))
         return REFUSED, (
             f"no vehicle sample is left ({_count(n_vehicle, 'vehicle sample')} left "
             "out); compare the doses with each other with limma_voom"
         )
-    if not model.kept[1:].any():
-        n_treated = int(np.count_nonzero(level_of > 0))
+    if not kept[1:].any():
+        n_treated = int(np.count_nonzero(of_series & (inputs.doses > 0.0)))
         if not n_treated:
-            return REFUSED, "the design has no treated sample, only the vehicle"
+            where = (
+                "the design"
+                if inputs.by is None
+                else f"series {inputs.series[s]} of {inputs.by}"
+            )
+            return REFUSED, f"{where} has no treated sample, only the vehicle"
         return REFUSED, (
             f"no treated sample is left ({_count(n_treated, 'treated sample')} left "
             "out)"
         )
-    if not model.estimable.any():
+    if not estimable.any():
         return REFUSED, (
             "no treated dose group can be compared with the vehicle apart from the "
-            f"design's other terms: {model.relations}"
+            f"design's other terms: {model.relations[s]}"
         )
     if model.random_error:
         unit = model.unit
@@ -972,25 +1152,28 @@ def _status(inputs: _Inputs, model: _Model, none_used: str) -> tuple[str, str]:
             f"{unit} at each dose, with cube.collapse_samples({unit!r}) when each "
             f"{unit} received one dose, and check the pooled cube"
         )
-    if not np.any(model.replicates[model.estimable] >= 2):
-        return DESCRIPTIVE, _replication_reason(inputs, model)
+    if not np.any(replicates[estimable] >= 2):
+        return DESCRIPTIVE, _replication_reason(inputs, kept[estimable])
     if model.df_residual == 0:
         return DESCRIPTIVE, (
             f"no residual degrees of freedom: the model has rank {model.rank} on the "
-            f"{n_used} samples left, so it fits them exactly"
+            f"{int(model.kept.sum())} samples left, so it fits them exactly"
         )
     # A random intercept of the batch compares the confounded dose groups with the
     # vehicle when the vehicle and each of them span two batches or more.
-    if model.confounded.any() and not (inputs.batch_modelled and model.batch_spread):
-        return DESCRIPTIVE, _batch_reason(inputs, model)
+    if model.confounded[mine].any() and not (
+        inputs.batch_modelled and model.batch_spread[s]
+    ):
+        return DESCRIPTIVE, _batch_reason(inputs, model, s)
     return INFERENTIAL, ""
 
 
-def _replication_reason(inputs: _Inputs, model: _Model) -> str:
-    """Why no estimable treated dose group has a replicate: it keeps one sample, or
-    its samples come from one level of a random intercept's grouping."""
+def _replication_reason(inputs: _Inputs, kept: IntArray) -> str:
+    """Why no estimable treated dose group has a replicate, from the samples each
+    estimable one keeps: it keeps one sample, or its samples come from one level of a
+    random intercept's grouping."""
     groupings = [effect.group for effect in inputs.design.random]
-    if groupings and np.any(model.kept[model.estimable] >= 2):
+    if groupings and np.any(kept >= 2):
         second = " and a second ".join(groupings)
         return (
             "no treated dose group that can be compared with the vehicle keeps "
@@ -1002,15 +1185,17 @@ def _replication_reason(inputs: _Inputs, model: _Model) -> str:
     )
 
 
-def _batch_reason(inputs: _Inputs, model: _Model) -> str:
-    """Why a confounded batch makes a cell type descriptive, and what can be done."""
+def _batch_reason(inputs: _Inputs, model: _Model, s: int) -> str:
+    """Why a confounded batch makes a series descriptive, and what can be done."""
     batch = inputs.batch
-    doses = dose_text(inputs.levels[model.confounded], inputs.axis.unit)
+    mine = inputs.cell_series == s
+    confounded = model.confounded & mine
+    doses = dose_text(inputs.cell_doses[confounded], inputs.axis.unit)
     reason = (
         f"the difference of {doses} from the vehicle is also a difference between "
         f"values of {batch}"
     )
-    fixed = bool(np.any(model.estimable & ~model.confounded))
+    fixed = bool(np.any(model.estimable & mine & ~model.confounded))
     if inputs.batch_modelled:
         reason += (
             f", which the random intercept of {batch} cannot separate unless the "
@@ -1020,7 +1205,7 @@ def _batch_reason(inputs: _Inputs, model: _Model) -> str:
             reason += f"; add {batch} as a fixed term instead, which sets them aside"
         return reason
     ways = []
-    if model.batch_spread:
+    if model.batch_spread[s]:
         ways.append(f"as a random intercept, random='(1 | {batch})'")
     if fixed:
         ways.append("as a fixed term, which sets these doses aside")
@@ -1064,26 +1249,46 @@ def _levels_per_group(
     return np.array([len(distinct) for distinct in found], dtype=np.intp)
 
 
-def _relations(inputs: _Inputs, x: FloatArray, n_others: int, treated: IntArray) -> str:
-    """How the dose columns that R's ``qr()`` pivots out of ``x`` depend on the
-    columns before them, as ``Design.check`` writes it."""
+def _relations(
+    inputs: _Inputs, x: FloatArray, n_others: int, treated: IntArray, wanted: np.ndarray
+) -> str:
+    """How the dose columns of a series (``wanted`` among the treated cells) that R's
+    ``qr()`` pivots out of ``x`` depend on the columns before them, as
+    ``Design.check`` writes it."""
     design, axis = inputs.design, inputs.axis
+    series = _series_names(inputs)
     model = replace(
         design.model_matrix,
         matrix=x,
-        columns=(*design.columns, "(Intercept)", *_group_names(inputs, treated)),
-        assign=(*design.assign, *[0] * (1 + treated.size)),
+        columns=(
+            *design.columns,
+            "(Intercept)",
+            *series,
+            *_cell_names(inputs, treated),
+        ),
+        assign=(*design.assign, *[0] * (1 + len(series) + treated.size)),
         coding=(
             *design.model_matrix.coding,
             (),
-            *[((axis.column, f"{inputs.levels[k]:g}"),) for k in treated],
+            *[((str(inputs.by), str(label)),) for label in inputs.series[1:]],
+            *[
+                ((axis.column, f"{inputs.cell_doses[c]:g}"),)
+                + _series_coding(inputs, int(inputs.cell_series[c]))
+                for c in treated
+            ],
         ),
     )
     aliasing = _aliasing(x)
+    columns = set((n_others + np.flatnonzero(wanted)).tolist())
     relations = [
-        _relation(model, aliasing, j) for j in aliasing.aliased if j >= n_others
+        _relation(model, aliasing, j) for j in aliasing.aliased if j in columns
     ]
     return listing(relations, separator="; ")
+
+
+def _series_coding(inputs: _Inputs, s: int) -> tuple[tuple[Any, Any], ...]:
+    """The coding of a cell's series in a model matrix: none without by."""
+    return () if inputs.by is None else ((inputs.by, inputs.series[s]),)
 
 
 def _unit_per_dose_group(
@@ -1105,10 +1310,23 @@ def _unit_per_dose_group(
     return None
 
 
-def _group_names(inputs: _Inputs, groups: IntArray) -> list[str]:
-    """Names of dose groups for messages, such as "dose 30 ug/kg"."""
+def _cell_names(inputs: _Inputs, cells: IntArray) -> list[str]:
+    """Names of cells for messages, such as "dose 30 ug/kg", or with by "dose 30
+    ug/kg, genotype KO"."""
     axis = inputs.axis
-    return [f"{axis.column} {inputs.levels[k]:g} {axis.unit}" for k in groups]
+    names = []
+    for c in cells.tolist():
+        name = f"{axis.column} {inputs.cell_doses[c]:g} {axis.unit}"
+        if inputs.by is not None:
+            name += f", {inputs.by} {inputs.series[inputs.cell_series[c]]}"
+        names.append(name)
+    return names
+
+
+def _series_names(inputs: _Inputs) -> list[str]:
+    """Names of the indicators of the series after the first, for messages, such as
+    "genotype KO"; none without by."""
+    return [f"{inputs.by} {label}" for label in inputs.series[1:]]
 
 
 def _count(number: int, noun: str) -> str:
@@ -1119,55 +1337,74 @@ def _count(number: int, noun: str) -> str:
 # Tables.
 
 
-def _summary_table(checks: list[_CellType], minimums: Table | None) -> Table:
-    models = [check.model for check in checks]
+def _summary_table(
+    inputs: _Inputs, checks: list[_CellType], minimums: Table | None
+) -> Table:
+    n_series = len(inputs.series)
+    rows = [(check, s) for check in checks for s in range(n_series)]
+
+    def per_cell(s: int, values: np.ndarray) -> int:
+        return int(np.count_nonzero(values[inputs.cell_series == s]))
+
+    def per_sample(s: int, values: np.ndarray) -> int:
+        return int(np.count_nonzero(values & (inputs.series_of == s)))
+
     columns: dict[str, Any] = {
-        "group_id": text_column([check.group_id for check in checks]),
-        "status": text_column([check.status for check in checks]),
-        "reason": text_column([check.reason for check in checks]),
+        "group_id": text_column([check.group_id for check, _ in rows]),
+        **_series_column(inputs, [s for _, s in rows]),
+        "status": text_column([check.statuses[s] for check, s in rows]),
+        "reason": text_column([check.why[s] for check, s in rows]),
         "n_dose_groups": np.array(
-            [np.count_nonzero(model.kept) for model in models], dtype=np.int64
+            [per_cell(s, c.model.kept > 0) for c, s in rows], dtype=np.int64
         ),
         "n_dose_groups_dropped": np.array(
-            [np.count_nonzero(model.kept == 0) for model in models], dtype=np.int64
+            [per_cell(s, c.model.kept == 0) for c, s in rows], dtype=np.int64
         ),
         "n_dose_groups_estimable": np.array(
-            [np.count_nonzero(model.estimable) for model in models], dtype=np.int64
+            [per_cell(s, c.model.estimable) for c, s in rows], dtype=np.int64
         ),
         "n_samples_used": np.array(
-            [np.count_nonzero(check.used) for check in checks], dtype=np.int64
+            [per_sample(s, c.used) for c, s in rows], dtype=np.int64
         ),
         "n_samples_left_out": np.array(
-            [np.count_nonzero(~check.used) for check in checks], dtype=np.int64
+            [per_sample(s, ~c.used) for c, s in rows], dtype=np.int64
         ),
-        "df_residual": np.array([model.df_residual for model in models]),
+        "df_residual": np.array([check.model.df_residual for check, _ in rows]),
     }
     if minimums is not None:
         columns["rules_status"] = text_column(
-            [_rules_status(minimums, check.group_id) for check in checks]
+            [_rules_status(minimums, check.group_id) for check, _ in rows]
         )
     return Table(columns)
 
 
+def _series_column(inputs: _Inputs, series: list[int]) -> dict[str, Any]:
+    """The column ``series`` of each row's series; none without by."""
+    if inputs.by is None:
+        return {}
+    return {"series": text_column([inputs.series[s] for s in series])}
+
+
 def _dose_table(inputs: _Inputs, checks: list[_CellType]) -> Table:
-    k, level_of = inputs.levels.size, inputs.level_of
+    k, cell_of = inputs.cell_doses.size, inputs.cell_of
     columns: dict[str, Any] = {
         "group_id": text_column([check.group_id for check in checks for _ in range(k)]),
-        "dose": np.tile(inputs.levels, len(checks)),
+        **_series_column(inputs, inputs.cell_series.tolist() * len(checks)),
+        "dose": np.tile(inputs.cell_doses, len(checks)),
         "n_samples_used": np.concatenate([check.model.kept for check in checks]).astype(
             np.int64
         ),
         "n_samples_left_out": np.concatenate(
-            [np.bincount(level_of[~check.used], minlength=k) for check in checks]
+            [np.bincount(cell_of[~check.used], minlength=k) for check in checks]
         ).astype(np.int64),
     }
     if checks[0].cells is not None:
         columns["n_cells_min"] = np.concatenate(
-            [_group_min(check.cells, check, level_of) for check in checks]
+            [_group_min(check.cells, check, cell_of) for check in checks]
         )
     if checks[0].totals is not None:
         columns["total_counts_min"] = np.concatenate(
-            [_group_min(check.totals, check, level_of) for check in checks]
+            [_group_min(check.totals, check, cell_of) for check in checks]
         )
     columns["estimable"] = np.concatenate([check.model.estimable for check in checks])
     if inputs.batches is not None:
@@ -1177,12 +1414,12 @@ def _dose_table(inputs: _Inputs, checks: list[_CellType]) -> Table:
     return Table(columns)
 
 
-def _group_min(values: Any, check: _CellType, level_of: IntArray) -> FloatArray:
+def _group_min(values: Any, check: _CellType, cell_of: IntArray) -> FloatArray:
     """The fewest value of each dose group over the samples used, NaN where a group
     keeps none."""
     found = np.full(check.model.kept.size, np.inf)
     used = check.used
-    np.minimum.at(found, level_of[used], np.asarray(values, dtype=np.float64)[used])
+    np.minimum.at(found, cell_of[used], np.asarray(values, dtype=np.float64)[used])
     found[check.model.kept == 0] = np.nan
     return found
 
@@ -1192,6 +1429,7 @@ def _sample_table(inputs: _Inputs, checks: list[_CellType]) -> Table:
     columns: dict[str, Any] = {
         "group_id": text_column([check.group_id for check in checks for _ in ids]),
         "sample_id": text_column(ids * len(checks)),
+        **_series_column(inputs, inputs.series_of.tolist() * len(checks)),
         "dose": np.tile(inputs.doses, len(checks)),
     }
     cells = [check.cells for check in checks if check.cells is not None]

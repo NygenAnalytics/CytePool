@@ -95,6 +95,7 @@ SHARED_FROM_THEIR_MODULE = {
     ("cytepool.design.model_matrix", "_describe_rows"): _VARIABLES,
     ("cytepool.design.model_matrix", "_normalize_levels"): _VARIABLES,
     ("cytepool.design.model_matrix", "_read_samples"): _VARIABLES,
+    ("cytepool.design.model_matrix", "_read_variable"): _VARIABLES,
     ("cytepool.stats.distributions", "_f_log_x_density"): _F_DISTRIBUTION,
     ("cytepool.stats.distributions", "_f_tail_quantile"): _F_DISTRIBUTION,
     ("cytepool.stats.distributions", "_f_tails"): _F_DISTRIBUTION,

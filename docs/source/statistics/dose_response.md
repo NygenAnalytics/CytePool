@@ -4,7 +4,7 @@ description: Dose axes, what a dose series supports, which genes and signatures 
 
 # Dose response
 
-[Composition tests](composition.md) asked whether a condition changes which cells a sample holds. A dose series asks of each cell type which genes respond to a dose and how, and two things come before any test or curve: where each dose sits on the axis of a curve, which {api}`DoseAxis` records, and whether the samples of each cell type can support tests at all, which {api}`check_dose_design` reports. {api}`dose_response` then tests every cell type that supports tests, with a fitted curve and its band for each gene, curves of named models such as BMDS's, tests of trends, of each dose against the vehicle and of candidate shapes of response, a gate that decides which genes count as responding, which {api}`permutation_check` checks against permuted doses, and the lowest dose from which each gene responds, and series simulated from known curves with {api}`simulate_dose_series` show how well a dose method recovers the responses at a design before it is run. [Dose response per cell type](../guides/dose_response.ipynb) runs the steps on the livers of mice dosed with TCDD [@nault2023].
+[Composition tests](composition.md) asked whether a condition changes which cells a sample holds. A dose series asks of each cell type which genes respond to a dose and how, and two things come before any test or curve: where each dose sits on the axis of a curve, which {api}`DoseAxis` records, and whether the samples of each cell type can support tests at all, which {api}`check_dose_design` reports. {api}`dose_response` then tests every cell type that supports tests, with a fitted curve and its band for each gene, curves of named models such as BMDS's, tests of trends, of each dose against the vehicle and of candidate shapes of response, a gate that decides which genes count as responding, which {api}`permutation_check` checks against permuted doses, and the lowest dose from which each gene responds; it tests dose series crossed with time, genotype or drug and whether their responses differ, and allele copies as ordered levels; and series simulated from known curves with {api}`simulate_dose_series` show how well a dose method recovers the responses at a design before it is run. [Dose response per cell type](../guides/dose_response.ipynb) runs the steps on the livers of mice dosed with TCDD [@nault2023].
 
 (dose-axes)=
 ## Dose axes and the vehicle
@@ -23,7 +23,8 @@ An offset decides where the vehicle sits and so the slope at the low end. DoseFi
 - `"administered"`: the amount given to the animal or person, as mg/kg;
 - `"nominal"`: the amount added to the medium;
 - `"measured"`: an amount measured in the medium, blood or tissue;
-- `"internal"`: the amount at the target, estimated by a model.
+- `"internal"`: the amount at the target, estimated by a model;
+- `"copies"`: the copies of an allele, gene or chromosome that a genome carries ([Allele copies and other ordered levels](#dose-allele-copies)).
 
 {api}`DoseAxis.to_dict` records the axis, with its unit and metric, as plain values.
 
@@ -730,6 +731,116 @@ The F-tests `spline`, `nonlinearity` and `dose_groups` test a change in any dire
 
 DoseFinding's `MCTtest` is one-sided by default, at a level of 0.025, and reports positive t-statistics for decreasing models, where CytePool reports negative ones of its rising contrasts. At the gate's default FDR of 0.05, a one-sided test is about as lenient in its direction as a two-sided test at 0.10, and exactly so for one t-statistic; `gate={"fdr": 0.025}` calls at `MCTtest`'s level. Use a direction fixed before the data, such as a drug's expected effect on its pharmacodynamic signature: a direction chosen after looking halves a p-value without new evidence.
 
+(dose-crossed-factors)=
+## Dose crossed with time, genotype or drug
+
+Does a gene respond to a dose differently in knockouts than in wild types, or on day 28 than on day 4? Many designs cross a dose with another factor, such as kainic acid at 3 and 25 mg/kg in wild-type and Cd47 knockout mice [@kiamari2026]. `by` names the column of the sample table that holds each sample's series, and each series is a dose series with a vehicle of its own. In this simulated series, replicates 1 to 3 of each dose are sampled on day 4 and replicates 4 to 6 on day 28, two series that share their responses:
+
+```python
+cube, truth = cp.simulate_dose_series(
+    [0, 0.1, 1, 10, 30], replicates=6, cell_types=["hepatocyte"], rng=21
+)
+replicate = [int(name.split("_r")[1]) for name in cube.samples["sample_id"]]
+samples = cube.samples.with_columns({"day": [4 if r <= 3 else 28 for r in replicate]})
+axis = cp.DoseAxis("dose", unit="ug/kg", metric="administered")
+result = cp.dose_response(cube, cp.Design(samples, "~ 1"), dose=axis, by="day")
+print(result)
+later = result.table("hepatocyte", "spline", series=28)
+differences = result.table("hepatocyte", "spline_interaction")
+```
+
+```text
+DoseResponseResult (limma_voom): 1 cell type, 1 tested; 2 series of day, 4 and
+    28; tests: spline, nonlinearity, linear_trend, dose_groups
+  dose: ug/kg (administered) on a log10 axis, the vehicle in a group of its own;
+        spline of 2 columns, knots at 3.16 ug/kg, boundary knots at 0.1 and 30
+        ug/kg; linear_trend slopes per log10 unit of dose
+  gate: spline test, Benjamini-Hochberg within each cell type, at 5% FDR
+  hepatocyte, day 4: 5 dose groups, 15 samples, 657 genes; 50 pass the gate;
+                     calls at 5% FDR: spline 50, nonlinearity 8, linear_trend
+                     42, dose_groups 45
+  hepatocyte, day 28: 5 dose groups, 15 samples, 657 genes; 55 pass the gate;
+                      calls at 5% FDR: spline 55, nonlinearity 8, linear_trend
+                      41, dose_groups 49
+  hepatocyte, interactions with day 4: calls at 5% FDR: spline_interaction 0,
+      nonlinearity_interaction 0, linear_trend_interaction 0,
+      dose_groups_interaction 0
+```
+
+Each day passes about 50 genes, and no gene responds differently on the two days, as none does in truth. [Dose response in two genotypes](../guides/dose_by_genotype.ipynb) runs the same steps on knockouts that lose some of the wild types' responses.
+
+One model of each cell type holds every series: the design's terms, an intercept, an indicator of each series after the first and an indicator of each treated dose of each series, whose coefficient theta_s is the difference of that dose's mean from its own series' vehicle. The series share the fit: one voom, one moderated variance per gene and, under {api}`dream_voom`, the random intercept of an animal sampled in several series, which then replicates its doses jointly although each series alone holds it once. {api}`check_dose_design` reads the same model, `check_dose_design(cube, design, dose=axis, by="day")`, and gives each series its own status from its own dose groups.
+
+Each series runs every test of [Which genes respond to dose](#dose-response-tests), the gate, each dose against its vehicle, the multiple contrast tests and the lowest effective doses, as one series does, on its own dose groups and samples: `table(group, name, series=...)`, `curve(..., series=...)`, `lowest_effective_doses(group, series=...)` and `plot_dose_response(..., series=...)` take a series by its label or by its value, here 4 or 28. Each series' spline is fitted to its dose groups' means weighted by its own samples, the spline of that series alone under the shared variance. The summary has one row per cell type and series, the series in its column `series`, and Benjamini-Hochberg adjusts each test within each cell type and series and, for `adjusted_p_value_across_groups`, over every cell type and series that ran it.
+
+Five interaction tests ask whether the series respond alike, each series after the first against the first, the reference:
+
+| Test | Question | Table |
+| --- | --- | --- |
+| `spline_interaction` | Do the series' splines, fitted with the same weights, differ anywhere? | F-test |
+| `nonlinearity_interaction` | Do they depart from a line differently? | F-test |
+| `linear_trend_interaction` | Do their slopes differ? | Of two series, a moderated t-test whose `log2_fold_change` is the second series' slope minus the first's, both fitted with the same weights; of more, an F-test |
+| `average_change_interaction` | Do their average changes differ? | As the linear trend's |
+| `dose_groups_interaction` | Does any dose's change from its vehicle differ? | F-test |
+
+For a test whose contrasts C weigh the doses' differences from the vehicle, the series respond alike when C theta_s = C theta_1 for every series s after the first, and the test is the moderated F of the contrasts C (theta_s - theta_1), or the moderated t of one contrast between two series. `dose_groups_interaction` is the F-test of the interaction of `~ series * factor(dose)`.
+
+The spline's and the line's C weigh each dose by its samples pooled over the series, one C for every series. With each series' own weights, two series of the same means but different replicates per dose would differ wherever the response lies outside the spline's span: by up to 0.26 log2 units at a step at the top doses with 1 replicate against 3, and filtering cells by `min_cells` often leaves such imbalance. So `linear_trend_interaction` estimates the difference of the two series' slopes fitted with the pooled weights, and `spline_interaction` compares the splines fitted with them. Where every series keeps proportional replicates at each dose, the pooled weights are each series' own, and the difference equals that of the series' own `linear_trend` estimates and curves.
+
+On 200 simulated pairs of series that share one truth, 3 replicates per dose in one and 2 or 3 in the other, `spline_interaction`, `linear_trend_interaction` and `dose_groups_interaction` called 5.2%, 5.1% and 5.1% of the genes at p <= 0.05 ([Validation](../validation.md#validation-crossed-dose-response)).
+
+`spline_interaction` runs on the dose groups' means, where the limma User's Guide fits `~ series * ns(dose)` to the samples (section 9.6.2). The two tests differ by the spline's lack of fit, which the model of the dose groups leaves out of the residual, and, where the series keep unequal replicates, by how each dose is weighted. They gave the same call at p <= 0.05 for [333 of 339 genes](../validation.md#validation-crossed-dose-response).
+
+The interaction tests run where every series of the cell type is tested and the series compare the same doses, so that each contrast weighs the same doses in every series; otherwise the record and the error of `table` give the reason, such as each series' doses. With `direction`, each series' tests are one-sided and the interaction tests stay two-sided, since the direction of a difference between series is another question.
+
+The series are ordered as the design orders a factor's levels: by the levels the design was given for the column, such as `cp.Design(samples, "~ 1", levels={"genotype": ["WT", "KO"]})`, or the categories of a pandas categorical, else numbers ascending, False before True and text sorted by Unicode code point, so 4 comes before 28 and `"+/+"` before `"-/-"`, the plus sign before the hyphen, whatever the order of the samples. The first series is the reference that the interaction tests compare the others with, which the printout names: `interactions with day 4`. A run with `by` takes no curves of named models, benchmark doses, averaging, rule set or scores, and {api}`permutation_check`, {api}`compare_potency`, {api}`points_of_departure` and the records refuse its result: `dose_response` on one series' samples, with a design of them, gives them.
+
+(dose-allele-copies)=
+## Allele copies and other ordered levels
+
+Which genes follow the number of copies of an allele, and how? Mice carrying 0, 1 or 2 copies of APOE4-R136S [@nelson2023] form ordered levels whose doses are the copies themselves, and a linear axis with the vehicle on it, at 0 copies, places them as they are. A spline of 2 columns passes through the three levels' means:
+
+```python
+cube, truth = cp.simulate_dose_series(
+    [0, 1, 2],
+    replicates=4,
+    cell_types=["microglia"],
+    unit="copy",
+    metric="copies",
+    rng=23,
+)
+copies = cp.DoseAxis(
+    "dose", unit="copy", metric="copies", scale="linear", vehicle="on_axis"
+)
+result = cp.dose_response(
+    cube, cp.Design(cube.samples, "~ 1"), dose=copies, spline_df=2
+)
+print(result)
+per_copy = result.table("microglia", "linear_trend")
+```
+
+```text
+DoseResponseResult (limma_voom): 1 cell type, 1 tested; tests: spline,
+    nonlinearity, linear_trend, dose_groups
+  dose: copy (copies) on a linear axis, the vehicle on the axis; spline of 2
+        columns, knots at 1 copy, boundary knots at 0 and 2 copy; linear_trend
+        slopes per copy
+  gate: spline test, Benjamini-Hochberg within each cell type, at 5% FDR
+  microglia: 3 dose groups, 12 samples, 507 genes; 31 pass the gate; calls at 5%
+             FDR: spline 31, nonlinearity 4, linear_trend 29; not run:
+             dose_groups
+```
+
+Each test reads as a test of genetics:
+
+| Test | Question | What it is here |
+| --- | --- | --- |
+| `spline` | Does any number of copies change expression? | The genotypic test on 2 degrees of freedom; it equals the dose-group test, which it replaces |
+| `linear_trend` | How much does each copy change expression? | The additive effect: `log2_fold_change` is the slope per copy, the line through the levels' means weighted by their samples, which equals (mu_2 - mu_0) / 2 when 0 and 2 copies keep the same number of samples |
+| `nonlinearity` | Does one copy depart from halfway between none and two? | The dominance test: whether mu_1 differs from (mu_0 + mu_2) / 2 |
+
+The genotypic test is limma's F of `~ factor(copies)`, the dominance test the square of the moderated t of mu_1 - (mu_0 + mu_2) / 2 on that fit, and the per-copy slope, without weights or other terms, the slope of the samples' least-squares line on the copies ([Validation](../validation.md#validation-crossed-dose-response)). Curves of named models between copies would describe doses that no genome carries, so the per-copy slope and the dominance test take their place. A design of 1, 2 and 3 copies, such as copy-number variants against the diploid level, has no level at 0: test each level against the diploid one with {api}`limma_voom` and a factor, or shift the copies so that the lowest level is 0, which `each_dose` then compares the others with. With `by`, as in [Dose crossed with time, genotype or drug](#dose-crossed-factors), the copies can be crossed with a dose.
+
 (simulated-dose-series)=
 ## Simulated dose series with known curves
 
@@ -818,11 +929,12 @@ The random draws come in independent streams, so a cell type's curves and expres
 - **The permutation check.** 100 runs per cell type, or every other assignment when there are no more, from a seed drawn and recorded unless `rng` gives one; each run fits the gate's test alone, with the result's seed ([Could the calls come from noise?](#dose-permutation-check)).
 - **The lowest effective dose.** Each dose of a gene that the gate passes, called by Holm's step-down procedure with Shaffer's first step at the level the gate leaves ([From which dose a gene responds](#lowest-effective-dose)).
 - **The analysis.** {api}`limma_voom` with exact standard errors, its expression filter and TMM normalization, on the model of the dose groups.
-- **The spline.** 2 columns when the axis holds 4 doses or more, otherwise 1, in the restricted cubic form, with knots at quantiles of the distinct doses of the design's samples.
+- **The spline.** 2 columns when the axis holds 4 doses or more, otherwise 1, with `by` counted in the series with the fewest, in the restricted cubic form, with knots at quantiles of the distinct doses of the design's samples.
 - **FDR.** Benjamini-Hochberg within each cell type and test, and across the cell types that ran a test. With 2 replicates per dose, a cell type in which no gene responds has a call more often than 1 time in 20; {api}`permutation_check` tests whether a series' true doses pass more genes than permuted ones ([Limits and differences](#dose-response-limits)).
 - **Curves.** None; with `models`, constant variance, as BMDS fits a gene's samples, the best model by AICc, and the F-test of lack of fit read at 0.1 ([Curves of named models](#dose-response-model-curves)); no averaging over the models unless `averaging="akaike"`, with 1,000 resamples for its bounds and for target doses' intervals ([Curves averaged over models](potency.md#averaged-curves)).
 - **Direction.** Two-sided tests; `direction="up"` or `"down"` for the tests with a sign, with the Williams-type test as the gate ([Tests in one direction](#one-sided-dose-tests)).
 - **Scores.** Fitted as {api}`limma` fits them, moderated across the scores given, with a constant prior variance (`trend=False`) as in limma ([Signatures along dose](#dose-response-signatures)).
+- **Series crossed with dose.** None; with `by`, one fit per cell type of every series, each series' tests on its own dose groups, and the interaction tests with the spline and line weighted by each dose's samples pooled over the series, the first series in the design's order of the column as the reference ([Dose crossed with time, genotype or drug](#dose-crossed-factors)).
 - **Cells per profile.** Reported, with no threshold beyond `min_cells`. In muscat's benchmark of differential state tests, methods on pseudobulk profiles performed decently from about 100 cells per cell type and sample, with moderate gains beyond [@crowell2020], which makes `n_cells_min` worth reading.
 
 (dose-response-limits)=
@@ -832,6 +944,9 @@ The random draws come in independent streams, so a cell type's curves and expres
 - **Several compounds.** The dose groups are the distinct doses of all the design's samples, so two compounds tested at the same concentrations would count each other's wells as replicates. Check one compound at a time, with a design of that compound's samples and the vehicle's: with `s = cube.samples`, `cp.Design(s.filter((s["compound"] == "A") | (s["dose"] == 0)), "~ 1")`.
 - **Batches unbalanced across doses.** The batch rule finds exact confounding only; add a known batch to the design whenever it is unbalanced across the doses ([Checking a dose design](#dose-design-check)).
 - **Doses measured per sample.** Measured exposures, one per sample, make a dose group of every sample, so most groups hold one sample and the check calls the cell type descriptive.
+- **Series that compare different doses.** The interaction tests run only where the series compare the same doses, so a series that loses a dose group in a cell type to filtering is compared in no test there; each series' own tests still run.
+- **Curves and potencies per series.** Not implemented yet: curves of named models, benchmark doses, EC50s, rule sets, permutation checks, potency comparisons and points of departure of a run with `by` are refused; `dose_response` on one series' samples gives them, with that series' own variance.
+- **Series that vary unequally.** Each series' tests use one variance per gene, pooled over the series, so their error rates hold where the series share their spread. In simulated series of one truth whose second series had a biological SD 1.6 times the first's, the spline test called 9.6% of the noisier series' flat genes at p <= 0.05 and 1.9% of the steadier's, where each series fitted alone called about 5%; at 2.4 times, 13.8% and 0.6% ([Validation](../validation.md#validation-crossed-dose-response)). `quality_weights=True`, voom's weight of each sample's spread, brought them to 6.0% and 5.0%, and to 6.9% and 4.5%: fit such series with it, or each series alone. `spline_interaction`, null for every gene there, called 5.1% and 5.5%.
 - **ETAP's other requirements.** Its sequencing quality metrics, species, strain, route, duration and age are not checked: samples do not show them.
 - **The expression filter.** It does not run, so a cell type that the check calls inferential can still stop in its fit when no gene passes the filter.
 - **Fits of descriptive designs.** {api}`limma_voom` fits a design that the check calls descriptive whenever residual degrees of freedom are left: in GSE208161, one participant per dose level sampled before and after dosing [@sonigra2022], 13 of 18 clusters keep one residual degree of freedom, the placebo participant's change from baseline.
@@ -877,6 +992,7 @@ Dose axes, dose designs, dose tests, curves of named models and simulated dose s
 - {api}`simulate_dose_series` and {api}`DoseTruth`: true curves, EC50s and benchmark doses against mpmath 1.3.0, exact (1e-10); the means and variances of cells and counts within 4 standard errors of their exact values; the same series at 1, 2 and 8 threads ([Validation](#validation-simulate-dose-series)).
 - {api}`dose_response`: the samples, dose groups and genes of each cell type, its F-tests, slopes, each dose against the vehicle, adjusted p-values and curves with their bands against limma 3.62.1 and edgeR 4.4.0 run on R's own knots and spline columns, the exact default against each gene's weighted least squares in R, exact (1e-10); the spline's sums of squares against rms 8.2-1, exact; the dream route against variancePartition 1.36.2, close (1e-6); DRomics, dreamlet and muscat on the same profiles, as information ([Validation](#validation-dose-response-tests)); error rates under the null, power and the coverage of the bands on simulated series ([Validation](#validation-dose-response-calibration)).
 - {api}`fit_dose_curves` and the curves of {api}`dose_response`: each fit's maximum against pybmds 25.2, drc 4.0-0's LL.4 and a 200-start scipy 1.18.1 search on the same data, never lower by more than 1e-8 of the residual variance, and against DRomics 2.6.3's `drcfit`, never higher in AICc by more than 0.005, the rounding of its printed criteria, with the parameters where both reach the maximum; the AIC's penalty, and test 4 from the F-test, against pybmds; the F-test of lack of fit against R's `anova` under constant variance and limma 3.62.1 otherwise, with the means, covariance and variances of the weighted and moderated modes, exact; and whether each best fit turns, and the dose group that drives a turn, against the rules coded apart ([Validation](#validation-dose-curves)).
+- {api}`dose_response` with `by`: each series' tests, each dose, gate calls, curves and bands, the interaction tests and the adjusted p-values against limma 3.62.1 with R's own contrasts, the dose-group interaction against limma's own fit of `~ series * factor(dose)`, each series' curve against R's `lm` of its samples alone and the check's estimable dose groups against `nonEstimable`, exact (1e-10); under {api}`dream_voom`, against variancePartition 1.36.2, close (1e-6); the recipe for allele copies against limma's F of `~ factor(copies)`, the t of the dominance deviation and `lm`'s slope on the copies, exact ([Validation](#validation-crossed-dose-response)).
 - {api}`plot_dose_response`: the drawn curves, bands and points against limma-trend's spline in R, and the curves of a model against drc's log-logistic formula evaluated in R, exact ([Validation](#validation-plotting)).
 - {api}`dose_response` on pathway scores, and `direction`: the samples fitted, every test's statistics and p-values, and the curves and bands against limma 3.62.1 with R's own knots and spline columns, exact (1e-10), close (1e-6) with `robust=True`; the one-sided linear trend against `pt`, exact; the MCP step's contrasts and t-statistics on one score against DoseFinding 1.4-2's `optContr` and `MCTtest`, Dunnett's and Williams-type t against multcomp 1.4-32, exact, and their p-values in both directions within simulation error of 10 million draws of the multivariate t; curves of one score against DoseFinding's `fitMod`, close; activities, which take the same path, by a unit test of identical statistics; and the check of scores against the check of their cube ([Validation](#validation-dose-response-signatures)).
 - {api}`CandidateShapes`, {api}`optimal_contrasts`, the three multiple contrast tests, {api}`stage_wise_adjusted_p_values` and {api}`DoseResponseResult.lowest_effective_doses`: shapes against DoseFinding 1.4-2's `Mods`, `getResp` and `guesst`; contrasts against `optContr` and `MCTtest`; the tests' statistics against limma 3.62.1 and variancePartition 1.36.2 fits in R with multcomp 1.4-32, exact (1e-10), close (1e-6) for dream; their p-values against mvtnorm 1.4-2 and scipy 1.18.1 within simulation error; stage-wise p-values and lowest effective doses against stageR 1.28.0 and a closed test enumerated in R, exact and identical ([Validation](#validation-dose-contrasts)); error rates and power on simulated series ([Validation](#validation-dose-response-calibration)).

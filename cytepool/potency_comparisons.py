@@ -60,6 +60,7 @@ import numpy.typing as npt
 from numba import prange
 
 from ._columns import text_column
+from ._dose_series import refuse_series
 from ._doses import dose_group_column
 from ._jit import by_chunks, jit, jit_numpy_errors, thread_limit
 from ._linear_algebra import cholesky, cholesky_solve
@@ -618,6 +619,13 @@ def compare_potency(
 
 def _check_result(result: DoseResponseResult) -> None:
     """Refuse results whose curves cannot be compared."""
+    refuse_series(
+        result.settings,
+        "compare_potency",
+        "compare_potency compares the EC50s of two cell types of one series: run "
+        "dose_response with models on one series' samples, with a design of them, "
+        "and compare its cell types; EC50s are not compared between series yet",
+    )
     kind = value_kind(result.provenance["scores"])
     if kind is not None:
         raise ValueError(

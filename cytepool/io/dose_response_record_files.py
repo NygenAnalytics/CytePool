@@ -240,7 +240,11 @@ def write_dose_response_records(
         FileNotFoundError: If its parent does not exist.
     """
     stated = checked_extras(
-        result, points_of_departure, permutation_check, study_conditions
+        result,
+        points_of_departure,
+        permutation_check,
+        study_conditions,
+        "write_dose_response_records",
     )
     target = local_path(directory)
     if not target.parent.is_dir():

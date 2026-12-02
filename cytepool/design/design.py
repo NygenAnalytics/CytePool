@@ -40,6 +40,7 @@ from .model_matrix import (
     _Factor,
     _normalize_levels,
     _read_samples,
+    _read_variable,
 )
 
 __all__ = ["Design"]
@@ -73,7 +74,9 @@ class Design:
             ``make_contrasts``: for example ``{"stim_vs_ctrl": "conditionstim"}``.
         levels: Level order of factors, such as ``{"condition": ["ctrl", "stim"]}``;
             the first level is the reference. Names must be columns of the sample
-            table; levels of columns the design does not use are ignored.
+            table. Levels of a column the design does not use order the series of
+            ``by`` in :func:`~cytepool.dose_response` and
+            :func:`~cytepool.check_dose_design`, and are otherwise ignored.
 
     Raises:
         TypeError: If an argument has the wrong type, or is or holds a numpy masked
@@ -100,6 +103,8 @@ class Design:
         "_contrasts",
         "_variables",
         "_random_parts",
+        "_given_levels",
+        "_categories",
     )
 
     _samples: Table
@@ -108,6 +113,10 @@ class Design:
     _contrasts: Contrasts
     _variables: dict[str, _Factor | _Covariate]
     _random_parts: tuple[tuple[RandomEffect, np.ndarray, ModelMatrix], ...]
+    # The levels given and the categories of pandas categoricals, of every column,
+    # which order a column the terms do not use when it is read as a factor.
+    _given_levels: dict[str, list[Any]]
+    _categories: dict[str, tuple[str, ...]]
 
     def __init__(
         self,
@@ -129,6 +138,8 @@ class Design:
         object.__setattr__(self, "_random", effects)
         object.__setattr__(self, "_variables", variables)
         object.__setattr__(self, "_random_parts", random_parts)
+        object.__setattr__(self, "_given_levels", given)
+        object.__setattr__(self, "_categories", categories)
         # Without contrasts no name is looked up, so a design whose column names
         # repeat can still be built and check() can report the repeat.
         object.__setattr__(
@@ -244,6 +255,26 @@ class Design:
             design, "_contrasts", make_contrasts(contrasts, self._model.columns)
         )
         return design
+
+    def _factor_levels(self, name: str) -> tuple[str, ...] | None:
+        """The levels of the column ``name`` in the order the design gives a factor's
+        levels, whether its terms use the column or not: the levels given for it, else
+        the categories of a pandas categorical, else its distinct values sorted by
+        Unicode code point, ``FALSE`` before ``TRUE`` for a boolean column; None for a
+        numeric column without levels, which the design reads as a covariate.
+
+        Raises:
+            ValueError: If the levels given leave out a value of the column, list one
+                twice, or are given for a numeric column.
+        """
+        given = self._given_levels.get(name)
+        if given is None and self._samples[name].dtype.kind in "iuf":
+            return None
+        variable = _read_variable(
+            self._samples, name, given, self._categories.get(name)
+        )
+        assert isinstance(variable, _Factor)  # numeric columns are refused above
+        return variable.levels
 
     def check(self) -> DesignReport:
         """Check the design for problems that silently ruin an analysis.

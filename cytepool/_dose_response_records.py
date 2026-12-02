@@ -54,6 +54,7 @@ from typing import Any
 
 import numpy as np
 
+from ._dose_series import refuse_series
 from ._messages import close_matches, listing
 from ._reruns import recorded_arguments
 from ._sample_scores import value_kind
@@ -290,10 +291,12 @@ def checked_extras(
     points_of_departure: Any,
     permutation_check: Any,
     study_conditions: Any,
+    what: str,
 ) -> dict[str, str] | None:
     """Refuse points of departure or a permutation check of another result, and
     statements of the study that are not text under the documented keys; return the
-    statements as a new dict, or None.
+    statements as a new dict, or None. ``what`` names the method or function
+    called, which the messages name.
 
     Raises:
         TypeError: For an argument of the wrong type.
@@ -305,6 +308,12 @@ def checked_extras(
             "result must be a DoseResponseResult, from dose_response, got "
             f"{type(result).__name__}"
         )
+    refuse_series(
+        result.settings,
+        what,
+        "run dose_response on one series' samples, with a design of them, for the "
+        "records of that series",
+    )
     kind = value_kind(result.provenance["scores"])
     if kind is not None and kind.rows_are_cell_types:
         raise ValueError(

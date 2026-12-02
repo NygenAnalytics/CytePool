@@ -52,7 +52,7 @@ from typing import Any
 import numpy as np
 
 from cytepool.cube import Cube, from_bulk, from_cells
-from cytepool.simulated_dose_series import simulate_dose_series
+from cytepool.simulated_dose_series import _pseudobulk_counts, simulate_dose_series
 from cytepool.io import read_cube, write_cube
 
 REPOSITORY = Path(__file__).resolve().parents[1]
@@ -314,6 +314,89 @@ def simulated_dose_series(downloads: Path, output: Path) -> None:
     # Python's json writes the parameters a shape does not use as NaN, and reads them
     # back.
     (output / "simulated_dose_series_truth.json").write_text(json.dumps(arguments))
+
+
+# Two genotypes of one dose series: wild types drawn from known curves, and knockouts
+# of the same genes, in which a share of the responsive genes lose their response and
+# a share keep half of it. Genotypes are written +/+ and -/-, which sort the wild
+# types first.
+GENOTYPE_DOSES = (0.0, 0.03, 0.1, 0.3, 1.0, 3.0, 10.0)
+GENOTYPE_CELL_TYPES = ("Hepatocyte", "Kupffer cell")
+GENOTYPE_CELLS = (400.0, 80.0)
+LOST, HALVED = 0.3, 0.2
+BIOLOGICAL_SD = 0.25
+
+
+def simulated_genotype_dose_series(downloads: Path, output: Path) -> None:
+    """Wild-type (+/+) and knockout (-/-) mice, each a dose series of the vehicle and
+    six doses from 0.03 to 10 ug/kg x 3, hepatocytes and Kupffer cells of 400 and 80
+    cells per profile, and 1,500 genes. The wild types are drawn by
+    ``simulate_dose_series`` from known curves, 20% of genes responsive; the knockouts
+    carry the same genes, with the same expression and spread, and the wild types'
+    responses, except that 30% of the responsive genes lose their response and 20%
+    keep half, by the same count model (``_pseudobulk_counts``). Writes the cube,
+    whose samples hold ``genotype``, and each cell type's truth with the factor of
+    each gene's response in the knockouts, as JSON to 6 significant digits."""
+    wild, truth = simulate_dose_series(
+        list(GENOTYPE_DOSES),
+        replicates=3,
+        cell_types=list(GENOTYPE_CELL_TYPES),
+        cells=list(GENOTYPE_CELLS),
+        n_genes=1_500,
+        responsive=0.2,
+        biological_sd=BIOLOGICAL_SD,
+        rng=20261227,
+    )
+    doses = np.asarray(wild.samples["dose"])
+    dose_of = np.searchsorted(np.array(GENOTYPE_DOSES), doses)
+    counts, cells, tables = [], [], {}
+    streams = np.random.SeedSequence(20261228).spawn(len(GENOTYPE_CELL_TYPES))
+    for k, (cell_type, stream) in enumerate(zip(GENOTYPE_CELL_TYPES, streams)):
+        table = truth.table(cell_type)
+        names = ("factors", "samples", "cells", "depth", "counts")
+        draws = dict(zip(names, map(np.random.default_rng, stream.spawn(len(names)))))
+        responsive = np.asarray(table["shape"]) != "flat"
+        chance = draws["factors"].random(len(table))
+        factor = np.ones(len(table))
+        factor[responsive & (chance < LOST)] = 0.0
+        factor[responsive & (chance >= LOST) & (chance < LOST + HALVED)] = 0.5
+        changes = truth.curve(cell_type, at=list(GENOTYPE_DOSES)) * factor[:, None]
+        sd_factor = np.asarray(table["expression_sd"]) / BIOLOGICAL_SD
+        effects = BIOLOGICAL_SD * draws["samples"].standard_normal(
+            (doses.size, len(table))
+        )
+        knockout, knockout_cells = _pseudobulk_counts(
+            draws,
+            np.full(doses.size, GENOTYPE_CELLS[k]),
+            np.asarray(table["counts_per_cell"]),
+            changes[:, dose_of].T + sd_factor * effects,
+            "the cells",
+        )
+        counts.append(np.concatenate([wild.layer("counts", k), knockout]))
+        cells.append(np.concatenate([wild.n_cells[:, k], knockout_cells]))
+        tables[cell_type] = {
+            name: _six_significant_digits(np.asarray(values).tolist())
+            for name, values in table.to_dict().items()
+        } | {"knockout_factor": factor.tolist()}
+    ids = wild.samples["sample_id"].tolist()
+    cube = Cube(
+        {"counts": np.stack(counts).astype(np.int32)},
+        samples={
+            "sample_id": [f"wt_{i}" for i in ids] + [f"ko_{i}" for i in ids],
+            "genotype": ["+/+"] * len(ids) + ["-/-"] * len(ids),
+            "dose": np.concatenate([doses, doses]),
+        },
+        groups={"group_id": list(GENOTYPE_CELL_TYPES)},
+        features={"feature_id": wild.features["feature_id"].tolist()},
+        n_cells=np.stack(cells, axis=1).astype(np.int32),
+    )
+    write_cube(
+        cube, output / "simulated_genotype_dose_series.cube.zarr", overwrite=True
+    )
+    arguments = {"doses": list(GENOTYPE_DOSES), "tables": tables, "unit": "ug/kg"}
+    (output / "simulated_genotype_dose_series_truth.json").write_text(
+        json.dumps(arguments)
+    )
 
 
 def _six_significant_digits(values: list[Any]) -> list[Any]:
@@ -1167,6 +1250,25 @@ DATASETS = {
                 "4361a82b8322667bb8cdab21bd8322c0d7a2455300686e5daf353a3052b06935",
             },
             build=simulated_dose_series,
+        ),
+        Dataset(
+            id="simulated_genotype_dose_series",
+            title="Simulated dose series in two genotypes",
+            description="wild-type and knockout mice, the vehicle and 6 doses x 3 "
+            "replicates x 2 cell types, 1,500 genes, the knockouts losing or halving "
+            "some of the wild types' known responses",
+            source="simulated by simulated_genotype_dose_series() in this script, with "
+            "cytepool.simulate_dose_series and numpy's PCG64 generator with seeds "
+            "20261227 and 20261228",
+            licence=SIMULATION_LICENCE,
+            citation=None,
+            files={
+                "simulated_genotype_dose_series.cube.zarr": "sha256:"
+                "558543ca9422fb4473d88714e8869f412f1d1cc2cb1eb4fa6de067d7642faec3",
+                "simulated_genotype_dose_series_truth.json": "sha256:"
+                "417922ad39f0df9d801eaea335e9b27d25615a8b4a878499b0bc9f95557a5fcc",
+            },
+            build=simulated_genotype_dose_series,
         ),
         Dataset(
             id="kang2018",
