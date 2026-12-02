@@ -2627,6 +2627,8 @@ def dose_response(
             raise.
         KeyError: If a group is not in the cube.
     """
+    # Every argument as given, which a run with by checks against what it takes.
+    arguments = dict(locals())
     clock = RunTimes()
     given = _tests_setting(tests)
     side = _direction_setting(direction, given)
@@ -2657,20 +2659,7 @@ def dose_response(
         scores = data  # the values composition_dose_response computed
     elif isinstance(data, PathwayScores | Activities):
         scores = sample_scores(data, "dose_response")
-    _series_options(
-        by,
-        scores is not None,
-        {
-            "models": models,
-            "variance": None if variance == CONSTANT else variance,
-            "bmr": bmr,
-            "flags": flags,
-            "selection": selection,
-            "averaging": averaging,
-            "n_resamples": n_resamples,
-            "rules": rules,
-        },
-    )
+    _series_options(by, scores is not None, arguments)
     if scores is None:
         method = _analysis_name(analysis, design)
         _check_options(method, options)
@@ -2958,9 +2947,32 @@ def _tests_setting(value: Any) -> list[str] | None:
     return listed
 
 
-def _series_options(by: Any, scores: bool, others: Mapping[str, Any]) -> None:
+# The arguments of dose_response that a run with by takes, besides the analysis's
+# options; it refuses any other given away from its default.
+_SERIES_TAKES = (
+    "data",
+    "design",
+    "dose",
+    "by",
+    "tests",
+    "direction",
+    "spline_df",
+    "candidates",
+    "gate",
+    "analysis",
+    "batch",
+    "groups",
+    "min_cells",
+    "min_counts",
+    "rng",
+    "options",
+)
+
+
+def _series_options(by: Any, scores: bool, arguments: Mapping[str, Any]) -> None:
     """Refuse, in one message, what a run of series crossed with dose does not take:
-    scores, and the curves' options, given as not None in ``others``."""
+    scores, and every argument of ``arguments`` but those of ``_SERIES_TAKES`` given
+    away from its default."""
     if by is None:
         return
     if not isinstance(by, str):
@@ -2969,16 +2981,29 @@ def _series_options(by: Any, scores: bool, others: Mapping[str, Any]) -> None:
             "by must name a column of the design's samples (str), got "
             f"{type(by).__name__}"
         )
-    refused = [name for name, value in others.items() if value is not None]
+    parameters = inspect.signature(dose_response).parameters
+    refused = [
+        name
+        for name, value in arguments.items()
+        if name not in _SERIES_TAKES
+        and not _is_default(value, parameters[name].default)
+    ]
     if scores:
         refused.insert(0, "scores")
     if refused:
+        taken = [name for name in _SERIES_TAKES[4:] if name != "options"]
         raise ValueError(
-            f"with by, dose_response runs the tests of each series and of their "
-            f"differences, on a cube's genes, and takes no {listing(refused)}; run "
-            "dose_response on one series' samples, with a design of them, for curves, "
-            "benchmark doses, rule sets or scores"
+            "with by, dose_response runs the tests of each series of a cube's genes "
+            f"and of their differences, and takes {listing(taken)} and the analysis's "
+            f"options; it does not take {listing(refused)}: run dose_response on one "
+            "series' samples, with a design of them, for curves, benchmark doses, rule "
+            "sets or scores"
         )
+
+
+def _is_default(value: Any, default: Any) -> bool:
+    """Whether an argument holds its default: the default itself, or equal text."""
+    return value is default or (isinstance(value, str) and value == default)
 
 
 def _direction_setting(direction: Any, given: list[str] | None) -> str | None:

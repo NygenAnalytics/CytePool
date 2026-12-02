@@ -804,7 +804,9 @@ def test_by_is_refused_where_it_cannot_work() -> None:
 def test_a_run_with_by_refuses_what_reads_one_series() -> None:
     samples = series_samples({"a": [0, 0, 1, 1], "b": [0, 0, 1, 1]})
     cube, design = bulk(samples), Design(samples, "~ 1")
-    with pytest.raises(ValueError, match=re.escape("takes no models, bmr and rules")):
+    with pytest.raises(
+        ValueError, match=re.escape("does not take models, bmr and rules")
+    ):
         dose_response(
             cube,
             design,
@@ -814,8 +816,16 @@ def test_a_run_with_by_refuses_what_reads_one_series() -> None:
             bmr=[],
             rules="ntp_2018",
         )
-    with pytest.raises(ValueError, match="takes no variance"):
+    with pytest.raises(ValueError, match="does not take variance") as refused:
         dose_response(cube, design, dose=AXIS, by="series", variance="weighted")
+    # The message lists what a run with by takes; defaults given again are taken.
+    assert "takes tests, direction, spline_df, candidates, gate, analysis" in str(
+        refused.value
+    )
+    found = dose_response(
+        cube, design, dose=AXIS, by="series", variance="constant", models=None
+    )
+    assert found.settings["by"] == "series"
 
 
 def test_series_is_asked_for_with_by_and_refused_without() -> None:
@@ -970,3 +980,91 @@ def test_a_fit_that_stops_leaves_every_series_untested() -> None:
     assert result.tables == {}
     with pytest.raises(KeyError, match="was not tested in any series"):
         result.fit()
+
+
+# The chapter's examples.
+
+CHAPTER = (
+    Path(__file__).resolve().parents[1] / "docs/source/statistics/dose_response.md"
+)
+
+
+def chapter_example(label: str) -> tuple[str, dict[str, Any]]:
+    """A section of the chapter, and the namespace its one example leaves."""
+    import cytepool
+
+    section = CHAPTER.read_text().split(f"({label})=")[1].split("\n(")[0]
+    (block,) = re.findall(r"```python\n(.*?)```", section, re.S)
+    namespace: dict[str, Any] = {"cp": cytepool}
+    exec(block.replace("print(result)\n", ""), namespace)  # noqa: S102
+    return section, namespace
+
+
+def test_the_chapter_example_of_series_runs() -> None:
+    section, namespace = chapter_example("dose-crossed-factors")
+    result = namespace["result"]
+    assert repr(result) in section
+    later, differences = namespace["later"], namespace["differences"]
+    assert int(np.count_nonzero(later["adjusted_p_value"] <= 0.05)) == 55
+    assert int(np.count_nonzero(differences["adjusted_p_value"] <= 0.05)) == 0
+    assert "Each day passes about 50 genes" in section
+
+
+def test_the_chapter_example_of_allele_copies_runs() -> None:
+    section, namespace = chapter_example("dose-allele-copies")
+    result = namespace["result"]
+    assert repr(result) in section
+    assert len(namespace["per_copy"]) == 507
+    assert result.dose.metric == "copies"
+
+
+def test_tests_a_series_does_not_run_say_why() -> None:
+    # Series b keeps the vehicle and two doses in this cell type: its spline of 2
+    # columns cannot be estimated there, so neither its spline nor its gate runs, and
+    # the series compare different doses.
+    cube = simulated(19)
+    rows = list(range(15))
+    both = stacked([(cube, rows, "a"), (cube, rows, "b")])
+    cells = np.asarray(both.n_cells).copy()
+    cells[[24, 25, 26, 27, 28, 29]] = 2  # b's samples at 10 and 30 ug/kg
+    result = run(with_cells(both, cells))
+    with pytest.raises(
+        KeyError, match="'spline' was not run in 'cell_type_1', series 'b'"
+    ):
+        result.table(None, "spline", series="b")
+    with pytest.raises(
+        KeyError, match="the gate was not run in 'cell_type_1', series 'b'"
+    ):
+        result.table(None, "gate", series="b")
+    with pytest.raises(KeyError, match="the gate was not run"):
+        result.lowest_effective_doses(series="b")
+    assert result.table(None, "gate", series="a")["passes_gate"].any()
+    # A curve of a named model takes the series too, and there are none here.
+    with pytest.raises(KeyError, match="no series 'c'"):
+        result.curve(None, ["gene_01"], model="hill", series="c")
+    with pytest.raises(KeyError, match="no curves were fitted"):
+        result.curve(None, ["gene_01"], model="hill", series="a")
+
+
+def test_a_test_whose_question_another_asks_is_compared_by_that_one() -> None:
+    # Two treated doses: the spline of one column asks the dose groups' question, so
+    # dose_groups runs in neither series, nor in their comparison.
+    cube, _ = simulate_dose_series(
+        [0.0, 1.0, 10.0], replicates=3, cell_types=1, cells=100.0, n_genes=60, rng=20
+    )
+    rows = list(range(9))
+    result = run(
+        stacked([(cube, rows, "a"), (cube, rows, "b")]),
+        tests=None,
+        spline_df=None,
+    )
+    record = result.provenance["interactions"][0]
+    assert set(record["tests"]) == {"spline_interaction", "linear_trend_interaction"}
+    assert (
+        "same hypothesis as spline"
+        in record["tests_not_run"]["dose_groups_interaction"]
+    )
+    text = " ".join(repr(result).split())
+    assert "not run: dose_groups_interaction" in text
+    with pytest.raises(KeyError, match="'dose_groups_interaction' was not run"):
+        result.table(None, "dose_groups_interaction")
