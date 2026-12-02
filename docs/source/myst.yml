@@ -68,6 +68,8 @@ project:
       title: Dose response per cell type
     - file: guides/dose_by_genotype.ipynb
       title: Dose response in two genotypes
+    - file: guides/compound_screens.ipynb
+      title: Compound screens per cell line
   - title: Combine studies
     children:
     - file: guides/combine_studies.ipynb

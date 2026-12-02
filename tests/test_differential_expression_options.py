@@ -425,6 +425,22 @@ def test_equal_cell_numbers_are_no_weights() -> None:
             assert_tables_agree(weighted.tables[key], table, EXACT)
 
 
+def test_a_limma_trend_fit_keeps_the_prior_weights_it_used() -> None:
+    # fit() of limma-trend keeps the samples' prior weights, their cells, as the
+    # weights its values were fitted with.
+    cube = cells_cube()
+    design = paired_design(cube.samples)
+    result = limma_trend(cube, design, prior_weights="n_cells")
+    group = result.summary["group_id"][0]
+    fit = result.fit(group)
+    assert fit.weights is not None and not fit.weights.flags.writeable
+    ids = cube.samples["sample_id"].tolist()
+    g = cube.groups["group_id"].tolist().index(group)
+    cells = [cube.n_cells[ids.index(s), g] for s in fit.samples["sample_id"].tolist()]
+    np.testing.assert_array_equal(fit.weights, cells)
+    assert limma_trend(cube, design).fit(group).weights is None
+
+
 def test_prior_weights_need_cell_numbers() -> None:
     cube = from_bulk(
         np.random.default_rng(5).poisson(50.0, (4, 10)),

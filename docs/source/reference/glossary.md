@@ -4,6 +4,8 @@ description: The terms the CytePool documentation uses, each in one sentence, wi
 
 # Glossary
 
+**Active compound.** A compound of a screen that changes expression in a cell type: the hypothesis that fewer than two of its genes pass the gate's test, by default a change beyond 1.5-fold at a dose, is rejected at a stated false discovery rate among the cell type's compounds, by the partial conjunction p-value of its gate's p-values and Benjamini-Hochberg across the compounds. [Compound screens with a shared vehicle](../statistics/dose_response.md#dose-compound-screens)
+
 **Activity.** How strongly a transcription factor or a pathway acts in a sample or a contrast, read from the signed weights of a network on its targets: high where the genes it raises are high and those it lowers are low. [Networks of regulators and pathways](../statistics/activities.md#regulator-networks)
 
 **Additive effect.** The change in expression per copy of an allele: the slope of the line through the means of 0, 1 and 2 copies, each weighted by its samples, which is the linear trend of a linear dose axis through the copies. It equals (mu_2 - mu_0) / 2, the additive effect of genetics, when 0 and 2 copies keep the same number of samples. [Allele copies and other ordered levels](../statistics/dose_response.md#dose-allele-copies)
@@ -243,6 +245,8 @@ description: The terms the CytePool documentation uses, each in one sentence, wi
 **Shape test (test of parallelism).** The F test of a fit that shares a curve's shape between two cell types, or only its Hill slope, against free shapes; p of 0.1 or more lets the shared fit be read. [Potency compared between cell types](../statistics/potency.md#potency-between-cell-types)
 
 **Shared shape.** Two Hill curves with one slope and one maximal change, each at its own level, so that one is the other shifted along log dose, as in parallel-curve assays of relative potency. [Potency compared between cell types](../statistics/potency.md#potency-between-cell-types)
+
+**Shared vehicle.** Vehicle samples that every series of a dose design is compared with, such as the vehicle wells of a compound screen's plates, which serve every compound on them; `shared_vehicle` names the value of `by` that marks them, and the series share one fit per cell type. [Compound screens with a shared vehicle](../statistics/dose_response.md#dose-compound-screens)
 
 **Single-step adjusted p-value.** The chance that the largest of a family's correlated test statistics is at least as extreme as a given one. It controls the family-wise error rate of the family, as Bonferroni's adjustment does, and takes the correlation into account. [Several contrasts of one gene](../statistics/multiple_testing.md#correlated-tests)
 

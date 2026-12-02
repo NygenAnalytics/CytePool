@@ -8,7 +8,8 @@ Langou and Rozloznik 2005), with the rank rule of R's ``qr()``.
 definite systems of the count models' Newton steps, of the REML of sample weights and
 of the mixed models, compiled, in the order of operations of the column-oriented
 algorithm (Golub and Van Loan 2013); ``symmetric`` and ``correlation_matrix`` finish
-covariance matrices.
+covariance matrices. ``householder_qr`` and ``solve_kept`` fit least squares one
+response at a time, with the rank rule of R's ``qr()``.
 
 References:
     Giraud L, Langou J, Rozloznik M (2005). The loss of orthogonality in the
@@ -314,3 +315,69 @@ def householder_qr(
         kept[rank] = j
         rank += 1
     return rank
+
+
+@jit
+def solve_kept(
+    work: FloatArray,
+    rank: int,
+    n_columns: int,
+    kept: npt.NDArray[np.int64],
+    aliased: npt.NDArray[np.bool_],
+    norms: FloatArray,
+    tolerance: float,
+    solution: FloatArray,
+    inverse: FloatArray,
+    estimable: npt.NDArray[np.bool_],
+    coefficients: FloatArray,
+    covariance: FloatArray,
+) -> None:
+    """The coefficients and unscaled covariance of a least-squares fit from its
+    :func:`householder_qr` in ``work``, whose column ``n_columns`` is the response.
+
+    Back substitution gives the kept columns' coefficients, and the inverse of the
+    triangular factor R their covariance (R'R)^-1. A kept column with a share above
+    ``tolerance`` (relative to the norms) in an aliased column is not estimable, as
+    an aliased column is the kept columns times inverse @ R[:, column]. The
+    coefficients and covariances of the estimable columns are written into
+    ``coefficients``, ``(n_columns,)``, and ``covariance``, ``(n_columns,
+    n_columns)``; the others keep their values. ``solution`` and ``inverse`` are
+    workspace, and ``estimable`` holds on return whether each column is estimable.
+    """
+    # The triangular factor of the kept columns is R[s, t] = work[s, kept[t]].
+    for t in range(rank - 1, -1, -1):
+        total = work[t, n_columns]
+        for u in range(t + 1, rank):
+            total -= work[t, kept[u]] * solution[u]
+        solution[t] = total / work[t, kept[t]]
+    for c in range(rank):
+        inverse[c, c] = 1.0 / work[c, kept[c]]
+        for t in range(c - 1, -1, -1):
+            total = 0.0
+            for u in range(t + 1, c + 1):
+                total += work[t, kept[u]] * inverse[u, c]
+            inverse[t, c] = -total / work[t, kept[t]]
+    for j in range(n_columns):
+        estimable[j] = not aliased[j]
+    for j in range(n_columns):
+        if not aliased[j]:
+            continue
+        for t in range(rank):
+            total = 0.0
+            for u in range(t, rank):
+                total += inverse[t, u] * work[u, j]
+            if abs(total) * norms[kept[t]] > tolerance * norms[j]:
+                estimable[kept[t]] = False
+    for t in range(rank):
+        jt = kept[t]
+        if not estimable[jt]:
+            continue
+        coefficients[jt] = solution[t]
+        for s in range(rank):
+            js = kept[s]
+            if not estimable[js]:
+                continue
+            total = 0.0
+            for u in range(max(s, t), rank):
+                total += inverse[s, u] * inverse[t, u]
+            covariance[js, jt] = total

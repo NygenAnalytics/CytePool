@@ -493,6 +493,26 @@ def _crossed_design(context: Context) -> dict[str, Any]:
     }
 
 
+def _screen_design(context: Context) -> dict[str, Any]:
+    """A bulk cube of COUNTS of a compound and the vehicle it shares, and the
+    options of check_dose_design."""
+    samples = {
+        "sample_id": SAMPLE_TABLE["sample_id"],
+        "dose": [0.0, 1.0, 0.0, 1.0],
+        "compound": ["vehicle", "a", "vehicle", "a"],
+    }
+    return {
+        "data": from_bulk(COUNTS, samples=samples),
+        "design": Design(samples, "~ 1"),
+        "dose": DOSE_AXIS,
+        "by": "compound",
+        "shared_vehicle": "vehicle",
+        "groups": ["bulk"],
+        "min_cells": 10,
+        "min_counts": 1,
+    }
+
+
 @functools.cache
 def _crossed_result() -> Any:
     """The dose tests of two small simulated series crossed with dose."""
@@ -2453,6 +2473,10 @@ ENTRY_POINTS: dict[str, Entry] = {
         {"groups": None},
         options=("by",),
     ),
+    # Series that share one vehicle, as the compounds of a screen do.
+    "cytepool.dose_designs.check_dose_design[shared_vehicle]": Entry(
+        _screen_design, {"groups": None}, options=("shared_vehicle",)
+    ),
     # The dose tests of each cell type: the groups, tests and min_cells, as
     # check_dose_design takes them; a curve's genes and doses.
     "cytepool.dose_responses.dose_response": Entry(
@@ -2509,6 +2533,12 @@ ENTRY_POINTS: dict[str, Entry] = {
         lambda c: _crossed_design(c) | {"analysis": limma_voom, "rng": 1},
         {"groups": None},
         options=("by",),
+    ),
+    # A screen of series that share one vehicle.
+    "cytepool.dose_responses.dose_response[shared_vehicle]": Entry(
+        lambda c: _screen_design(c) | {"analysis": limma_voom, "rng": 1},
+        {"groups": None},
+        options=("shared_vehicle",),
     ),
     # The permutation check of a gate: the cell types checked.
     "cytepool.permutation_checks.permutation_check": Entry(
@@ -4042,6 +4072,22 @@ NOT_EXPORTED = {
     "cytepool.stats.potency.hill_readings": (
         "what the table 'ec50s' reads of Hill curves, which compare_potency reads of "
         "its joint fits as ec50s does of each cell type's own"
+    ),
+    "cytepool.differential_expression.analysis_settings": (
+        "the settings that limma_voom and limma_trend check and record, which "
+        "dose_response records for the fit of a screen's cell type"
+    ),
+    "cytepool.differential_expression.ScreenFit": (
+        "one cell type of a compound screen fitted by limma-voom or limma-trend with "
+        "its dose groups swept out, which dose_response reads each series' tests from"
+    ),
+    "cytepool.differential_expression.fit_screen_group": (
+        "fits one cell type of a compound screen as limma_voom fits a group, for "
+        "dose_response with a shared vehicle"
+    ),
+    "cytepool.differential_expression.screen_series_fit": (
+        "the moderated tests of one series' contrasts of a screen's fit, for "
+        "dose_response with a shared vehicle"
     ),
     "cytepool.normalization.spike_threshold": _R_ODAF,
     "cytepool.normalization.relevant": _R_ODAF,

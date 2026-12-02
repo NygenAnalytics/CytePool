@@ -189,6 +189,9 @@ References:
 
     McCarthy DJ, Smyth GK (2009). Testing significance relative to a fold-change
     threshold is a TREAT. Bioinformatics 25, 765-771. doi:10.1093/bioinformatics/btp053
+
+    Benjamini Y, Heller R (2008). Screening for partial conjunction hypotheses.
+    Biometrics 64, 1215-1222. doi:10.1111/j.1541-0420.2007.00984.x
 """
 
 import inspect
@@ -204,6 +207,7 @@ import numpy.typing as npt
 
 from ._analysis_records import (
     cube_record,
+    cube_samples,
     design_record,
     mixed_design_record,
     only_key,
@@ -211,12 +215,13 @@ from ._analysis_records import (
 )
 from ._columns import text_column
 from ._counts import effective_library_sizes
-from ._dose_series import series_key, series_labels
+from ._dose_series import compound_run, series_key, series_labels
 from ._doses import SAME_DOSE, checked_doses, dose_group_column, dose_label, dose_text
 from ._expression_values import MIN_CELLS
 from ._group_fits import (
     COUNTS_LAYER,
     FITTED,
+    GroupInputs,
     check_sample_groups,
     expressed_features,
     filter_setting,
@@ -272,10 +277,14 @@ from .design.formula import quote_name
 from .differential_expression import (
     DifferentialExpressionResult,
     GroupFit,
+    ScreenFit,
     _limma_f_test,
+    analysis_settings,
     dream_voom,
+    fit_screen_group,
     limma_trend,
     limma_voom,
+    screen_series_fit,
 )
 from .dose_axes import DoseAxis
 from .dose_designs import DESCRIPTIVE, INFERENTIAL, DoseDesignReport, check_dose_design
@@ -301,8 +310,10 @@ from .stats.dose_curves import (
     _unchecked_turns,
     fit_dose_curves,
 )
+from .stats.combined_p_values import partial_conjunction
 from .stats.dream import ModeratedFixedEffectTests
 from .stats.empirical_bayes import ModeratedFit, treat
+from .stats.linear_models import LinearModelFit
 from .stats.multiple_contrasts import (
     dunnett_contrasts,
     multiple_contrast_test,
@@ -347,13 +358,13 @@ series), the series None for the interaction tests."""
 INTERACTION_SUFFIX = "_interaction"
 """The suffix of the name of an interaction test, whether the series respond alike."""
 
-SPLINE, NONLINEARITY, LINEAR_TREND, AVERAGE_CHANGE, DOSE_GROUPS = (
-    "spline",
-    "nonlinearity",
-    "linear_trend",
-    "average_change",
-    "dose_groups",
-)
+# One assignment each, whose type mypy reads before it checks the modules that
+# import them in a cycle.
+SPLINE = "spline"
+NONLINEARITY = "nonlinearity"
+LINEAR_TREND = "linear_trend"
+AVERAGE_CHANGE = "average_change"
+DOSE_GROUPS = "dose_groups"
 TESTS = (SPLINE, NONLINEARITY, LINEAR_TREND, AVERAGE_CHANGE, DOSE_GROUPS)
 """The tests of one moderated fit, in the order of tables and printouts; ``spline``
 is read first, and ``average_change`` runs only when named."""
@@ -434,6 +445,12 @@ _GATE_SETTINGS = ("test", "fdr", "fold_change")
 # confidence bands.
 _FDR = 0.05
 _LEVEL = 0.95
+# The default gate of a screen with a shared vehicle: in null screens of sci-Plex's
+# size, it held each compound's gene calls to their FDR where the spline test's did
+# not, and its active calls held theirs.
+_SCREEN_GATE = {"fold_change": 1.5}
+# The fewest genes that make a compound of a screen active.
+_ACTIVE_GENES = 2
 # The doses of a curve by default, evenly spaced along the dose axis.
 _CURVE_POINTS = 100
 # The names of the contrasts of the spline's coefficients, after the column of the
@@ -576,8 +593,10 @@ class DoseResponseResult:
 
     With ``by``, each series of a cell type has every table above but the curves'
     and the rule set's, for its own doses, keyed (cell type, table, series) and read
-    with ``table(group, name, series=...)``; and each cell type has its interaction
-    tests, which compare each series with the first, the reference, keyed (cell
+    with ``table(group, name, series=...)``. With a shared vehicle, the series are a
+    screen's compounds: :meth:`compound_summary` says which are active, and no
+    interaction tests run. Otherwise each cell type has its interaction tests, which
+    compare each series with the first, the reference, keyed (cell
     type, table, None): ``"spline_interaction"``, ``"nonlinearity_interaction"`` and
     ``"dose_groups_interaction"``, F-tests with the columns of the F-tests above, and
     ``"linear_trend_interaction"`` and ``"average_change_interaction"``, a contrast's
@@ -645,6 +664,7 @@ class DoseResponseResult:
         "_benchmark_doses",
         "_cube",
         "_design",
+        "_last_screen",
     )
 
     _summary: Table
@@ -656,6 +676,7 @@ class DoseResponseResult:
     _benchmark_doses: Mapping[str, BenchmarkDoses]
     _cube: Cube | None
     _design: Design | None
+    _last_screen: tuple[str, ScreenFit] | None
 
     def __init__(
         self,
@@ -766,6 +787,8 @@ class DoseResponseResult:
             "_benchmark_doses": MappingProxyType(dict(benchmark_doses)),
             "_cube": cube,
             "_design": design,
+            # A screen's cell type fitted last by a series' refit, and its fit.
+            "_last_screen": None,
         }
         for name, value in state.items():
             object.__setattr__(self, name, value)
@@ -1019,6 +1042,9 @@ class DoseResponseResult:
                 self._tables.get((group, GATE)) if rules is None else None,
             )
         names = self._table_names()
+        vehicle = self.settings.get("shared_vehicle")
+        if vehicle is not None and name.endswith(INTERACTION_SUFFIX):
+            raise KeyError(f"{name!r} was not run: {_NO_INTERACTIONS}")
         if name not in (*names, RULE_SET):
             known = [*_ALL_TESTS, EACH_DOSE, GATE, *_BUILT_TABLES, RULE_SET, *names]
             raise KeyError(
@@ -1059,14 +1085,15 @@ class DoseResponseResult:
     def _table_names(self) -> list[str]:
         """The names of the tables: the tests, each dose, the gate and, with models
         or rules, curves and EC50s, with bmr or rules, benchmark doses, with rules,
-        the rule set's steps, and with by, the interaction tests."""
+        the rule set's steps, and with by but no shared vehicle, the interaction
+        tests."""
         settings = self.settings
         rules = settings.get("rules") is not None
         curves = [CURVES, EC50S] if settings.get("models") is not None or rules else []
         doses = [BENCHMARK_DOSES] if settings.get("bmr") is not None or rules else []
         crossed = (
             [test + INTERACTION_SUFFIX for test in self.tests if test in TESTS]
-            if settings.get("by") is not None
+            if settings.get("by") is not None and settings.get("shared_vehicle") is None
             else []
         )
         return [
@@ -1134,16 +1161,26 @@ class DoseResponseResult:
                 type was checked.
 
         A result of scores or of the composition of cell types has no such fit: its
-        tables and :meth:`curve` give the tests of its values.
+        tables and :meth:`curve` give the tests of its values; nor has a screen with a
+        shared vehicle, whose series are tested one at a time.
 
         Raises:
             ValueError: If ``group`` is left out and several cell types were
                 checked, the fit no longer gives what the result records (a lazy
-                cube whose source changed), or the result tests scores.
+                cube whose source changed), or the result tests scores or a screen
+                with a shared vehicle.
             TypeError: If ``group`` is not a string.
             KeyError: If the cell type was not checked or not tested.
         """
         group = self._group(group)
+        if self.settings.get("shared_vehicle") is not None:
+            raise ValueError(
+                "fit() computes a cell type's fit again with every contrast of its "
+                "tests, and a screen with a shared vehicle tests its series one at a "
+                "time from one fit, whose contrasts of every series together would "
+                "fill memory; the tables, lowest_effective_doses(group, series) and "
+                "curve(group, genes, series=...) give each series' tests"
+            )
         if self.settings.get("by") is None:
             self._tested(group)
         elif group not in self._fits:
@@ -1197,7 +1234,10 @@ class DoseResponseResult:
         intervals (https://docs.nygen.io/CytePool/statistics/dose-response#dose-response-curves).
         The fit of a cube's cell type is computed again
         (:meth:`DifferentialExpressionResult.fit`), which takes the time of its
-        analysis; a result of scores keeps theirs.
+        analysis; a result of scores keeps theirs. A screen with a shared vehicle
+        keeps the cell type it fitted again last, so that the first series read in a
+        cell type takes the time of its fit, about 10 s for a line of sci-Plex, and
+        each other series of it a fraction of a second.
 
         With ``model``, the curve at dose x is the fitted model minus the mean of the
         vehicle that the curves were fitted to, f(x) - ybar_0, from the parameters of
@@ -1284,7 +1324,7 @@ class DoseResponseResult:
             if at is None
             else _curve_doses(at, axis, doses, group)
         )
-        features, moderated = self._moderated(group)
+        features, moderated = self._moderated(group, label)
         names = _indicator_names(axis, doses[1:], self._suffix(label))
         estimates = _dose_group_estimates(moderated, names)
         rows = gene_rows(genes, features, group)
@@ -1337,10 +1377,11 @@ class DoseResponseResult:
         :func:`~cytepool.stats.multiple_contrasts.stage_wise_adjusted_p_values`, on
         the moderated t-tests of the table ``"each_dose"``, or, under a gate with a
         fold change, on each dose's TREAT p-value against that fold change, from the
-        cell type's fit computed again, as :meth:`fit` computes it. The lowest
-        effective dose is the lowest dose called: the lowest whose change is called
-        or, with a fold change, the lowest whose change beyond it is called. The
-        calls control the overall false discovery rate (OFDR) at alpha: the
+        cell type's fit computed again, as :meth:`fit` computes it, or, for a screen
+        with a shared vehicle, as :meth:`curve` computes it, once per cell type. The
+        lowest effective dose is the lowest dose called: the lowest whose change is
+        called or, with a fold change, the lowest whose change beyond it is called.
+        The calls control the overall false discovery rate (OFDR) at alpha: the
         expected share of the genes passed with at least one false call, the gate's
         or a dose's, proved under independence between genes (Heller et al. 2009)
         and expected wherever Benjamini-Hochberg controls the false discovery rate
@@ -1406,7 +1447,7 @@ class DoseResponseResult:
             per_dose = by_dose("p_value")
         else:
             per_dose = _treat_p_values(
-                self.fit(group),
+                self._moderated(group, label)[1].fit,
                 _indicator_names(self.dose, doses, self._suffix(label)),
                 setting["fold_change"],
                 self.method,
@@ -1436,6 +1477,70 @@ class DoseResponseResult:
                 ),
                 "n_doses_called": called.sum(axis=1).astype(np.int64),
             }
+        )
+
+    def compound_summary(self) -> Table:
+        """Return which compounds of a screen change expression in each cell type.
+
+        A compound is active in a cell type when the hypothesis that fewer than two
+        of its genes pass the gate's test is rejected at the gate's false discovery
+        rate among the cell type's compounds: by default, that fewer than two
+        change beyond 1.5-fold at a dose. Its p-value is the partial conjunction
+        p-value of its gate's p-values over its m genes tested (Benjamini and Heller
+        2008), min over j >= 2 of (m - 1) p_(j) / (j - 1), Simes's combination of
+        all but the smallest; the compounds of a cell type are then adjusted by
+        Benjamini-Hochberg, and a compound is active at an adjusted p-value at most
+        the gate's FDR. One gene alone does not make a compound active: the
+        p-value of one gene's test, at the level that hundreds of compounds and
+        thousands of genes ask, falls in the far tail where limma-voom's null
+        p-values are too small, and in null screens of sci-Plex's size it made an
+        active compound out of a null one in 26% of the screens under the 1.5-fold
+        gate, where two genes made none
+        (https://docs.nygen.io/CytePool/statistics/dose-response#dose-compound-screens).
+
+        The active calls control the false discovery rate among a cell type's
+        compounds, and each compound's gate the false discovery rate among its
+        genes; the genes of the compounds called active can hold a larger share of
+        false calls than the gate's FDR, as in any two-stage selection (Heller et al.
+        2009).
+
+        Returns:
+            A table of one row per cell type and series, in the summary's order,
+            with ``group_id``, ``series``, ``status``, ``tested``, ``reason`` and
+            ``n_genes_passing_gate``, as in the summary; ``p_value``, the series'
+            partial conjunction p-value of two genes, NaN where its gate did not
+            run or tested fewer than two genes; ``adjusted_p_value``,
+            Benjamini-Hochberg over the series of the cell type that have one; and
+            ``active``.
+
+        Raises:
+            ValueError: If the result is not of a screen with a shared vehicle.
+        """
+        if self.settings.get("shared_vehicle") is None:
+            raise ValueError(
+                "compound_summary() reads a screen whose series share one vehicle, "
+                "and this result has none; run dose_response with by and "
+                "shared_vehicle, such as by='compound', shared_vehicle='vehicle'"
+            )
+        summary = self._summary
+        groups, series = summary["group_id"].tolist(), summary["series"].tolist()
+        p_values = np.full(len(summary), np.nan)
+        for row, (group, label) in enumerate(zip(groups, series, strict=True)):
+            gate = self._tables.get((group, GATE, label))
+            if gate is not None:
+                gate_p = np.asarray(gate["p_value"], dtype=np.float64)
+                found = partial_conjunction(gate_p, _ACTIVE_GENES).p_value
+                p_values[row] = float(found)
+        adjusted = np.full(len(summary), np.nan)
+        for group in dict.fromkeys(groups):
+            rows = np.flatnonzero((summary["group_id"] == group) & ~np.isnan(p_values))
+            if rows.size:
+                adjusted[rows] = adjust_p_values(p_values[rows], "bh")
+        columns = ["group_id", "series", "status", "tested", "reason"]
+        return summary.select([*columns, "n_genes_passing_gate"]).with_columns(
+            p_value=p_values,
+            adjusted_p_value=adjusted,
+            active=np.nan_to_num(adjusted, nan=np.inf) <= self.gate["fdr"],
         )
 
     def _no_gate(self, entry: Mapping[str, Any]) -> str:
@@ -1490,6 +1595,7 @@ class DoseResponseResult:
                 f"no benchmark doses were computed: a run with by={by!r} computes "
                 "none; run dose_response with models and bmr on one series' samples, "
                 "with a design of them, for that series' benchmark doses"
+                + self._compound_run()
             )
         if self.settings.get("bmr") is None and self.settings.get("rules") is None:
             raise KeyError(
@@ -1651,7 +1757,7 @@ class DoseResponseResult:
             raise KeyError(
                 f"no curves were fitted: a run with by={by!r} fits none; run "
                 "dose_response with models on one series' samples, with a design of "
-                "them, for that series' curves"
+                "them, for that series' curves" + self._compound_run()
             )
         entry = next(e for e in self.provenance["groups"] if e["group_id"] == group)
         if self.settings.get("rules") is not None:
@@ -1735,10 +1841,13 @@ class DoseResponseResult:
             }
         )
 
-    def _moderated(self, group: str) -> tuple[Table, Any]:
+    def _moderated(self, group: str, series: str | None = None) -> tuple[Table, Any]:
         """The features tested in a cell type and their moderated tests: the cube's
-        cell type's fit computed again, or the moderated fit of scores the result
-        keeps."""
+        cell type's fit computed again, the moderated fit of scores the result keeps,
+        or a screen's series' contrasts of its cell type's fit computed again."""
+        if self.settings.get("shared_vehicle") is not None:
+            assert series is not None  # a screen's tables are read per series
+            return self._series_fit_again(group, series)
         found = self._fits[group]
         if isinstance(found, ModeratedFit):
             record = self.provenance["scores"]
@@ -1747,6 +1856,66 @@ class DoseResponseResult:
             return Table({kind.id_column: text_column(record["names"])}), found
         fit = found.fit(group)
         return fit.features, fit.moderated
+
+    def _series_fit_again(self, group: str, series: str) -> tuple[Table, ModeratedFit]:
+        """The genes tested in a cell type of a screen and a series' moderated
+        contrasts of its one fit, computed again from the cube, the design and the
+        settings the result keeps, as the run computed them. The result keeps the
+        cell type fitted last, whose fit serves every series of it."""
+        cube, design = self._cube, self._design
+        if cube is None or design is None:
+            raise ValueError(
+                "a screen's series are fitted again from its cube and design, and "
+                "this result was built without them"
+            )
+        entry = self._tested(group, series)
+        settings, axis = self.settings, self.dose
+        by, vehicle = settings["by"], settings["shared_vehicle"]
+        model = _dose_group_model(
+            design, axis, np.unique(self._report.doses["dose"]), by, vehicle
+        )
+        doses = np.array(entry["doses"], dtype=np.float64)
+        contrasts = _as_contrasts(
+            model,
+            _placed(
+                model,
+                _indicator_names(axis, doses[1:], self._suffix(series)),
+                entry["contrasts"],
+            ),
+        )
+        last = self._last_screen
+        if last is None or last[0] != group:
+            record = self.provenance
+            fitted, screen, _ = _fit_screen(
+                cube,
+                model,
+                group,
+                contrasts,
+                self.method,
+                record["analysis_settings"],
+                axis,
+                by,
+                vehicle,
+            )
+            kept = next(e for e in record["screen_fits"] if e["group_id"] == group)
+            if screen is None or fitted.tested.size != kept["n_features_tested"]:
+                raise ValueError(
+                    f"the fit of {group!r} no longer gives what the result records "
+                    f"({fitted.status}, {fitted.tested.size} genes tested; the result "
+                    f"records {kept['n_features_tested']}): the cube's values changed "
+                    "since the analysis, as a lazy cube's source can"
+                )
+            last = (group, screen)
+            object.__setattr__(self, "_last_screen", last)
+        return last[1].identity, screen_series_fit(last[1], contrasts)[0]
+
+    def _compound_run(self) -> str:
+        """With a shared vehicle, how one compound runs on its own, after a semicolon;
+        nothing otherwise."""
+        vehicle = self.settings.get("shared_vehicle")
+        if vehicle is None:
+            return ""
+        return "; " + compound_run(self.settings["by"], vehicle)
 
     def _change(self) -> str:
         """The column of a change from the vehicle: the log2 fold change of a gene,
@@ -1828,7 +1997,14 @@ class DoseResponseResult:
         if kind is not None and kind.rows_are_cell_types:
             checked = kind.description
         by = settings.get("by")
-        if by is not None:
+        vehicle = settings.get("shared_vehicle")
+        if vehicle is not None:
+            series = list(dict.fromkeys(self._summary["series"].tolist()))
+            checked += (
+                f"; {len(series):,} series of {by} against the shared vehicle "
+                f"{vehicle!r}"
+            )
+        elif by is not None:
             series = list(dict.fromkeys(self._summary["series"].tolist()))
             checked += f"; {len(series)} series of {by}, {listing(series)}"
         lines = [
@@ -1860,6 +2036,10 @@ class DoseResponseResult:
             if settings["flags"]:
                 text += "; flags: " + ", ".join(settings["flags"])
             lines.append(text)
+        if vehicle is not None:
+            for group in self.groups:
+                lines += self._screen_lines(group)
+            return fitted_lines("\n".join(lines))
         for entry, row in zip(record["groups"], range(n_groups), strict=True):
             group = entry["group_id"]
             series = entry.get("series")
@@ -1912,6 +2092,28 @@ class DoseResponseResult:
             if left_out:
                 lines.append(f"  left out: {_left_out_text(left_out)}")
         return fitted_lines("\n".join(lines))
+
+    def _screen_lines(self, group: str) -> list[str]:
+        """A cell type of a screen: its series tested, those with a gene through
+        their gate, and the five with the most; compound_summary() lists them all."""
+        mine = self._summary.filter(self._summary["group_id"] == group)
+        tested = np.asarray(mine["tested"], dtype=bool)
+        if not tested.any():
+            reasons = list(dict.fromkeys(mine["reason"].tolist()))
+            return [f"  {group}: no series tested: {'; '.join(reasons[:3])}"]
+        passing = np.asarray(mine["n_genes_passing_gate"], dtype=np.float64)
+        with_genes = np.flatnonzero(np.nan_to_num(passing) > 0)
+        genes = int(mine["n_features_tested"][np.flatnonzero(tested)[0]])
+        text = (
+            f"  {group}: {int(tested.sum()):,} of {len(mine):,} series tested, "
+            f"{genes:,} genes; {with_genes.size:,} with a gene through the gate"
+        )
+        if with_genes.size:
+            top = with_genes[np.argsort(-passing[with_genes], kind="stable")][:5]
+            text += "; most: " + ", ".join(
+                f"{mine['series'][row]} {int(passing[row]):,}" for row in top
+            )
+        return [text]
 
     def _interaction_lines(self, group: str, row: int) -> list[str]:
         """The line of a cell type's interaction tests, which compare each series
@@ -2219,6 +2421,7 @@ def dose_response(
     *,
     dose: DoseAxis,
     by: str | None = None,
+    shared_vehicle: Any = None,
     tests: str | Sequence[str] | None = None,
     direction: str | None = None,
     spline_df: int | None = None,
@@ -2393,6 +2596,27 @@ def dose_response(
     A run with ``by`` takes no curves, benchmark doses, averaging, rule set or
     scores: ``dose_response`` on one series' samples gives them.
 
+    With ``shared_vehicle`` as well, the value of ``by`` that marks the vehicle samples
+    every series shares, such as the vehicle wells of a compound screen's plates,
+    each other value of ``by`` is a series compared with that one vehicle: every cell
+    type is fitted once, with the design's terms (such as the plate) and an indicator
+    of each dose of each series, and each series runs every test, the gate, each dose
+    against the vehicle and the multiple contrast tests, read with ``series=``. The
+    fit is computed with the dose groups swept out, which gives the estimates of
+    fitting the full design gene by gene, to rounding, so that a line of 188
+    compounds at 4 doses and 10,000 genes runs in about a minute, where each gene's
+    fit of the full design takes about 0.2 s. The default gate of a screen tests
+    each dose against a 1.5-fold change, and
+    :meth:`DoseResponseResult.compound_summary` calls a compound active when at
+    least two of its genes pass it, at the gate's FDR across the compounds of a cell
+    type. Where every plate holds wells of every dose, filter the genes within
+    plates, ``expression_filter={"sample_groups": "plate"}``: the design's filter
+    takes its smallest group from a dose group of a few wells and keeps genes seen
+    in that many, which can stop voom. A shared vehicle takes no interaction tests,
+    random intercepts, sample quality weights or
+    ``contrast_standard_errors="limma"``
+    (https://docs.nygen.io/CytePool/statistics/dose-response#dose-compound-screens).
+
     The design is checked first by :func:`~cytepool.check_dose_design`, with ``by``,
     ``batch``, ``groups``, ``min_cells`` and ``min_counts``, and the check is kept as
     the result's ``design_report``: cell types that it calls descriptive or refused are
@@ -2427,6 +2651,12 @@ def dose_response(
             True and text sorted by Unicode code point. The first is the reference
             that the interaction tests compare the others with. The design's terms
             may not use it.
+        shared_vehicle: With ``by``, the value of its column that marks the vehicle
+            samples every series is compared with, such as ``"vehicle"`` or
+            ``"DMSO"``, by label or by value; None (default) gives each series a
+            vehicle of its own. Every sample of that value has dose 0, no other
+            sample has dose 0, and the value is not a series, so a screen of one
+            compound runs.
         tests: A test name, or a list of them, among ``"spline"``,
             ``"nonlinearity"``, ``"linear_trend"``, ``"average_change"``,
             ``"dose_groups"``, ``"dunnett"``, ``"williams"`` and ``"mcp"``; None runs
@@ -2451,7 +2681,8 @@ def dose_response(
         spline_df: The number of spline columns, at least 1 and at most the doses on
             the axis minus 1; None gives 2 when the axis holds 4 doses or more, and
             1 otherwise, counted with ``by`` in the series with the fewest, since
-            each series fits the spline to its own doses. The knots are placed by
+            each series fits the spline to its own doses, and with a shared vehicle
+            as most series have them. The knots are placed by
             :meth:`DoseAxis.spline_basis` with its rule ``"levels"`` on the doses of
             all the design's samples, in the restricted cubic form.
         candidates: The :class:`~cytepool.CandidateShapes` of ``"mcp"``, with a
@@ -2470,7 +2701,11 @@ def dose_response(
             of the calls, between 0 and 1 (0.05); and ``"fold_change"``, a fold
             change above 1, up or down, that a gene's change from the vehicle must
             exceed at one dose or more, by TREAT, which the gate records as the test
-            ``"each_dose"``. ``gate=result.gate`` gives a result's gate back. With
+            ``"each_dose"``. With ``shared_vehicle`` and no ``direction``, None
+            gives ``{"fold_change": 1.5}``: a screen's active calls held their error
+            rate under it, and its genes their FDR within each compound, where the
+            spline test's let null genes through in 13% of null compounds of
+            sci-Plex's size. ``gate=result.gate`` gives a result's gate back. With
             ``direction``, the gate's test is ``"dunnett"``, ``"williams"`` or
             ``"mcp"``, one-sided, ``"williams"`` by default, which compares the top
             doses with the vehicle: the MCP step's one-sided test calls agreement
@@ -2641,8 +2876,9 @@ def dose_response(
             sets, with scores, or with a design of other terms or random
             intercepts; ``by`` is given with scores, ``models``, ``variance``,
             ``bmr``, ``flags``, ``selection``, ``averaging``, ``n_resamples`` or
-            ``rules``; or as :func:`~cytepool.check_dose_design` and the analysis
-            raise.
+            ``rules``; ``shared_vehicle`` is given with ``dream_voom``,
+            ``quality_weights`` or ``contrast_standard_errors="limma"``; or as
+            :func:`~cytepool.check_dose_design` and the analysis raise.
         KeyError: If a group is not in the cube.
     """
     # Every argument as given, which a run with by checks against what it takes.
@@ -2651,6 +2887,8 @@ def dose_response(
     given = _tests_setting(tests)
     side = _direction_setting(direction, given)
     asked = _signed_gate(_gate_setting(gate), side)
+    if gate is None and shared_vehicle is not None and side is None:
+        asked = _gate_setting(_SCREEN_GATE)
     linear = None if given is None else [test for test in given if test in TESTS]
     # The gate's multiple contrast test runs whether tests names it or not.
     named = [
@@ -2678,6 +2916,7 @@ def dose_response(
     elif isinstance(data, PathwayScores | Activities):
         scores = sample_scores(data, "dose_response")
     _series_options(by, scores is not None, arguments)
+    _screen_options(by, shared_vehicle, analysis, options)
     if scores is None:
         method = _analysis_name(analysis, design)
         _check_options(method, options)
@@ -2731,6 +2970,7 @@ def dose_response(
             design,
             dose=dose,
             by=by,
+            shared_vehicle=shared_vehicle,
             batch=batch,
             rules=ETAP_2024
             if rule_set is not None and rule_set.name == ETAP_2024
@@ -2753,14 +2993,25 @@ def dose_response(
             for label in dict.fromkeys(report.doses["series"].tolist())
         ]
     )
-    splines = _splines(dose, design.samples, levels, linear, spline_df, doses_of_series)
+    splines = _splines(
+        dose,
+        design.samples,
+        levels,
+        linear,
+        spline_df,
+        doses_of_series,
+        shared=report.settings["shared_vehicle"] is not None,
+    )
     shapes = _candidates(candidates, dose, design, levels) if MCP in named else None
     statuses = report.summary["status"].tolist()
     reasons = report.summary["reason"].tolist()
     needs_model = INFERENTIAL in statuses or (
         model_set is not None and DESCRIPTIVE in statuses
     )
-    model = _dose_group_model(design, dose, levels, by) if needs_model else None
+    vehicle = report.settings["shared_vehicle"]
+    model = (
+        _dose_group_model(design, dose, levels, by, vehicle) if needs_model else None
+    )
     fits: list[_CellTypeFit] = []
     curves: dict[str, tuple[Table, DoseCurveFits]] = {}
     curve_records: dict[str, dict[str, Any]] = {}
@@ -2974,7 +3225,7 @@ def _tests_setting(value: Any) -> list[str] | None:
 # The arguments every run takes, and the options of dose_response that a run with by
 # takes besides the analysis's options; it refuses any other given away from its
 # default.
-_ALWAYS_TAKEN = ("data", "design", "dose", "by", "options")
+_ALWAYS_TAKEN = ("data", "design", "dose", "by", "shared_vehicle", "options")
 _SERIES_TAKES = (
     "tests",
     "direction",
@@ -3006,13 +3257,50 @@ def _series_options(by: Any, scores: bool, arguments: Mapping[str, Any]) -> None
     if scores:
         refused.insert(0, "scores")
     if refused:
-        raise ValueError(
-            f"with by, dose_response does not take {listing(refused)}: it runs the "
-            "tests of each series of a cube's genes and the interaction tests, and "
-            f"takes {listing(_SERIES_TAKES, limit=len(_SERIES_TAKES))} and the "
-            "analysis's options. For curves, benchmark doses, rule sets or scores, "
+        vehicle = arguments["shared_vehicle"]
+        tests = "" if vehicle is not None else " and the interaction tests"
+        instead = (
             "run dose_response on one series' samples, with a design of them, such "
             f"as Design(samples.filter(samples[{by!r}] == series), '~ 1')"
+            if vehicle is None
+            else compound_run(by, vehicle)
+        )
+        raise ValueError(
+            f"with by, dose_response does not take {listing(refused)}: it runs the "
+            f"tests of each series of a cube's genes{tests}, and takes "
+            f"{listing(_SERIES_TAKES, limit=len(_SERIES_TAKES))} and the analysis's "
+            f"options. For curves, benchmark doses, rule sets or scores, {instead}"
+        )
+
+
+def _screen_options(
+    by: Any, shared_vehicle: Any, analysis: Any, options: Mapping[str, Any]
+) -> None:
+    """Refuse what a screen with a shared vehicle does not take: dream_voom, sample
+    quality weights and limma's approximate standard errors, which its fit, with the
+    dose groups swept out, does not compute."""
+    if by is None or shared_vehicle is None:
+        return
+    reasons = []
+    if analysis is dream_voom:
+        reasons.append(
+            "dream_voom: its random intercepts would join every compound's samples "
+            "in one mixed model per gene; put the plate in the design as a fixed "
+            "term, as Design(cube.samples, '~ plate')"
+        )
+    if options.get("quality_weights") not in (None, False):
+        reasons.append(
+            "quality_weights: sample weights estimated per well would refit the "
+            "whole screen design per gene; drop wells of few cells with min_cells"
+        )
+    if options.get("contrast_standard_errors") == "limma":
+        reasons.append(
+            "contrast_standard_errors='limma': a screen's fit gives each gene's exact "
+            "covariance; leave the option out"
+        )
+    if reasons:
+        raise ValueError(
+            "with shared_vehicle, dose_response does not take " + "; ".join(reasons)
         )
 
 
@@ -3461,12 +3749,17 @@ def _splines(
     given: list[str] | None,
     spline_df: int | None,
     series_levels: Sequence[npt.NDArray[np.float64]] = (),
+    *,
+    shared: bool = False,
 ) -> _Splines:
     """The spline bases on the design's doses, and the tests the design supports:
     those given, refused with the reason when it cannot support them, or every test
     it supports. With by, ``series_levels`` holds each series' doses: each series
     fits the spline to its own, so the series with the fewest doses on the axis sets
-    the default number of columns."""
+    the default number of columns; with a ``shared`` vehicle, the number of doses on
+    the axis that most series have, the smallest of a tie, so that a compound tested
+    at fewer doses in the design does not set the spline of every other, and runs no
+    spline test where its doses cannot estimate the spline."""
     m = _doses_on_axis(axis, levels)
     if m < 2 and spline_df is None:
         along = [test for test in (given or []) if test != DOSE_GROUPS]
@@ -3486,7 +3779,11 @@ def _splines(
             )
         wanted = given is None or DOSE_GROUPS in given
         return _Splines(None, None, (DOSE_GROUPS,) if wanted else ())
-    fewest = min((_doses_on_axis(axis, found) for found in series_levels), default=m)
+    counts = [_doses_on_axis(axis, found) for found in series_levels]
+    fewest = min(counts, default=m)
+    if shared and counts:
+        values, frequency = np.unique(counts, return_counts=True)
+        fewest = int(values[frequency == frequency.max()].min())
     df = spline_df if spline_df is not None else (2 if fewest >= 4 else 1)
     try:
         basis = axis.spline_basis(samples, df=df)
@@ -3525,10 +3822,12 @@ def _dose_group_model(
     axis: DoseAxis,
     levels: npt.NDArray[np.float64],
     by: str | None = None,
+    shared_vehicle: str | None = None,
 ) -> Design:
     """The design's terms, an intercept, and an indicator of each treated dose; with
     ``by``, an indicator of each series after the first and of each treated dose of
-    each series in place of the doses'."""
+    each series in place of the doses'; with a shared vehicle, the label of the value
+    of ``by`` that marks its samples, no indicator of the series, which share it."""
     samples = design.samples
     doses = np.asarray(samples[axis.column], dtype=np.float64)
     if by is None:
@@ -3544,14 +3843,9 @@ def _dose_group_model(
         columns = {
             f"{by}_{label}": (of_sample == label).astype(np.float64)
             for label in series[1:]
+            if shared_vehicle is None
         }
-        for label in series:
-            mine = of_sample == label
-            suffix = _series_suffix(by, label)
-            for level in np.unique(doses[mine & (doses > 0.0)]):
-                columns[dose_group_column(axis.column, level) + suffix] = (
-                    mine & (doses == level)
-                ).astype(np.float64)
+        columns |= _treated_indicators(design, axis, by, shared_vehicle)
         indicators = list(columns)
     taken = [name for name in indicators if name in samples]
     if taken:
@@ -3570,6 +3864,28 @@ def _dose_group_model(
         random=random,
         levels={name: list(values) for name, values in design.levels.items()},
     )
+
+
+def _treated_indicators(
+    design: Design, axis: DoseAxis, by: str, shared_vehicle: str | None
+) -> dict[str, npt.NDArray[np.float64]]:
+    """The indicator of each treated dose of each series of a design crossed with
+    ``by``, by name, such as ``dose_0.1_genotype_KO``: 1 for the samples of that
+    series given that dose; none for a shared vehicle's value."""
+    doses = np.asarray(design.samples[axis.column], dtype=np.float64)
+    labels, series = series_labels(design, by)
+    of_sample = np.array(labels, dtype=object)
+    columns = {}
+    for label in series:
+        if label == shared_vehicle:
+            continue
+        mine = of_sample == label
+        suffix = _series_suffix(by, label)
+        for level in np.unique(doses[mine & (doses > 0.0)]):
+            columns[dose_group_column(axis.column, level) + suffix] = (
+                mine & (doses == level)
+            ).astype(np.float64)
+    return columns
 
 
 # One cell type: what it compares, its contrasts, and its fit.
@@ -3905,8 +4221,9 @@ class _CellTypeFit:
     status: str  # the check's
     reason: str  # why it was not tested: the check's reason or the analysis's
     comparison: _Comparison | None = None
-    # The analysis's result, with tables, or the moderated fit of scores.
-    result: DifferentialExpressionResult | ModeratedFit | None = None
+    # The analysis's result, with tables, the moderated fit of scores, or for a
+    # series of a screen its moderated contrasts while its steps run, then _REFITTED.
+    result: "DifferentialExpressionResult | ModeratedFit | _Refitted | None" = None
     tables: dict[str, Table] = field(default_factory=dict)
     # The fit as the multiple contrast tests and the curves read it, built when they
     # need it.
@@ -3998,7 +4315,7 @@ def _fit_cell_type(
     fits = []
     for comparison, label in zip(comparisons, series, strict=True):
         tables = {
-            test: _test_table(result, group, test + comparison.suffix)
+            test: _test_table(result.table(group, test + comparison.suffix))
             for test in comparison.tests
         }
         tables[EACH_DOSE] = _each_dose_table(
@@ -4013,15 +4330,16 @@ def _fit_cell_type(
     found_interactions = (
         {}
         if interactions is None
-        else {name: _test_table(result, group, name) for name in interactions.tests}
+        else {
+            name: _test_table(result.table(group, name)) for name in interactions.tests
+        }
     )
     return fits, found_interactions
 
 
-def _test_table(result: DifferentialExpressionResult, group: str, name: str) -> Table:
-    """The table of a test, ``name`` in the fit: a contrast's table for a test of one
-    contrast, or an F-test's without the coefficients of its contrasts."""
-    table = result.table(group, name)
+def _test_table(table: Table) -> Table:
+    """The table of a test from the fit's table of it: a contrast's table for a test
+    of one contrast, or an F-test's without the coefficients of its contrasts."""
     if "f_statistic" not in table:
         return table
     return table.select(
@@ -4256,17 +4574,23 @@ def _run_gate(fit: _CellTypeFit, gate: Mapping[str, Any], method: str) -> None:
     test = gate["test"]
     if test == EACH_DOSE:
         comparison, result = fit.comparison, fit.result
-        # A cube's: dose_response refuses a fold change for scores.
+        # A cube's: dose_response refuses a fold change for scores, and the fit of a
+        # screen's series is its moderated contrasts.
         assert comparison is not None
-        assert isinstance(result, DifferentialExpressionResult)
-        # The analysis's result keeps the cell type it fitted last, so the fit that
-        # the multiple contrast tests computed, when they ran, serves here again.
+        if isinstance(result, ModeratedFit):
+            contrast_fit = result.fit
+        else:
+            assert isinstance(result, DifferentialExpressionResult)
+            # The analysis's result keeps the cell type it fitted last, so the fit
+            # that the multiple contrast tests computed, when they ran, serves here
+            # again.
+            contrast_fit = result.fit(fit.group).moderated.fit
         per_dose = _treat_p_values(
-            result.fit(fit.group),
+            contrast_fit,
             comparison.indicators,
             gate["fold_change"],
             method,
-            result.settings["robust"],
+            fit.record["analysis"]["robust"],
         )
         p_values = _smallest_times_doses(per_dose)
         genes = fit.tables[EACH_DOSE].take(np.arange(per_dose.shape[0]))
@@ -4288,7 +4612,7 @@ def _run_gate(fit: _CellTypeFit, gate: Mapping[str, Any], method: str) -> None:
 
 
 def _treat_p_values(
-    fit: GroupFit,
+    contrast_fit: LinearModelFit,
     names: Sequence[str],
     fold_change: float,
     method: str,
@@ -4296,8 +4620,8 @@ def _treat_p_values(
 ) -> FloatArray:
     """Each dose's TREAT p-value against a fold change, ``(n_genes, n_doses)``: the
     tests of |theta_k| <= log2(fold change) (McCarthy and Smyth 2009), on the
-    variances moderated as the cell type's fit moderates them."""
-    contrast_fit = fit.moderated.fit
+    variances moderated as the cell type's fit moderates them, from its fit of the
+    contrasts ``names``."""
     tested = treat(
         contrast_fit,
         fc=fold_change,
@@ -4322,21 +4646,38 @@ def _contrasts(
 ) -> tuple[dict[str, npt.NDArray[np.float64]], dict[str, list[str]]]:
     """A cell type's contrasts on the columns of the model of the dose groups, by
     name, and its F-tests, the tests of more than one contrast."""
-    columns = list(model.columns)
-    # The design names a column as its formula does, quoting a name such as
-    # "dose_1e-09" in backticks.
-    positions = [columns.index(quote_name(name)) for name in comparison.indicators]
-    contrasts = {}
-    for name, weights in comparison.contrasts.items():
-        vector = np.zeros(len(columns))
-        vector[positions] = weights
-        contrasts[name] = vector
     f_tests = {
         test + comparison.suffix: members
         for test, members in comparison.tests.items()
         if test not in ONE_CONTRAST_TESTS
     }
-    return contrasts, f_tests
+    return _placed(model, comparison.indicators, comparison.contrasts), f_tests
+
+
+def _placed(
+    model: Design, indicators: Sequence[str], weights: Mapping[str, Any]
+) -> dict[str, npt.NDArray[np.float64]]:
+    """Contrasts on the columns of the model of the dose groups, by name, from their
+    weights on the indicators of some treated doses."""
+    columns = list(model.columns)
+    # The design names a column as its formula does, quoting a name such as
+    # "dose_1e-09" in backticks.
+    positions = [columns.index(quote_name(name)) for name in indicators]
+    contrasts = {}
+    for name, found in weights.items():
+        vector = np.zeros(len(columns))
+        vector[positions] = found
+        contrasts[name] = vector
+    return contrasts
+
+
+def _as_contrasts(
+    model: Design, vectors: Mapping[str, npt.NDArray[np.float64]]
+) -> Contrasts:
+    """Contrasts of the model's columns, by name, as one ``Contrasts``."""
+    return Contrasts(
+        np.column_stack(list(vectors.values())), tuple(vectors), tuple(model.columns)
+    )
 
 
 def _indicator_columns(axis: DoseAxis, levels: npt.NDArray[np.float64]) -> list[str]:
@@ -4490,9 +4831,15 @@ def _crossed_fits(
     """The fits of every cell type and series of a design crossed with ``by``, in the
     order of the check's summary, and the interaction tests of each cell type: one
     fit per cell type of the series it tests, each series' tests, multiple contrast
-    tests and gate on that fit."""
-    by = report.settings["by"]
+    tests and gate on that fit.
+
+    Series that share a vehicle, the compounds of a screen, run no interaction
+    tests: their cell type's one fit is computed with the dose groups swept out,
+    and each series' contrasts are read from it in turn, then dropped once the
+    series' steps are done."""
+    by, vehicle = report.settings["by"], report.settings["shared_vehicle"]
     summary, doses = report.summary, report.doses
+    names = [test + INTERACTION_SUFFIX for test in splines.tests]
     fits: list[_CellTypeFit] = []
     interaction_fits: list[_InteractionFit] = []
     for group in dict.fromkeys(summary["group_id"].tolist()):
@@ -4512,58 +4859,104 @@ def _crossed_fits(
             for label, status in zip(labels, mine["status"].tolist(), strict=True)
             if status == INFERENTIAL
         }
-        interactions, not_run = _interactions(
-            model, axis, splines, by, labels, comparisons
-        )
         found: list[_CellTypeFit] = []
         tables: dict[str, Table] = {}
-        if comparisons:
-            assert model is not None  # built when a series supports tests
-            with clock.stage("linear_model", group):
-                found, tables = _fit_cell_type(
-                    cube,
-                    model,
-                    group,
-                    list(comparisons.values()),
-                    analysis,
-                    min_cells=min_cells,
-                    min_counts=min_counts,
-                    options=options,
-                    extra_contrasts={},
-                    interactions=interactions,
-                    series=list(comparisons),
-                )
-        result = found[0].result if found else None
-        if found and result is None:
-            # The analysis could not fit the cell type: no series, no interaction.
-            names = [test + INTERACTION_SUFFIX for test in splines.tests]
-            interactions, not_run = None, dict.fromkeys(names, found[0].reason)
-        elif found:
-            assert isinstance(result, DifferentialExpressionResult)  # a cube's fit
-            stage = None
-            # The first stage, computed once for the series' contrast tests.
-            if any(
-                fit.comparison is not None and fit.comparison.contrast_tests
-                for fit in found
-            ):
-                with clock.stage("linear_model", group):
-                    stage = _first_stage(result.fit(group), axis)
-            found = [
-                _series_tests(
-                    fit,
-                    stage,
-                    gate,
-                    side,
-                    seed,
+        record: dict[str, Any] = {}
+        if vehicle is not None:
+            interactions, not_run = None, dict.fromkeys(names, _NO_INTERACTIONS)
+            if comparisons:
+                assert model is not None  # built when a series supports tests
+                settings = analysis_settings(
                     method,
-                    options.get("n_threads"),
-                    clock,
+                    {**options, "min_cells": min_cells, "min_counts": min_counts},
                 )
-                for fit in found
-            ]
-        fitted = {fit.series: fit for fit in found}
+                vectors: dict[str, npt.NDArray[np.float64]] = {}
+                for comparison in comparisons.values():
+                    vectors |= _contrasts(model, comparison)[0]
+                with clock.stage("linear_model", group):
+                    fitted, screen, used = _fit_screen(
+                        cube,
+                        model,
+                        group,
+                        _as_contrasts(model, vectors),
+                        method,
+                        settings,
+                        axis,
+                        by,
+                        vehicle,
+                    )
+                if screen is None:
+                    found = [
+                        _CellTypeFit(group, INFERENTIAL, fitted.reason, c, series=label)
+                        for label, c in comparisons.items()
+                    ]
+                else:
+                    record = {"fit": screen.entry}
+                    found = [
+                        _screen_series(
+                            screen,
+                            used,
+                            model,
+                            comparison,
+                            label,
+                            settings,
+                            (gate, side, seed, method),
+                            clock,
+                        )
+                        for label, comparison in comparisons.items()
+                    ]
+        else:
+            interactions, not_run = _interactions(
+                model, axis, splines, by, labels, comparisons
+            )
+            if comparisons:
+                assert model is not None  # built when a series supports tests
+                with clock.stage("linear_model", group):
+                    found, tables = _fit_cell_type(
+                        cube,
+                        model,
+                        group,
+                        list(comparisons.values()),
+                        analysis,
+                        min_cells=min_cells,
+                        min_counts=min_counts,
+                        options=options,
+                        extra_contrasts={},
+                        interactions=interactions,
+                        series=list(comparisons),
+                    )
+            result = found[0].result if found else None
+            if found and result is None:
+                # The analysis could not fit the cell type: no series, no interaction.
+                interactions, not_run = None, dict.fromkeys(names, found[0].reason)
+            elif found:
+                assert isinstance(result, DifferentialExpressionResult)  # a cube's fit
+                record = found[0].record
+                stage = None
+                # The first stage, computed once for the series' contrast tests.
+                if any(
+                    fit.comparison is not None and fit.comparison.contrast_tests
+                    for fit in found
+                ):
+                    with clock.stage("linear_model", group):
+                        stage = _first_stage(result.fit(group), axis)
+                found = [
+                    _series_tests(
+                        fit,
+                        stage,
+                        gate,
+                        side,
+                        seed,
+                        method,
+                        options.get("n_threads"),
+                        clock,
+                    )
+                    for fit in found
+                ]
+        fitted_series = {fit.series: fit for fit in found}
         fits += [
-            fitted.get(label) or _CellTypeFit(group, status, reason, series=label)
+            fitted_series.get(label)
+            or _CellTypeFit(group, status, reason, series=label)
             for label, status, reason in zip(
                 labels,
                 mine["status"].tolist(),
@@ -4571,7 +4964,6 @@ def _crossed_fits(
                 strict=True,
             )
         ]
-        record = found[0].record if result is not None else {}
         interaction_fits.append(
             _InteractionFit(group, interactions, not_run, tables, record)
         )
@@ -4606,6 +4998,106 @@ def _series_tests(
     with clock.stage("gate", fit.group):
         _run_gate(fit, gate, method)
     return fit
+
+
+# Compound screens: series that share one vehicle.
+
+_NO_INTERACTIONS = (
+    "the series share one vehicle, as the compounds of a screen do, and comparing "
+    "each with the first answers no question of a screen; each series' tests compare "
+    "it with the vehicle"
+)
+
+
+class _Refitted:
+    """The fit of a tested series of a screen, which a result does not keep: its
+    contrasts of the cell type's one fit are computed again on demand."""
+
+
+_REFITTED = _Refitted()
+
+
+def _fit_screen(
+    cube: Cube,
+    model: Design,
+    group: str,
+    contrasts: Contrasts,
+    method: str,
+    settings: Mapping[str, Any],
+    axis: DoseAxis,
+    by: str,
+    vehicle: str,
+) -> tuple[Any, ScreenFit | None, FloatArray]:
+    """A screen's one fit in a cell type, of the model of every series' dose groups,
+    given contrasts of the series it tests, from which the fit reads which
+    indicators it can drop: a dose group that keeps no sample there; with the doses
+    of the samples it used. The run and :meth:`DoseResponseResult.curve` both fit a
+    cell type of a screen here."""
+    cube_rows, order = cube_samples(cube, model)
+    inputs = GroupInputs(method, cube, order, cube_rows, contrasts, settings)
+    record, screen = fit_screen_group(
+        inputs,
+        model,
+        group_positions(cube, group)[0],
+        [quote_name(name) for name in _treated_indicators(model, axis, by, vehicle)],
+    )
+    doses = np.asarray(model.samples[axis.column], dtype=np.float64)[order]
+    return record, screen, doses[record.used]
+
+
+def _screen_series(
+    screen: ScreenFit,
+    doses: FloatArray,
+    model: Design,
+    comparison: _Comparison,
+    label: str,
+    settings: Mapping[str, Any],
+    steps: tuple[dict[str, Any], str | None, int, str],
+    clock: RunTimes,
+) -> _CellTypeFit:
+    """One series of a screen in a cell type: its contrasts of the cell type's fit,
+    moderated as limma moderates the dense fit's, its tables, and the steps that
+    follow; the contrasts' fit is dropped once the steps are done. ``doses`` are
+    those of the samples the fit used."""
+    gate, side, seed, method = steps
+    group = screen.record.group_id
+    vectors, f_tests = _contrasts(model, comparison)
+    # The check and the fit read the same estimability, so the series that the check
+    # calls inferential has every contrast estimable in the fit.
+    assert not set(vectors) & set(screen.record.not_estimable)
+    with clock.stage("linear_model", group):
+        moderated, tables, df1 = screen_series_fit(
+            screen, _as_contrasts(model, vectors), f_tests
+        )
+    found = {
+        test: _test_table(tables[test + comparison.suffix]) for test in comparison.tests
+    }
+    found[EACH_DOSE] = _each_dose_table(
+        [tables[name] for name in comparison.indicators], comparison.doses[1:]
+    )
+    record = {
+        "fit": {"f_test_df1": df1},
+        # The weights of each contrast on the series' treated doses.
+        "contrasts": {
+            name: comparison.contrasts[name].tolist() for name in comparison.contrasts
+        },
+        "summary": {
+            "n_features_tested": float(screen.entry["n_features_tested"]),
+            "df_residual": float(screen.fit.df_residual[0]),
+            "df_prior": float(np.median(moderated.df_prior)),
+        },
+        "analysis": dict(settings),
+    }
+    stage = None
+    if comparison.contrast_tests:
+        stage = _FirstStage(screen.identity, doses, screen.values, moderated)
+    fit = _CellTypeFit(
+        group, INFERENTIAL, "", comparison, moderated, found, None, record, label
+    )
+    fit = _series_tests(
+        fit, stage, gate, side, seed, method, settings.get("n_threads"), clock
+    )
+    return replace(fit, result=_REFITTED, stage=None)
 
 
 # Curves of named models.
@@ -5066,7 +5558,7 @@ def _result(
     responses, flag_sets, doses_of = benchmark_parts
     rule_set, selection, rule_tables, rule_records = rule_parts
     check = report.settings
-    by = check["by"]
+    by, vehicle = check["by"], check["shared_vehicle"]
     analysis = next((fit.record["analysis"] for fit in fits if fit.record), None)
     cube: dict[str, Any] | None
     if isinstance(source, Cube):
@@ -5074,7 +5566,24 @@ def _result(
     else:
         cube, scores, layer = source.cube, source.record, None
     model_record = None
-    if model is not None:
+    if model is not None and vehicle is not None:
+        # A screen's indicators follow from each sample's series and dose, which the
+        # record holds in place of hundreds of indicator columns.
+        columns = design.columns
+        record = design_record(
+            design, Contrasts(np.empty((len(columns), 0)), (), columns)
+        )
+        record["samples"] |= {
+            name: design.samples[name].tolist()
+            for name in (by, check["dose"]["column"])
+        }
+        model_record = {
+            "formula": model.formula,
+            "columns": list(model.columns),
+            "levels": record["levels"],
+            "samples": record["samples"],
+        }
+    elif model is not None:
         columns = model.columns
         record = (mixed_design_record if method == "dream_voom" else design_record)(
             model, Contrasts(np.empty((len(columns), 0)), (), columns)
@@ -5083,6 +5592,7 @@ def _result(
     settings = {
         "dose": check["dose"],
         "by": by,
+        "shared_vehicle": vehicle,
         "spline_basis": None if splines.basis is None else splines.basis.to_dict(),
         "tests": given,
         "spline_df": spline_df,
@@ -5126,7 +5636,7 @@ def _result(
             search_settings() if responses is not None or rule_set is not None else None
         ),
         "groups": [
-            _group_record(fit)
+            _group_record(fit, vehicle is not None)
             | ({} if by is None else {"series": fit.series})
             | {
                 "curves": curve_records.get(fit.group),
@@ -5140,6 +5650,10 @@ def _result(
     }
     if by is not None:
         provenance["interactions"] = [_interaction_record(f) for f in interaction_fits]
+    if vehicle is not None:
+        provenance["screen_fits"] = [
+            found.record["fit"] for found in interaction_fits if found.record
+        ]
     # The tables and fits below take microseconds; the cube's digests are in.
     provenance["run_time"] = clock.record()
     tables: dict[TableKey, Table]
@@ -5169,7 +5683,7 @@ def _result(
         if isinstance(fit.result, ModeratedFit)
         else _without_tables(fit.result)
         for fit in fits
-        if fit.result is not None
+        if isinstance(fit.result, DifferentialExpressionResult | ModeratedFit)
     }
     return DoseResponseResult(
         summary,
@@ -5228,8 +5742,10 @@ def _without_tables(
     )
 
 
-def _group_record(fit: _CellTypeFit) -> dict[str, Any]:
-    """The record of a cell type: what it compares, what it ran and its fit."""
+def _group_record(fit: _CellTypeFit, screen: bool = False) -> dict[str, Any]:
+    """The record of a cell type: what it compares, what it ran and its fit; for a
+    series of a screen, its contrasts' weights on its treated doses, its cell type's
+    fit being recorded once, in the provenance's ``screen_fits``."""
     comparison, result = fit.comparison, fit.result
     tested = result is not None
     entry: dict[str, Any] = {
@@ -5267,7 +5783,7 @@ def _group_record(fit: _CellTypeFit) -> dict[str, Any]:
             }
             for test, found in comparison.contrast_tests.items()
         }
-        entry["fit"] = group
+        entry["fit"] = None if screen else group
     return entry
 
 
