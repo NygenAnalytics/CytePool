@@ -105,8 +105,8 @@ from .gene_set_tests import camera, fry  # noqa: E402
 from .gene_sets import GeneSets, read_gmt, write_gmt  # noqa: E402
 from .held_out_studies import HeldOutPrediction, held_out_prediction  # noqa: E402
 from .io import read_cube, write_cube  # noqa: E402
-from .leave_one_out_checks import LeaveOneOutCheck, leave_one_out_check  # noqa: E402
 from .io.anndata import from_anndata, from_mudata, to_anndata, to_mudata  # noqa: E402
+from .leave_one_out_checks import LeaveOneOutCheck, leave_one_out_check  # noqa: E402
 from .meta_analysis_of_studies import MetaAnalysisResult, meta_analysis  # noqa: E402
 from .networks import Network, collectri, progeny  # noqa: E402
 from .over_representation_analysis import over_representation  # noqa: E402
