@@ -416,11 +416,11 @@ def leave_one_out_check(
     measures each sample's influence through every stage, the gate's calls included,
     and not the spread of repeated studies. A sample whose run moves a value more
     than the others, or removes it, is one to inspect, with its cells and counts and
-    its profile in :func:`~cytepool.plot_dose_response`, and to leave out only for a
-    reason recorded apart from the value: choosing the samples by the value they give
-    moves the value towards the end chosen. Each sample is taken as one replicate, a
-    profile of one animal or well; several libraries of one animal would each be
-    left out alone, which understates the animal's influence.
+    its profile in :func:`~cytepool.plotting.plot_dose_response`, and to leave out
+    only for a reason recorded apart from the value: choosing the samples by the
+    value they give moves the value towards the end chosen. Each sample is taken as
+    one replicate, a profile of one animal or well; several libraries of one animal
+    would each be left out alone, which understates the animal's influence.
 
     A cell type of n samples costs n + 1 analyses of it: on two threads about 40 s
     per 10,000 genes for the curves and bounds of the gate's genes, and about 90 s
