@@ -20,7 +20,6 @@ from .stats._points_of_departure import (
     SET_RULES,
     compared_values,
 )
-from .table import Table
 from .transcriptomic_points_of_departure import PointsOfDeparture, points_of_departure
 
 ROUNDING = 1e-9
@@ -34,8 +33,9 @@ class RunValues:
     """What a run's rules read in a cell type: the genes that entered (NaN where the
     run read none, or stopped at the gate), each rule's point of departure as random
     collections compare it (NaN without a value, -inf for ETAP's no value more than
-    3-fold below the lowest dose), status and reason for no value, and the lowest
-    positive and the top dose of the run's curves (NaN without)."""
+    3-fold below the lowest dose), status and reason for no value, and the dose
+    groups, the vehicle included, the lowest positive and the top dose of the run's
+    curves (NaN without)."""
 
     n_genes: float
     points: np.ndarray
@@ -43,10 +43,11 @@ class RunValues:
     reasons: tuple[str, ...] = ()
     lowest_dose: float = math.nan
     top_dose: float = math.nan
+    n_dose_groups: float = math.nan
 
     def same(self, other: "RunValues") -> bool:
-        """Whether two runs give the same genes, statuses and values up to
-        rounding."""
+        """Whether two runs give the same number of genes entered, statuses and values
+        up to rounding."""
         return (
             self.statuses == other.statuses
             and bool(
@@ -65,11 +66,13 @@ class RunValues:
         return ""
 
 
-def values_of(summary: Table, group: str) -> RunValues:
-    """A cell type's genes, values, statuses, reasons and doses in a summary of points
-    of departure."""
+def values_of(points: PointsOfDeparture, group: str) -> RunValues:
+    """A cell type's genes, values, statuses, reasons and doses in points of
+    departure."""
+    summary = points.summary
     rows = np.flatnonzero(summary["group_id"] == group)
     first = int(rows[0])
+    entry = next(e for e in points.provenance["groups"] if e["group_id"] == group)
     return RunValues(
         float(summary["n_genes_entered"][first]),
         compared_values(
@@ -81,6 +84,7 @@ def values_of(summary: Table, group: str) -> RunValues:
         tuple(summary["reason"][rows].tolist()),
         float(summary["lowest_dose"][first]),
         float(summary["top_dose"][first]),
+        float(len(entry["doses"])) if entry["doses"] else math.nan,
     )
 
 
@@ -126,7 +130,7 @@ class PointsRerun:
             n_random_collections=0,
             rng=0,
         )
-        return values_of(found.summary, group)
+        return values_of(found, group)
 
     def unchecked(self, group: str) -> str:
         """Why a cell type's points of departure cannot be checked, or ''."""
@@ -138,7 +142,7 @@ class PointsRerun:
 
     def true_values(self, group: str) -> RunValues:
         """A cell type's values in the points of departure checked."""
-        return values_of(self.points.summary, group)
+        return values_of(self.points, group)
 
     def record(self) -> dict[str, Any]:
         """The rules, genes, id column and gene sets, for the provenance."""

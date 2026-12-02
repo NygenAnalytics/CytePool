@@ -29,9 +29,14 @@ PACKAGE_DIRECTORY = os.path.join(os.path.dirname(os.path.abspath(__file__)), "")
 so that a warning is attributed to the first caller outside the package."""
 
 
-def listing(items: Sequence[Any], separator: str = ", ", limit: int = LISTED) -> str:
+def listing(
+    items: Sequence[Any],
+    separator: str = ", ",
+    limit: int = LISTED,
+    conjunction: str = "and",
+) -> str:
     """Items as "a, b and c", or the first ``limit`` and how many more, as "a, b, c
-    and 3 more".
+    and 3 more"; ``conjunction`` "or" gives "a, b or c".
 
     Items that hold commas themselves, such as relations between columns, take
     another separator, such as "; ", which then comes before the "and" of the last
@@ -39,7 +44,7 @@ def listing(items: Sequence[Any], separator: str = ", ", limit: int = LISTED) ->
     """
     shown = [str(item) for item in items[:limit]]
     more = len(items) - len(shown)
-    last = " and " if separator == ", " else f"{separator}and "
+    last = f" {conjunction} " if separator == ", " else f"{separator}{conjunction} "
     if more:
         return separator.join(shown) + f"{last}{more:,} more"
     if len(shown) <= 1:

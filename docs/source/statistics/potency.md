@@ -570,37 +570,27 @@ print(check)
 ```
 
 ```text
-LeaveOneOutCheck of points of departure, genes accepted by the rule set
-    etap_2024: 1 cell type, 1 checked; each run leaves out one sample
-  hepatocyte: 27 runs, each without one sample
-    ntp_2018: 0.0244; without one sample, lowest 0.0131 (-0.27) without d2_r2 at
-              0.03 ug/kg, highest 0.0501 (+0.31) without d2_r3 at 0.03 ug/kg; a
-              value in 24 of 27 runs; no value without d0_r1, d0_r2 or d0_r3 at
-              0 ug/kg: not modelled: 2 passing vehicle samples, ETAP needs 3
-    etap_2024: 0.00444; without one sample, lowest 0.00365 (-0.08) without d6_r2
-               at 3 ug/kg, highest 0.0249 (+0.75) without d1_r1 at 0.01 ug/kg; a
-               value in 24 of 27 runs; no value without d0_r1, d0_r2 or d0_r3 at
-               0 ug/kg: not modelled: 2 passing vehicle samples, ETAP needs 3
-    5th_percentile: 0.0217; without one sample, lowest 0.0125 (-0.24) without
-                    d3_r1 at 0.1 ug/kg, highest 0.0436 (+0.30) without d2_r3 at
-                    0.03 ug/kg; a value in 24 of 27 runs; no value without
-                    d0_r1, d0_r2 or d0_r3 at 0 ug/kg: not modelled: 2 passing
-                    vehicle samples, ETAP needs 3
-    25th_gene: 2.42; without one sample, lowest 1.29 (-0.27) without d7_r3 at 10
-               ug/kg, highest 2.74 (+0.05) without d4_r1 at 0.3 ug/kg; a value
-               in 24 of 27 runs; no value without d0_r1, d0_r2 or d0_r3 at 0
-               ug/kg: not modelled: 2 passing vehicle samples, ETAP needs 3
-    first_mode: 7.03; without one sample, lowest 0.323 (-1.34) without d5_r3 at
-                1 ug/kg, highest 12.8 (+0.26) without d5_r2 at 1 ug/kg; a value
-                in 24 of 27 runs; no value without d0_r1, d0_r2 or d0_r3 at 0
-                ug/kg: not modelled: 2 passing vehicle samples, ETAP needs 3
-    lowest_consistent_response_dose: 0.988; without one sample, lowest 0.0753
-        (-1.12) without d4_r1 at 0.3 ug/kg, highest 8.62 (+0.94) without d5_r1
-        at 1 ug/kg; a value in 24 of 27 runs; no value without d0_r1, d0_r2 or
-        d0_r3 at 0 ug/kg: not modelled: 2 passing vehicle samples, ETAP needs 3
+LeaveOneOutCheck of 1 cell type, 1 checked, doses in ug/kg; each run leaves out
+    one sample; points of departure of genes accepted by the rule set etap_2024
+  hepatocyte: 27 runs; no value without d0_r1, d0_r2 or d0_r3 (vehicle): not
+              modelled: 2 passing vehicle samples, ETAP needs 3
+    ntp_2018: 0.0244; lowest 0.0131 (-0.27) without d2_r2 at 0.03; highest
+              0.0501 (+0.31) without d2_r3 at 0.03; a value in 24 of 27 runs
+    etap_2024: 0.00444; lowest 0.00365 (-0.08) without d6_r2 at 3; highest
+               0.0249 (+0.75) without d1_r1 at 0.01; a value in 24 of 27 runs
+    5th_percentile: 0.0217; lowest 0.0125 (-0.24) without d3_r1 at 0.1; highest
+                    0.0436 (+0.30) without d2_r3 at 0.03; a value in 24 of 27
+                    runs
+    25th_gene: 2.42; lowest 1.29 (-0.27) without d7_r3 at 10; highest 2.74
+               (+0.05) without d4_r1 at 0.3; a value in 24 of 27 runs
+    first_mode: 7.03; lowest 0.323 (-1.34) without d5_r3 at 1; highest 12.8
+                (+0.26) without d5_r2 at 1; a value in 24 of 27 runs
+    lowest_consistent_response_dose: 0.988; lowest 0.0753 (-1.12) without d4_r1
+        at 0.3; highest 8.62 (+0.94) without d5_r1 at 1; a value in 24 of 27
+        runs
 ```
 
-Each value is followed by the lowest and the highest value of the runs, each with its change from the value in log10 units and the sample whose run gave it. In the hepatocytes, the three runs without a vehicle sample read no genes: ETAP does not model a cell type of fewer than 3 passing vehicle samples, and the series has 3. Without any one of the other samples, the 5th percentile and NTP's rule moved by at most 0.31 log10 units and ETAP's rule by up to 0.75, without d1_r1, one of the three animals at the lowest dose; the first mode fell by 1.34 log10 units without d5_r3 and the lowest consistent response dose by 1.12 without d4_r1, since both read where the BMDs bunch or break, which a few genes entering or leaving can move.
+The cell type's line gives the runs that lose every value, with the reason: in the hepatocytes, the three runs without a vehicle sample read no genes, since ETAP does not model a cell type of fewer than 3 passing vehicle samples and the series has 3. Each rule's line gives its value, the lowest and the highest value of the runs, each with its change from the value in log10 units and the sample whose run gave it, and how many runs give a value. Without any one of the other samples, the 5th percentile and NTP's rule moved by at most 0.31 log10 units and ETAP's rule by up to 0.75, without d1_r1, one of the three animals at the lowest dose; the first mode fell by 1.34 log10 units without d5_r3 and the lowest consistent response dose by 1.12 without d4_r1, since both read where the BMDs bunch or break, which a few genes entering or leaving can move.
 
 The check is a {api}`LeaveOneOutCheck`, and {api}`LeaveOneOutCheck.summary` has one row per cell type and rule:
 
@@ -608,15 +598,16 @@ The check is a {api}`LeaveOneOutCheck`, and {api}`LeaveOneOutCheck.summary` has 
 | --- | --- |
 | `group_id`, `rule` | The cell type and the rule |
 | `checked`, `reason` | Whether the cell type ran without each sample, and why not |
-| `point_of_departure` | The value checked |
+| `point_of_departure` | The value checked, as the summary of the points of departure gives it |
+| `n_dose_groups`, `lowest_dose`, `top_dose` | The dose groups of the analysis's curves, the vehicle included, and their lowest positive and highest dose |
 | `n_runs` | The samples left out, one run each |
 | `share_of_runs_with_a_point_of_departure` | The runs with a finite value over all runs |
 | `lowest_point_of_departure`, `highest_point_of_departure` | The lowest and the highest value of the runs |
 | `samples_left_out_at_lowest`, `samples_left_out_at_highest` | The sample left out in the run of each end, tied samples joined by "; " |
 
-A value is NaN without one, and -inf where ETAP gives no value because the lowest median BMD lies more than 3-fold below the lowest dose: a potency below the doses, which counts below every value, as random collections count it, and which the printout writes in words. {api}`LeaveOneOutCheck.table` gives one row per run: the sample left out and its dose, the genes through the gate and those that entered, the lowest and top dose of the run's curves, the reason a run read no genes or was not made, and each rule's value.
+A value is NaN without one. Where ETAP gives no value because the lowest median BMD lies more than 3-fold below the lowest dose, `point_of_departure` is NaN, as in the points of departure, and the runs and the two ends give -inf: a potency below the doses, which counts below every value, as random collections count it, and which the printout writes in words. {api}`LeaveOneOutCheck.table` gives one row per run: the sample left out and its dose, the genes through the gate and those that entered, the dose groups and the lowest and top dose of the run's curves, the reason no rule of the run has a value or the run was not made, and each rule's value and reason for no value.
 
-A sample whose run moves a value much more than the others, or removes it, is the one to inspect: its cells and counts, its profile in {api}`plot_dose_response`, and the study's records of that animal. Leave it out only for a reason recorded apart from the value, since choosing samples by the value their absence gives moves the value towards the end chosen. Runs that change the design read as the analysis would: under ETAP a run without one of 3 vehicle samples is not modelled, and a run without either sample of a pair drops that dose, so the two runs are one analysis, with the same values and both samples named at an end. Such runs show how close the design sits to the rule set's minimums, which {api}`check_dose_design` reports without any run, and the runs' `lowest_dose` and `top_dose` show which ones changed the doses. A run whose remaining doses cannot hold a recorded `spline_df`, or the gate's spline or MCP test, is not made and counts as a run without a value, with the reason.
+A sample whose run moves a value much more than the others, or removes it, is the one to inspect: its cells and counts, its profile in {api}`plot_dose_response`, and the study's records of that animal. Leave it out only for a reason recorded apart from the value, since choosing samples by the value their absence gives moves the value towards the end chosen. Under a rule set Williams' permutations, and under `averaging="akaike"` the bootstrap of bounds, add Monte Carlo error to each run's values: run the analysis at another `rng` to see how far that alone moves a value before reading a move as a sample's. Runs that change the design read as the analysis would: under ETAP a run without one of 3 vehicle samples is not modelled, and a run without either sample of a pair drops that dose, so the two runs are one analysis, with the same values and both samples named at an end. Such runs show how close the design sits to the rule set's minimums, which {api}`check_dose_design` reports without any run: a run whose `n_dose_groups` falls below the analysis's lacks the dose of its sample, wherever that dose lies, and the printout names the dose that an end's curves lack. A run whose remaining doses cannot hold a recorded `spline_df`, or the gate's spline or MCP test, is not made and counts as a run without a value, with the reason.
 
 Each sample is taken as one replicate, a profile of one animal or well; several libraries of one animal would each be left out alone, which understates the animal's influence. A cell type of n samples costs n + 1 analyses of it, the run with every sample first, which must give the points of departure again: the 28 runs here took about 100 s on two threads. `samples` runs the samples named alone, such as animals that quality control flagged.
 
@@ -712,7 +703,7 @@ Under a rule set, `rule_set` lists the departures from the document's methods: f
 - **Ratios at bounds.** A ratio whose fit has a parameter at a bound is a limit: a step's EC50 sits anywhere between two doses, and an EC50 at the end of its range is not an estimate.
 - **Coverage of EC50 ratios.** At the vehicle and 8 half-log doses x 3, with changes of 6 to 12 SDs, the shared shape's intervals held the true ratio in 94.2% to 95.8% of genes at correlations of 0 to 0.9, and its test of equal potency rejected a true ratio of 1 in 5.9%. The shared fits' test exceeds its level where the curves are weakly determined: at a true ratio of 1, the shared shape's rejected in 6.1% of 900 genes at 2 replicates, 6.6% at 5 doses and 12.2% with changes of 2 to 4 SDs, and the shared slope's in 6.0%, 5.8% and 10.5%, while the free shapes' rejected in 3.3%, 2.7% and 0.7%; the intervals' coverage at a ratio of 1 falls by as much ([Validation](../validation.md#validation-potency-comparison)). For weak responses, read a shared fit's p-value near 0.05 as borderline, or test equal potency with the free shapes' p-value, which keeps its level at the cost of power; choosing the row by the shape tests moves the coverage too ([Three fits and which one to read](#potency-between-cell-types)).
 - **Comparisons not implemented.** The equivalence of two whole curves over the dose range [@dette2018], potencies between results or dose metrics, and a ratio for the study.
-- **The range of a leave-one-out check.** The runs show each sample's influence, not the spread of repeated studies: on 12 repeated simulated series of 9 dose groups x 3, the runs' range was 0.36 to 1.28 times the range of the 12 series, by rule and series ([Does one sample drive a point of departure?](#leave-one-out-check)). Under a rule set Williams' permutations, and under averaging the bootstrap of bounds, add Monte Carlo error to each run: under ETAP, 6 seeds of the permutations left five rules' values unchanged and gave the first mode an SD of 0.35 log10 units, near the 0.40 of its leave-one-out values ([Validation](../validation.md#validation-leave-one-out-check)).
+- **The range of a leave-one-out check.** The runs show each sample's influence, not the spread of repeated studies: on 12 repeated simulated series of 9 dose groups x 3, the SD of the runs' values was 0.21 to 1.05 times that of the 12 series' values, by rule and series ([Does one sample drive a point of departure?](#leave-one-out-check)). Under a rule set Williams' permutations, and under averaging the bootstrap of bounds, add Monte Carlo error to each run: in the validation's series under ETAP, one of 6 seeds of the permutations accepted one more gene, which moved the first mode by 0.85 log10 units, and the other rules did not move ([Validation](../validation.md#validation-leave-one-out-check)).
 - **Rules of points of departure.** The rules read different parts of the BMDs, so their values differ by orders of magnitude on the same genes ([Points of departure](#points-of-departure)); give the rule with every value. Agreement is good only where the signal is strong: among molecules with at least 300 responsive probe sets, all rules agreed within 4-fold for 90% [@costa2024].
 - **Gene-set rules.** The lowest median among many sets follows the low end of the BMDs, so a gene-set point of departure depends on the number and sizes of the sets as much as on their genes; read the random collections beside it ([Random gene sets](#random-gene-sets)).
 - **How many genes entered.** The 5th percentile, the 25th gene and the first mode depend on how many genes entered, which grows with the top dose and the replicates, so compare them between cell types or studies with `n_genes_entered` beside them.

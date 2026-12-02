@@ -264,7 +264,7 @@ class PermutationCheck:
                 says why.
         """
         groups = self._summary["group_id"].tolist()
-        name = only_key(group, groups, "group", "cell types")
+        name = only_key(group, groups, "group", "cell types", "check")
         if not isinstance(name, str):
             reject_masked(name, "group")
             raise TypeError(
@@ -894,10 +894,10 @@ def _check_cell_type(
         if not found.same(expected):
             raise ValueError(
                 f"{group!r} run again whole with its true doses does not give its "
-                "points of departure, the same genes, values equal up to a relative "
-                f"{ROUNDING:g} and the same statuses: the cube's values, the options "
-                "or CytePool changed since the analysis; compute the points of "
-                "departure again and check them"
+                "points of departure, the same number of genes entered, values equal "
+                f"up to a relative {ROUNDING:g} and the same statuses: the cube's "
+                "values, the options or CytePool changed since the analysis; compute "
+                "the points of departure again and check them"
             )
         # JSON holds no NaN or infinity: a rule without a value is recorded as None.
         record["points_of_departure"] = [

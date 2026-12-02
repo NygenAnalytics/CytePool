@@ -121,11 +121,14 @@ def restore_provenance[R](record: R, text: str | None) -> R:
     return record
 
 
-def only_key(value: Any, available: list[str], argument: str, what: str) -> Any:
+def only_key(
+    value: Any, available: list[str], argument: str, what: str, holder: str = "result"
+) -> Any:
     """The key of a result's table: ``value`` when given, else the only one.
 
     Results that keep one table per group, contrast or both let a key be left out
-    when they have one. ``what`` names the keys in the message, such as "groups".
+    when they have one. ``what`` names the keys in the message, such as "groups", and
+    ``holder`` the object that keeps the tables, such as "check".
 
     Raises:
         ValueError: If ``value`` is None and there is not exactly one key.
@@ -135,7 +138,7 @@ def only_key(value: Any, available: list[str], argument: str, what: str) -> Any:
     if len(available) == 1:
         return available[0]
     raise ValueError(
-        f"the result has {len(available)} {what}; name one with {argument}"
+        f"the {holder} has {len(available)} {what}; name one with {argument}"
         + (f", one of {quoted(available)}" if available else "")
     )
 

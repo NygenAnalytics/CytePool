@@ -1349,6 +1349,52 @@ def test_a_run_of_points_of_departure_is_made_again_from_its_record(
             assert stage["p_value"][i] == (1 + below) / 5
 
 
+def test_runs_read_the_gene_sets_by_the_id_column_of_the_points() -> None:
+    # Symbols that two features share, and sets of symbols: the whole run with the
+    # true doses and each run read the genes by the points' id column, so that a run
+    # that read feature ids would find other genes and fail the check of the true
+    # doses. One run against dose_response and points_of_departure on its doses.
+    points = dosed_points()
+    result = points.result
+    assert result is not None and result.cube is not None and result.design is not None
+    ids = result.cube.features["feature_id"].tolist()
+    symbols = [f"G{i % 150}" for i in range(len(ids))]
+    cube = result.cube.with_columns(features={"symbol": symbols})
+    symbol_of = dict(zip(ids, symbols, strict=True))
+    assert points.gene_sets is not None
+    sets = {
+        name: sorted({symbol_of[gene] for gene in genes})
+        for name, genes in points.gene_sets.items()
+    }
+    options = {"models": "epa", "bmr": BenchmarkResponse.sd(1.349), "rng": 1}
+    named = points_of_departure(
+        dose_response(cube, result.design, dose=AXIS, **options),
+        gene_sets=sets,
+        id_column="symbol",
+        n_random_collections=0,
+    )
+    check = permutation_check(named, n_permutations=2, rng=2)
+    entry = check.provenance["groups"][0]
+    table = check.table("cell_type_1")
+    samples = result.design.samples
+    position = {s: i for i, s in enumerate(samples["sample_id"].tolist())}
+    doses = np.asarray(samples["dose"], dtype=np.float64).copy()
+    for sample, label in zip(entry["samples"], entry["assignments"][0], strict=True):
+        doses[position[sample]] = entry["doses"][label]
+    again = dose_response(
+        cube, Design(samples.with_columns({"dose": doses}), "~ 1"), dose=AXIS, **options
+    )
+    found = points_of_departure(
+        again, gene_sets=sets, id_column="symbol", n_random_collections=0
+    ).summary
+    genes = float(table["n_genes_entered"][0])
+    assert math.isnan(genes) or genes == float(found["n_genes_entered"][0])
+    for row, rule in enumerate(found["rule"].tolist()):
+        expected = run_value(found, row)
+        ours = float(table[f"point_of_departure_{rule}"][0])
+        assert (math.isnan(ours) and math.isnan(expected)) or ours == expected, rule
+
+
 def test_runs_that_pass_too_few_genes_stop_at_the_gate(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -1423,8 +1469,9 @@ def test_runs_that_tie_the_true_point_of_departure_count_against_it() -> None:
                 "top_dose": [10.0] * 2,
             }
         )
+        provenance = {"groups": [{"group_id": "liver", "doses": [0.0, 1.0, 10.0]}]}
         return PointsRerun(
-            points=PointsOfDeparture(summary, {}, {}),
+            points=PointsOfDeparture(summary, {}, provenance),
             analysis=None,  # type: ignore[arg-type]
             arguments={},
             rules=("ntp_2018", "etap_2024"),

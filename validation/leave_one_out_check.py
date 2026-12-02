@@ -147,6 +147,7 @@ etap_run <- function(job, left_out) {
   vehicle <- sum(job$dose[kept] == 0)
   modelled <- vehicle >= 3 && length(levels) >= 3
   list(left_out = left_out, modelled = modelled,
+       n_dose_groups = if (modelled) length(levels) else NA,
        lowest_dose = if (modelled) min(levels[levels > 0]) else NA,
        top_dose = if (modelled) max(levels) else NA)
 }
@@ -477,7 +478,8 @@ def compare_limma(
         EXACT,
     )
     rows.identical(
-        f"fixture: the genes each run of the check passes through the gate ({n} runs)",
+        f"fixture: the number of genes each run of the check passes through the gate "
+        f"({n} runs)",
         "limma's calls without the sample",
         int(counted),
         n,
@@ -492,7 +494,8 @@ def without(samples: Table, sample: str) -> Table:
 def compare_runs(found: Case, rows: Rows) -> None:
     """Each run against dose_response and points_of_departure on the series without
     its sample, with the analysis's arguments: the genes its gate passes, the genes
-    that entered, the curves' doses, the reason and each rule's value."""
+    that entered, the curves' dose groups, lowest and top dose, the run's reason, and
+    each rule's value and reason."""
     series = found.series
     table_of = {group: found.check.table(group) for group in found.groups}
     samples = sorted(
@@ -516,16 +519,18 @@ def compare_runs(found: Case, rows: Rows) -> None:
             gate = result.tables.get((group, "gate"))
             passing = math.nan if gate is None else float(np.sum(gate["passes_gate"]))
             first = int(mine[0])
-            reason = (
-                str(summary["reason"][first])
-                if summary["status"][first] == "not analysed"
-                else ""
-            )
+            # A run's reason: why its rules read no genes, or why none entered them.
+            entered = float(summary["n_genes_entered"][first])
+            whole = summary["status"][first] == "not analysed" or entered == 0.0
+            reason = str(summary["reason"][first]) if whole else ""
+            (entry,) = [e for e in again.provenance["groups"] if e["group_id"] == group]
+            doses = entry["doses"]
             checks = [
                 same(float(table["n_genes_passing_gate"][row]), passing),
+                same(float(table["n_genes_entered"][row]), entered),
                 same(
-                    float(table["n_genes_entered"][row]),
-                    float(summary["n_genes_entered"][first]),
+                    float(table["n_dose_groups"][row]),
+                    float(len(doses)) if doses else math.nan,
                 ),
                 same(
                     float(table["lowest_dose"][row]),
@@ -536,18 +541,20 @@ def compare_runs(found: Case, rows: Rows) -> None:
             ]
             for i in mine.tolist():
                 rule = str(summary["rule"][i])
-                checks.append(
+                checks += [
                     same(
                         float(table[f"point_of_departure_{rule}"][row]),
                         compared(summary, i),
-                    )
-                )
+                    ),
+                    table[f"reason_{rule}"][row] == summary["reason"][i],
+                ]
             mismatches += checks.count(False)
             total += len(checks)
     runs = sum(len(t) for t in table_of.values())
     rows.identical(
         f"{found.label}: each run's genes through the gate, genes entered, curves' "
-        f"lowest and top dose, reason and value of each rule ({runs} runs)",
+        f"dose groups, lowest and top dose, reason, and value and reason of each rule "
+        f"({runs} runs)",
         "dose_response and points_of_departure on the series without the sample",
         mismatches,
         total,
@@ -555,7 +562,8 @@ def compare_runs(found: Case, rows: Rows) -> None:
 
 
 def compare_etap(found: Case, theirs: list[list[dict[str, Any]]], rows: Rows) -> None:
-    """Which runs ETAP does not model, and the lowest and top dose of the others."""
+    """Which runs ETAP does not model, and the dose groups, lowest and top dose of the
+    others."""
     mismatches = total = 0
     for group, runs in zip(found.groups, theirs, strict=True):
         table = found.check.table(group)
@@ -565,12 +573,18 @@ def compare_etap(found: Case, theirs: list[list[dict[str, Any]]], rows: Rows) ->
             checks = [modelled == run["modelled"]]
             if run["modelled"]:
                 checks += [
+                    table["n_dose_groups"][row] == run["n_dose_groups"],
                     table["lowest_dose"][row] == run["lowest_dose"],
                     table["top_dose"][row] == run["top_dose"],
                 ]
             mismatches += checks.count(False)
             total += len(checks)
     not_modelled = sum(not run["modelled"] for runs in theirs for run in runs)
+    fewer = sum(
+        bool(run["modelled"]) and run["n_dose_groups"] < len(NINE_DOSES)
+        for runs in theirs
+        for run in runs
+    )
     moved = sum(
         bool(run["modelled"]) and run["lowest_dose"] != NINE_DOSES[1]
         for runs in theirs
@@ -578,7 +592,8 @@ def compare_etap(found: Case, theirs: list[list[dict[str, Any]]], rows: Rows) ->
     )
     rows.identical(
         f"{found.label}: runs not modelled ({not_modelled}), and each other run's "
-        f"lowest and top dose ({moved} with another lowest dose)",
+        f"dose groups, lowest and top dose ({fewer} with a dose group fewer, {moved} "
+        "with another lowest dose)",
         "ETAP's minimums coded in R (US EPA 2024)",
         mismatches,
         total,
@@ -647,7 +662,7 @@ def sd(values: Any) -> float:
     return float(np.std(array, ddof=1)) if array.size > 1 else math.nan
 
 
-def repeat_rows(rows: Rows) -> dict[str, Any]:
+def repeat_rows(rows: Rows) -> None:
     """The leave-one-out values of 6 repeats beside the spread of 12, and bootstrap
     draws and subsets of one repeat, as information."""
     seed = SEEDS["repeats"]
@@ -737,7 +752,6 @@ def repeat_rows(rows: Rows) -> dict[str, Any]:
         f"to {max(gates[:CHECKED_REPEATS])}",
     )
     resampled_rows(series, repeats[0], points[0], rows)
-    return {"seconds": seconds}
 
 
 def resampled_rows(
@@ -832,12 +846,13 @@ def monte_carlo_rows(found: Case, rows: Rows) -> None:
     """ETAP's values of the full series at 6 seeds of Williams' permutations, beside
     the spread of the leave-one-out values of the same cell type."""
     seeds = [SEEDS["nine doses"] + k for k in range(MONTE_CARLO_SEEDS)]
-    values = []
+    values, entered = [], []
     for seed in seeds:
         points = analysed(
             found.series, found.samples, found.options, found.groups, seed
         )
         values.append([compared(points.summary, i) for i in range(len(RULES))])
+        entered.append(f"{points.summary['n_genes_entered'][0]:.0f}")
     logged = log10(values)
     table = found.check.table(found.groups[0])
     parts = []
@@ -846,12 +861,13 @@ def monte_carlo_rows(found: Case, rows: Rows) -> None:
         runs = log10(table[f"point_of_departure_{rule}"])
         runs = runs[np.isfinite(runs)]
         seed_sd, run_sd = sd(column), sd(runs)
-        parts.append(f"{rule} {seed_sd:.3f} against {run_sd:.3f}")
+        width = float(np.ptp(column)) if column.size else math.nan
+        parts.append(f"{rule} {seed_sd:.3f} (range {width:.2f}) against {run_sd:.3f}")
     rows.information(
         f"{found.label}: SD of log10 values over {MONTE_CARLO_SEEDS} seeds of the "
         "permutations, against the SD of the leave-one-out values",
         "the series at other seeds",
-        "; ".join(parts),
+        f"genes entered {', '.join(entered)}; " + "; ".join(parts),
     )
 
 
@@ -1000,13 +1016,6 @@ def main() -> int:
     compare_etap(etap_case, [theirs["etap"]["every replicate"]], rows)
     compare_etap(tcdd_case, [theirs["etap"]["tcdd replicates"]], rows)
     compare_summaries([limma_case, *checked], theirs["summaries"], rows)
-    rows.identical(
-        "every check above: each cell type run with every sample gives its points of "
-        "departure",
-        "the points of departure",
-        0,
-        sum(len(found.groups) for found in [limma_case, *checked]),
-    )
     monte_carlo_rows(etap_case, rows)
     for found in [limma_case, *checked]:
         runs = sum(len(found.check.table(g)) for g in found.groups)
