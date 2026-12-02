@@ -42,12 +42,14 @@ question they answer, the default first:
   :func:`gene_set_benchmark_doses`; which benchmark doses lie where a cell type is
   lost, :func:`cell_loss_flags`; whether its true doses pass more genes through
   its gate, or give lower points of departure, than permuted doses,
-  :func:`permutation_check`, :class:`PermutationCheck`; whether a gene responds at a
-  lower dose in one cell type than in another, :func:`compare_potency`,
-  :class:`PotencyComparison`; each cell type's analysis recorded for a reviewer, in
-  the shape of OECD's reporting module for benchmark-dose analyses,
-  :func:`write_dose_response_records`; simulated dose series with known curves,
-  :func:`simulate_dose_series`, :class:`DoseTruth`.
+  :func:`permutation_check`, :class:`PermutationCheck`; how far its points of
+  departure move without each of its samples, :func:`leave_one_out_check`,
+  :class:`LeaveOneOutCheck`; whether a gene responds at a lower dose in one cell
+  type than in another, :func:`compare_potency`, :class:`PotencyComparison`; each
+  cell type's analysis recorded for a reviewer, in the shape of OECD's reporting
+  module for benchmark-dose analyses, :func:`write_dose_response_records`;
+  simulated dose series with known curves, :func:`simulate_dose_series`,
+  :class:`DoseTruth`.
 
 The building blocks, which work on arrays, are in ``cytepool.stats`` (linear and
 mixed models, empirical Bayes moderation, voom, count models, multiple testing,
@@ -103,6 +105,7 @@ from .gene_set_tests import camera, fry  # noqa: E402
 from .gene_sets import GeneSets, read_gmt, write_gmt  # noqa: E402
 from .held_out_studies import HeldOutPrediction, held_out_prediction  # noqa: E402
 from .io import read_cube, write_cube  # noqa: E402
+from .leave_one_out_checks import LeaveOneOutCheck, leave_one_out_check  # noqa: E402
 from .io.anndata import from_anndata, from_mudata, to_anndata, to_mudata  # noqa: E402
 from .meta_analysis_of_studies import MetaAnalysisResult, meta_analysis  # noqa: E402
 from .networks import Network, collectri, progeny  # noqa: E402
@@ -223,6 +226,8 @@ __all__ = [
     "PotencyComparison",
     "permutation_check",
     "PermutationCheck",
+    "leave_one_out_check",
+    "LeaveOneOutCheck",
     "write_dose_response_records",
     "simulate_dose_series",
     "DoseTruth",

@@ -45,6 +45,7 @@ MODULES = {
     "cytepool.io.anndata": ("from_anndata", "from_mudata", "to_anndata", "to_mudata"),
     "cytepool.io.cube_files": ("read_cube", "write_cube"),
     "cytepool.io.dose_response_record_files": ("write_dose_response_records",),
+    "cytepool.leave_one_out_checks": ("LeaveOneOutCheck", "leave_one_out_check"),
     "cytepool.meta_analysis_of_studies": ("MetaAnalysisResult", "meta_analysis"),
     "cytepool.networks": ("Network", "collectri", "progeny"),
     "cytepool.over_representation_analysis": ("over_representation",),
@@ -84,8 +85,8 @@ OPTIONAL = ("anndata", "matplotlib", "mudata", "pandas")
 
 def test_the_top_level_lists_the_names_of_its_docstring() -> None:
     documented = re.findall(r":(?:class|func):`(\w+)`", cytepool.__doc__ or "")
-    assert len(documented) == len(set(documented)) == 75
-    assert len(cytepool.__all__) == len(set(cytepool.__all__)) == 76
+    assert len(documented) == len(set(documented)) == 77
+    assert len(cytepool.__all__) == len(set(cytepool.__all__)) == 78
     assert set(cytepool.__all__) == {*documented, "__version__"}
     assert isinstance(cytepool.__version__, str) and cytepool.__version__
 

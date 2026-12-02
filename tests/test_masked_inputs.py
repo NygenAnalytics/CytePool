@@ -2522,6 +2522,17 @@ ENTRY_POINTS: dict[str, Entry] = {
         options=("n_permutations", "rng"),
         objects=("result",),
     ),
+    # The leave-one-out check of points of departure: the cell types and the samples
+    # left out.
+    "cytepool.leave_one_out_checks.leave_one_out_check": Entry(
+        lambda c: {
+            "points_of_departure": _points_of_departure(),
+            "groups": ["cell_type_1"],
+            "samples": ["d0_r1"],
+        },
+        {"groups": None, "samples": None},
+        objects=("points_of_departure",),
+    ),
     # Points of departure: the rules named and the genes of each set.
     "cytepool.transcriptomic_points_of_departure.points_of_departure": Entry(
         lambda c: {
@@ -3814,6 +3825,15 @@ NO_ARRAY_INPUT = {
         "a cell type and a table name, looked up",
     ),
     "cytepool.permutation_checks.PermutationCheck.table": (
+        ("group",),
+        "a cell type, looked up",
+    ),
+    "cytepool.leave_one_out_checks.LeaveOneOutCheck": (
+        ("summary", "tables", "provenance"),
+        "Tables, which were checked when they were built, and a record kept as JSON, "
+        "which cannot hold an array",
+    ),
+    "cytepool.leave_one_out_checks.LeaveOneOutCheck.table": (
         ("group",),
         "a cell type, looked up",
     ),
