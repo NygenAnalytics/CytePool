@@ -355,13 +355,13 @@ series), the series None for the interaction tests."""
 INTERACTION_SUFFIX = "_interaction"
 """The suffix of the name of an interaction test, whether the series respond alike."""
 
-SPLINE, NONLINEARITY, LINEAR_TREND, AVERAGE_CHANGE, DOSE_GROUPS = (
-    "spline",
-    "nonlinearity",
-    "linear_trend",
-    "average_change",
-    "dose_groups",
-)
+# One assignment each, whose type mypy reads before it checks the modules that
+# import them in a cycle.
+SPLINE = "spline"
+NONLINEARITY = "nonlinearity"
+LINEAR_TREND = "linear_trend"
+AVERAGE_CHANGE = "average_change"
+DOSE_GROUPS = "dose_groups"
 TESTS = (SPLINE, NONLINEARITY, LINEAR_TREND, AVERAGE_CHANGE, DOSE_GROUPS)
 """The tests of one moderated fit, in the order of tables and printouts; ``spline``
 is read first, and ``average_change`` runs only when named."""
